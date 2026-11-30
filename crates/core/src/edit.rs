@@ -570,6 +570,7 @@ pub fn default_options(protocol: Protocol) -> ProtocolOptions {
         Protocol::Vnc => ProtocolOptions::Vnc(VncOptions::default()),
         Protocol::Web | Protocol::Proxmox => ProtocolOptions::Web(WebOptions::default()),
         Protocol::Psrp | Protocol::Telnet => ProtocolOptions::None,
+        Protocol::Serial => ProtocolOptions::Serial(SerialOptions::default()),
     }
 }
 

@@ -735,6 +735,10 @@ pub trait Plugin: Sync + Send {
         Ok(())
     }
     /// Operation ausführen; `None`, wenn die Erweiterung sie nicht kennt.
+    ///
+    /// Vom Kern gestellte Sammel-Operationen (freiwillig): `serial_presets` (ab 0.1.77) liefert Vorlagen für
+    /// serielle Konsolen als Liste `[{ "name", "baud", "data_bits", "parity", "stop_bits", "flow", "line_end" }]`;
+    /// der Kern zeigt sie im Zielobjekt als „Vorlage“ an und kennt selbst keine Gerätefamilien.
     fn handle(&self, host: &mut dyn Host, op: &str, c: &Value) -> Option<Result<Value, String>>;
     /// Oberflächentexte (JSON Schlüssel → Text) je Modul.
     fn texts(&self) -> Vec<&'static str> {

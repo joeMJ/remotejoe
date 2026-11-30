@@ -19,7 +19,7 @@
 
 namespace
 {
-const char* const kProtocols[] = { "web", "ssh", "rdp", "vnc", "psrp", "telnet" };
+const char* const kProtocols[] = { "web", "ssh", "rdp", "vnc", "psrp", "telnet", "serial" };
 
 QString protocolLabel(const QString& p)
 {
@@ -29,6 +29,8 @@ QString protocolLabel(const QString& p)
 		return QStringLiteral("PowerShell");
 	if (p == QLatin1String("telnet"))
 		return QStringLiteral("Telnet");
+	if (p == QLatin1String("serial"))
+		return QStringLiteral("Konsole (seriell)");
 	return p.toUpper();
 }
 } // namespace

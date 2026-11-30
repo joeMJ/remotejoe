@@ -244,6 +244,7 @@ private:
 	QLabel* m_nameWarn = nullptr;
 	QLineEdit* m_desc = nullptr;
 	QCheckBox* m_fav = nullptr;
+	QCheckBox* m_noOverview = nullptr;
 	QComboBox* m_inventory = nullptr;
 	class WaysEditor* m_ways = nullptr;
 	// Verbindung

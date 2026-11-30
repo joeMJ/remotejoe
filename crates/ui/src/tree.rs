@@ -47,6 +47,9 @@ pub struct UiNode {
     /// Anmeldeobjekt (keine Verbindung, öffnet die Bearbeitung).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub login: bool,
+    /// Einfachklick öffnet keine Übersichtsseite (Einstellung des Ziels).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_overview: bool,
     /// Ordner eines Moduls (eigenes Symbol, eigene Karte).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub site: bool,
@@ -136,6 +139,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         multi: false,
                         other_way: false,
                         login: false,
+                        no_overview: false,
                         // Eigenes Symbol nur mit einer aktiven Erweiterung (Sammelabfrage vor dem Aufbau).
                         site: marks.marked.contains(&sub.id),
                         grouped: false,
@@ -162,6 +166,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         multi: !t.ways.is_empty(),
                         other_way: t.open_with.is_some_and(|w| t.ways.iter().any(|x| x.id == w)),
                         login: false,
+                        no_overview: t.settings.no_overview,
                         site: false,
                         grouped: false,
                         vswitch: false,
@@ -191,6 +196,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 multi: false,
                 other_way: false,
                 login: false,
+                no_overview: false,
                 site: false,
                 grouped: false,
                 vswitch: true,
@@ -217,6 +223,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         multi: false,
                         other_way: false,
                 login: true,
+                no_overview: false,
                 site: false,
                 grouped: false,
                 vswitch: false,

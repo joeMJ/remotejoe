@@ -997,6 +997,17 @@ impl App {
             ProtocolOptions::Ssh(o) => serde_json::to_value(o).unwrap_or_default(),
             ProtocolOptions::Vnc(o) => serde_json::to_value(o).unwrap_or_default(),
             ProtocolOptions::Web(o) => serde_json::to_value(o).unwrap_or_default(),
+            // Serielle Konsole: Parameter für den Worker, Mitschrieb-Datei im Datenordner (je Sitzung eine Datei).
+            ProtocolOptions::Serial(o) => {
+                let mut v = serde_json::to_value(o).unwrap_or_default();
+                v["serial"] = json!(true);
+                if o.log {
+                    if let Some(p) = Self::serial_log_path(&t.name) {
+                        v["log_path"] = json!(p.display().to_string());
+                    }
+                }
+                v
+            }
             ProtocolOptions::None => json!({}),
         };
         if v.get("clipboard_limit").is_none() {
@@ -1011,6 +1022,14 @@ impl App {
             v["telnet"] = json!(true);
         }
         v.to_string()
+    }
+
+    /// Mitschrieb-Datei einer seriellen Konsole: `daten/protokolle/konsole/<Name>-<Zeit>.txt`.
+    pub(crate) fn serial_log_path(name: &str) -> Option<std::path::PathBuf> {
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let safe = if safe.is_empty() { "konsole".to_string() } else { safe.chars().take(60).collect() };
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        Some(rj_core::config::data_dir()?.join("protokolle").join("konsole").join(format!("{safe}-{secs}.txt")))
     }
 
     /// Verbindet ein Ziel. Ergebnis als JSON: `{"session":n}`,
@@ -1198,7 +1217,8 @@ impl App {
                     return json!({ "ambiguous": choices }).to_string();
                 }
                 // Zusätzlicher Weg „wie das Ziel“, das Ziel hat aber keine: ohne Zugangsdaten verbinden (Anmeldung von Hand).
-                Ok(CredentialResolution::NotFound { .. }) if way_cred.is_some() => None,
+                // Serielle Konsole: Zugangsdaten sind freiwillig (nur für Tastenfolgen); die Anmeldung läuft am Gerät.
+                Ok(CredentialResolution::NotFound { .. }) if way_cred.is_some() || t.protocol.is_local_port() => None,
                 Ok(CredentialResolution::NotFound { name }) => {
                     return json!({ "error": format!("Kein Zugangsdatensatz „{name}“ am Ziel oder in einem Elternordner") }).to_string();
                 }
@@ -1238,6 +1258,12 @@ impl App {
             (width.clamp(200, 8192), height.clamp(200, 8192))
         };
         let (ep_host, ep_port) = Self::endpoint_of(&t);
+        // Serielle Konsole: eine Schnittstelle nur einmal gleichzeitig (auch über verschiedene Ziele hinweg).
+        if t.protocol == Protocol::Serial {
+            if let Some(other) = self.sessions.serial_in_use(&ep_host) {
+                return json!({ "error": format!("Schnittstelle {ep_host} ist schon in der Sitzung „{other}“ offen. Erst dort trennen.") }).to_string();
+            }
+        }
         let spec = ConnectSpec {
             target,
             title: t.name.clone(),
@@ -1254,7 +1280,7 @@ impl App {
             credentials: payload,
             named_credentials: self.auto_key_credentials(&t),
         };
-        if let Some(def) = rj_tunnel::plan(&self.index, target).cloned() {
+        if let Some(def) = rj_tunnel::plan(&self.index, target).filter(|_| !t.protocol.is_local_port()).cloned() {
             let tspec = match self.tunnel_spec(&def, target) {
                 Ok(s) => s,
                 Err(e) => return json!({ "error": format!("Tunnel „{}“: {e}", def.name) }).to_string(),
@@ -1311,8 +1337,20 @@ impl App {
     /// Öffnet eine Sitzung samt Tab; `tunnel` merkt die Tunnelnutzung.
     pub(crate) fn open_session(&mut self, spec: ConnectSpec, tunnel: Option<(Uuid, String, u16)>) -> SessionId {
         let title = rj_core::charset::mark_visible(&spec.title, false).into_owned();
+        // Serielle Konsole: Mitschrieb-Datei und Parameter in der Fußzeile des Tabs.
+        let serial_note = (spec.protocol == Protocol::Serial).then(|| {
+            let o: serde_json::Value = serde_json::from_str(&spec.request.options_json).unwrap_or_default();
+            let params = serde_json::from_value::<rj_core::SerialOptions>(o.clone()).unwrap_or_default().summary();
+            match o["log_path"].as_str() {
+                Some(p) => format!("{} · {params} · Mitschrieb: {p}", spec.request.host),
+                None => format!("{} · {params} · kein Mitschrieb", spec.request.host),
+            }
+        });
         let s = self.sessions.open(spec);
         self.workspace.open(s, &title);
+        if let Some(n) = serial_note {
+            self.sessions.push_notice(s, &n);
+        }
         if let Some(u) = tunnel {
             self.sessions.set_hold(s, true);
             self.session_tunnels.insert(s, u);

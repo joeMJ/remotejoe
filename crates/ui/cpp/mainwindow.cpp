@@ -144,7 +144,8 @@ QString protocolName(const QString& p)
 	static const QHash<QString, QString> names = { { QStringLiteral("ssh"), QStringLiteral("SSH") },     { QStringLiteral("rdp"), QStringLiteral("RDP") },
 		                                           { QStringLiteral("vnc"), QStringLiteral("VNC") },     { QStringLiteral("web"), QStringLiteral("Web") },
 		                                           { QStringLiteral("psrp"), QStringLiteral("PowerShell") }, { QStringLiteral("proxmox"), QStringLiteral("Proxmox") },
-		                                           { QStringLiteral("hyperv"), QStringLiteral("Hyper-V") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") } };
+		                                           { QStringLiteral("hyperv"), QStringLiteral("Hyper-V") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") },
+		                                           { QStringLiteral("serial"), QStringLiteral("Konsole") } };
 	return names.value(p, p.toUpper());
 }
 
@@ -194,6 +195,7 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 		{ "rdp", "display", "#0b5cad" },
 		{ "ssh", "terminal", "#1b6e20" },
 		{ "telnet", "keyboard", "#1b6e20" },
+		{ "serial", "plug", "#1b6e20" },
 		{ "vnc", "desktop", "#7a3e9d" },
 		{ "web", "globe", "#8a5300" },
 		{ "psrp", "code", "#005f73" },
@@ -336,6 +338,8 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 			item->setDragEnabled(false);
 			item->setDropEnabled(false);
 		}
+		if (n.value(QStringLiteral("no_overview")).toBool())
+			item->setData(true, RoleNoOverview);
 		if (n.value(QStringLiteral("login")).toBool())
 		{
 			item->setData(true, RoleLogin);
@@ -1669,6 +1673,8 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 		}
 		if (i.data(RoleMacro).toInt() != 0 || i.data(RolePlaceholder).toBool() || i.data(RoleFolder).toBool())
 			return;
+		if (i.data(RoleNoOverview).toBool())
+			return; // Ziel will keine Übersichtsseite: nur auswählen
 		const QString id = i.data(RoleId).toString();
 		if (!id.isEmpty())
 			openOverview(QJsonObject{ { QStringLiteral("id"), id } }, i.data(Qt::DecorationRole).value<QIcon>());
@@ -5632,7 +5638,7 @@ void MainWindow::buildAddMenu(QMenu* menu, const QString& parentId)
 {
 	const char* kinds[][2] = { { "folder", "add.folder" }, { "rdp", "add.rdp" },         { "ssh", "add.ssh" },     { "vnc", "add.vnc" },
 		                       { "web", "add.web" },       { "proxmox", "add.proxmox" }, { "hyperv", "add.hyperv" }, { "psrp", "add.psrp" },
-		                       { "telnet", "add.telnet" }, { "task", "add.task" },     { "macro", "add.macro" } };
+		                       { "telnet", "add.telnet" }, { "serial", "add.serial" }, { "task", "add.task" },     { "macro", "add.macro" } };
 	auto run = [this, parentId](QJsonObject cmd) {
 		if (!parentId.isEmpty())
 			cmd.insert(QStringLiteral("parent"), parentId);
@@ -5731,6 +5737,7 @@ void MainWindow::openFolderOverview(const QModelIndex& folder, bool activate)
 			                                          { QStringLiteral("vnc"), QStringLiteral("VNC") },        { QStringLiteral("web"), QStringLiteral("Web") },
 			                                          { QStringLiteral("proxmox"), QStringLiteral("Proxmox") }, { QStringLiteral("hyperv"), QStringLiteral("Hyper-V") },
 			                                          { QStringLiteral("psrp"), QStringLiteral("PowerShell") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") },
+			                                          { QStringLiteral("serial"), QStringLiteral("Konsole") },
 			                                          { QStringLiteral("task"), QStringLiteral("Aufgabe") },   { QStringLiteral("multi"), QStringLiteral("Mehrere Wege") } };
 		for (RjPluginUi* p : rjPluginUis(m_backend))
 			if (const QString n = p->kindName(kind); !n.isEmpty())

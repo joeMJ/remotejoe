@@ -1359,7 +1359,7 @@ SessionPane::SessionPane(RjBackend* backend, std::uint64_t session, const QStrin
 	m_security = new SecurityBar(backend, this);
 	m_ask = new ActionBar(backend, this);
 	// Kopfzeile: Name und Zustand, bei Terminal-Sitzungen (SSH, Telnet) außerdem die Makro-Schaltflächen.
-	const bool terminal = protocol == QLatin1String("ssh") || protocol == QLatin1String("telnet");
+	const bool terminal = protocol == QLatin1String("ssh") || protocol == QLatin1String("telnet") || protocol == QLatin1String("serial");
 	// Telnet ist unverschlüsselt: dauerhafter Hinweis in der Fußzeile (rot, fett).
 	if (protocol == QLatin1String("telnet"))
 		m_telnetHint = backend->text(QStringLiteral("session.telnet.unencrypted"));

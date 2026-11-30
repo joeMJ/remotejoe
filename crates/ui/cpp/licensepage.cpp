@@ -262,6 +262,8 @@ QString SettingsTab::pluginStateText(const QString& id, const QJsonObject& j, co
 			return T("settings.license.ext.incompatible").arg(last.value(QStringLiteral("error")).toString());
 		if (st == QLatin1String("installed"))
 			return T("settings.license.ext.pending").arg(last.value(QStringLiteral("version")).toString());
+		if (st == QLatin1String("available"))
+			return T("settings.license.ext.available").arg(last.value(QStringLiteral("version")).toString());
 	}
 	if (inst.value(QStringLiteral("wartet")).toBool())
 		return T("settings.license.ext.pending").arg(version);
@@ -781,6 +783,16 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 		updateBtn->setToolTip(wartungGrund);
 	}
 	urow->addWidget(updateBtn);
+	// „Jetzt suchen“: nur nachsehen, nichts herunterladen (Ergebnis je Erweiterung in der Liste oben).
+	auto* checkBtn = new QPushButton(faIcon(QStringLiteral("magnifying-glass")), T("settings.license.check"), w);
+	checkBtn->setObjectName(QStringLiteral("pluginsCheck"));
+	checkBtn->setToolTip(T("settings.license.check.tip"));
+	if (!maint)
+	{
+		checkBtn->setEnabled(false);
+		checkBtn->setToolTip(wartungGrund);
+	}
+	urow->addWidget(checkBtn);
 	// Für den Fall, dass der Download nicht klappt: Pakete aus Dateien (gleiche Prüfungen, nur mit Wartung).
 	auto* fileBtn = new QPushButton(faIcon(QStringLiteral("file-import")), T("ext.file.button"), w);
 	fileBtn->setObjectName(QStringLiteral("pluginsFromFile"));
@@ -792,6 +804,24 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 	urow->addWidget(fileBtn);
 	connect(fileBtn, &QPushButton::clicked, this, [this] { pluginsFromFile(); });
 	urow->addStretch(1);
+	// Neustart jederzeit (z. B. nach dem Einspielen aus Datei oder zum Nachladen einer Erweiterung).
+	auto* restartBtn = new QPushButton(faIcon(QStringLiteral("arrows-rotate")), T("settings.license.restart.button"), w);
+	restartBtn->setObjectName(QStringLiteral("pluginsRestart"));
+	restartBtn->setToolTip(T("settings.license.restart.button.tip"));
+	connect(restartBtn, &QPushButton::clicked, this, [this, T] {
+		if (QWidget* top = window(); top && !top->close())
+			return;
+		QProcess p;
+		p.setProgram(QCoreApplication::applicationFilePath());
+		auto env = QProcessEnvironment::systemEnvironment();
+		env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
+		p.setProcessEnvironment(env);
+		if (p.startDetached())
+			qApp->quit();
+		else
+			extLog(T("settings.license.restart.failed"));
+	});
+	urow->addWidget(restartBtn);
 	v->addLayout(urow);
 	// Notausgang, falls eine Erweiterung den Start verhindert: Ordner nennen, den man herausverschieben kann.
 	{
@@ -809,8 +839,8 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 		why->setWordWrap(true);
 		v->addWidget(why);
 	}
-	connect(updateBtn, &QPushButton::clicked, this, [this, T] {
-		const QJsonObject r = QJsonDocument::fromJson(this->edit({ { QStringLiteral("op"), QStringLiteral("plugins_update") } }).toUtf8()).object();
+	auto sync = [this, T](const char* op, const char* startedKey) {
+		const QJsonObject r = QJsonDocument::fromJson(this->edit({ { QStringLiteral("op"), QString::fromLatin1(op) } }).toUtf8()).object();
 		if (r.contains(QStringLiteral("error")))
 		{
 			extLog(r.value(QStringLiteral("error")).toString());
@@ -818,7 +848,7 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 		}
 		m_pluginLast.clear();
 		const QJsonArray started = r.value(QStringLiteral("gestartet")).toArray();
-		extLog(started.isEmpty() ? T("settings.license.update.none") : T("settings.license.update.started").arg(r.value(QStringLiteral("quelle")).toString()));
+		extLog(started.isEmpty() ? T("settings.license.update.none") : T(startedKey).arg(r.value(QStringLiteral("quelle")).toString()));
 		for (const QJsonValue& e : r.value(QStringLiteral("fehler")).toArray())
 		{
 			const QJsonObject eo = e.toObject();
@@ -826,7 +856,9 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 			extLog(QStringLiteral("%1: %2").arg(eo.value(QStringLiteral("id")).toString(), eo.value(QStringLiteral("error")).toString()));
 		}
 		rebuildLicensePage();
-	});
+	};
+	connect(updateBtn, &QPushButton::clicked, this, [sync] { sync("plugins_update", "settings.license.update.started"); });
+	connect(checkBtn, &QPushButton::clicked, this, [sync] { sync("plugins_check", "settings.license.check.started"); });
 }
 
 void SettingsTab::pluginsFromFile()

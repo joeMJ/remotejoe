@@ -194,6 +194,9 @@ pub enum Protocol {
     Psrp,
     /// Terminal über Telnet (unverschlüsselt; Ziele dieses Typs verlangen 0.1.75, siehe `schema::required_program`).
     Telnet,
+    /// Terminal über eine serielle Schnittstelle (Konsolenkabel); `host` ist der Name der Schnittstelle
+    /// (`COM3`, `/dev/ttyUSB0`), es gibt keinen Port. Ziele dieses Typs verlangen 0.1.77.
+    Serial,
 }
 
 impl Protocol {
@@ -208,6 +211,7 @@ impl Protocol {
             Protocol::Hyperv => "Hyper-V",
             Protocol::Psrp => "PowerShell",
             Protocol::Telnet => "Telnet",
+            Protocol::Serial => "Konsole (seriell)",
         }
     }
 
@@ -220,6 +224,8 @@ impl Protocol {
             Protocol::Proxmox => 8006,
             Protocol::Psrp => 5986,
             Protocol::Telnet => 23,
+            // Keine Netzadresse: der Wert ist bedeutungslos und wird nirgends gezeigt.
+            Protocol::Serial => 0,
         }
     }
 
@@ -233,12 +239,18 @@ impl Protocol {
             Protocol::Hyperv => "hyperv",
             Protocol::Psrp => "psrp",
             Protocol::Telnet => "telnet",
+            Protocol::Serial => "serial",
         }
     }
 
-    /// Sitzung mit Terminal (SSH oder Telnet): gleiche Darstellung, Tastenfolgen und Makros.
+    /// Sitzung mit Terminal (SSH, Telnet, serielle Konsole): gleiche Darstellung, Tastenfolgen und Makros.
     pub fn is_terminal(self) -> bool {
-        matches!(self, Protocol::Ssh | Protocol::Telnet)
+        matches!(self, Protocol::Ssh | Protocol::Telnet | Protocol::Serial)
+    }
+
+    /// Ziel ohne Netzadresse (serielle Konsole): kein Port, kein Ping, keine Portprüfung, kein Tunnel.
+    pub fn is_local_port(self) -> bool {
+        self == Protocol::Serial
     }
 }
 
@@ -392,6 +404,7 @@ pub enum ProtocolOptions {
     Ssh(SshOptions),
     Vnc(VncOptions),
     Web(WebOptions),
+    Serial(SerialOptions),
 }
 
 impl ProtocolOptions {
@@ -502,6 +515,67 @@ pub struct VncOptions {
     pub clipboard: ClipboardDirection,
     #[serde(default)]
     pub view_only: bool,
+}
+
+/// Einstellungen einer seriellen Konsole. Alles frei wählbar; die Vorgaben passen zu den meisten Netzgeräten
+/// (115200 8N1 ohne Flusskontrolle). Erweiterungen können Vorlagen je Gerätefamilie anbieten (Operation
+/// `serial_presets`), der Kern kennt keine Gerätelogik.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SerialOptions {
+    pub baud: u32,
+    /// 5 bis 8.
+    pub data_bits: u8,
+    /// `none`, `even`, `odd`.
+    pub parity: String,
+    /// 1 oder 2.
+    pub stop_bits: u8,
+    /// `none`, `hardware` (RTS/CTS), `software` (XON/XOFF).
+    pub flow: String,
+    /// Zeilenende beim Senden von Enter: `cr`, `lf`, `crlf`.
+    pub line_end: String,
+    /// Mitschrieb der Sitzung in den Datenordner (`protokolle/konsole/`).
+    pub log: bool,
+    /// Tastenfolge nach dem Verbinden (wie bei SSH).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_keys: Option<serde_json::Value>,
+}
+
+impl Default for SerialOptions {
+    fn default() -> Self {
+        SerialOptions { baud: 115200, data_bits: 8, parity: "none".into(), stop_bits: 1, flow: "none".into(), line_end: "cr".into(), log: true, auto_keys: None }
+    }
+}
+
+impl SerialOptions {
+    /// Prüft die Werte; Fehlertext für die Oberfläche.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(50..=4_000_000).contains(&self.baud) {
+            return Err("Baudrate muss zwischen 50 und 4000000 liegen".into());
+        }
+        if !(5..=8).contains(&self.data_bits) {
+            return Err("Datenbits: 5 bis 8".into());
+        }
+        if !matches!(self.parity.as_str(), "none" | "even" | "odd") {
+            return Err("Parität: none, even oder odd".into());
+        }
+        if !matches!(self.stop_bits, 1 | 2) {
+            return Err("Stoppbits: 1 oder 2".into());
+        }
+        if !matches!(self.flow.as_str(), "none" | "hardware" | "software") {
+            return Err("Flusskontrolle: none, hardware oder software".into());
+        }
+        if !matches!(self.line_end.as_str(), "cr" | "lf" | "crlf") {
+            return Err("Zeilenende: cr, lf oder crlf".into());
+        }
+        Ok(())
+    }
+
+    /// Kurzform für Anzeigen, z. B. `115200 8N1`.
+    pub fn summary(&self) -> String {
+        let p = match self.parity.as_str() { "even" => 'E', "odd" => 'O', _ => 'N' };
+        format!("{} {}{p}{}", self.baud, self.data_bits, self.stop_bits)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -676,6 +750,9 @@ pub struct Settings {
     /// vererbt und nie angezeigt; Erweiterungen können sie nur setzen und über ein HTTPS-Ticket nutzen.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, CredentialRef>,
+    /// Einfachklick im Baum öffnet für dieses Ziel keine Übersichtsseite (nur auswählen). Wird nicht vererbt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_overview: bool,
 }
 
 impl Settings {
@@ -691,6 +768,7 @@ impl Settings {
             && self.login.is_none()
             && self.inventory.is_none()
             && self.secrets.is_empty()
+            && !self.no_overview
     }
 }
 

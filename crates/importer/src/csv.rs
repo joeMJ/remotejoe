@@ -102,6 +102,8 @@ fn protocol(kind: &str) -> Option<Protocol> {
         Protocol::Psrp
     } else if k.starts_with("telnet") {
         Protocol::Telnet
+    } else if k.starts_with("seriell") || k.starts_with("serial") || k.starts_with("konsole") {
+        Protocol::Serial
     } else {
         return None;
     })

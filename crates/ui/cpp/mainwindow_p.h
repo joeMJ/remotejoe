@@ -27,6 +27,8 @@ inline constexpr int RoleSessionMark = Qt::UserRole + 9;
 inline constexpr int RoleLogin = Qt::UserRole + 10;
 /// Zustand eines Gasts (z. B. `running`), für die Übersicht.
 inline constexpr int RoleGuestState = Qt::UserRole + 11;
+/// Einfachklick öffnet keine Übersichtsseite (Einstellung des Ziels).
+inline constexpr int RoleNoOverview = Qt::UserRole + 13;
 /// Doppelklick öffnet einen anderen Zugangsweg als den Hauptweg.
 inline constexpr int RoleOtherWay = Qt::UserRole + 40;
 // Ordner eines Moduls (eigenes Symbol, Einfachklick öffnet die Karte des Moduls).

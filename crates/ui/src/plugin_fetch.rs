@@ -217,6 +217,8 @@ enum SyncAnlass {
     Lizenz,
     /// „Erweiterungen aktualisieren“ bzw. nach einem Programm-Update: nur Neueres.
     Update,
+    /// „Jetzt suchen“: nur nachsehen, ob die Quelle Neueres hat; nichts herunterladen.
+    Pruefen,
 }
 
 /// Wie ein Download entschieden wird.
@@ -226,6 +228,8 @@ pub enum FetchMode {
     Install,
     /// Nur holen, wenn die Quelle Neueres hat als installiert („Erweiterungen aktualisieren“, nach Programm-Update).
     Update,
+    /// Nur prüfen („Jetzt suchen“): Neueres wird gemeldet, nicht geladen.
+    Check,
 }
 
 /// Rechner der Quelle für Meldungen („wird heruntergeladen von …“).
@@ -239,6 +243,8 @@ enum Geladen {
     /// Neuere passende Fassung geladen und geprüft (Signatur, Prüfsumme), liegt im Speicher.
     Neu { version: String, datei: String, data: Vec<u8> },
     Aktuell(String),
+    /// Nur geprüft: Neuere Fassung in der Quelle vorhanden (nicht geladen).
+    Verfuegbar(String),
     /// Keine Erweiterung dieser Kennung für diese Plattform in der Quelle.
     Fehlt(String),
     /// Index da, aber keine Fassung passt zu dieser Programmversion.
@@ -251,6 +257,8 @@ enum Geladen {
 enum Out {
     Installed(String, PathBuf),
     UpToDate(String),
+    /// Nur geprüft: Neueres vorhanden.
+    Available(String),
     Unavailable(String),
     Incompatible(String),
     Error(String),
@@ -329,6 +337,7 @@ fn einspielen(
                 None
             }
             Geladen::Aktuell(v) => Some(Out::UpToDate(v)),
+            Geladen::Verfuegbar(v) => Some(Out::Available(v)),
             Geladen::Fehlt(w) => Some(Out::Unavailable(w)),
             Geladen::Passt(w) => Some(Out::Incompatible(w)),
             Geladen::Fehler(e) => Some(Out::Error(e)),
@@ -394,9 +403,12 @@ fn laden(s: &ablage::Sitzung, id: &str, platform: &str, key: &sign::VerifyingKey
         };
         let version = Version::parse(&f.version).map_err(|e| e.to_string())?;
         if let Some(inst) = installed_manifest(id).and_then(|m| Version::parse(&m.version).ok()) {
-            if inst >= version || (mode == FetchMode::Update && inst == version) {
+            if inst >= version || (matches!(mode, FetchMode::Update | FetchMode::Check) && inst == version) {
                 return Ok((Geladen::Aktuell(inst.to_string()), dep_ids(&f.braucht)));
             }
+        }
+        if mode == FetchMode::Check {
+            return Ok((Geladen::Verfuegbar(f.version.clone()), dep_ids(&f.braucht)));
         }
         let limits = Limits { max_bytes: 400 * 1024 * 1024, timeout: std::time::Duration::from_secs(30 * 60) };
         let data = ablage::datei_geprueft(s, &dir, &f.datei, key, limits, Some(cancel), None)?;
@@ -419,6 +431,7 @@ fn result_json(id: &str, o: Out) -> Value {
             json!({ "state": "installed", "id": id, "version": version, "swapped": swapped, "neustart": true })
         }
         Out::UpToDate(version) => json!({ "state": "uptodate", "id": id, "version": version }),
+        Out::Available(version) => json!({ "state": "available", "id": id, "version": version }),
         Out::Unavailable(why) => json!({ "state": "unavailable", "id": id, "error": why }),
         Out::Incompatible(why) => json!({ "state": "incompatible", "id": id, "error": why }),
         Out::Error(e) => json!({ "state": "error", "id": id, "error": e }),
@@ -471,7 +484,11 @@ impl App {
         let host = host_of(&zugang.0);
         let (url, kennwort) = zugang;
         let platform = rj_update::platform();
-        let mode = if anlass == SyncAnlass::Update { FetchMode::Update } else { FetchMode::Install };
+        let mode = match anlass {
+            SyncAnlass::Update => FetchMode::Update,
+            SyncAnlass::Pruefen => FetchMode::Check,
+            _ => FetchMode::Install,
+        };
         // Voraussichtliche Erweiterungen (für „wird heruntergeladen“ und Meldungen, falls schon die Anmeldung scheitert).
         let vorab = App::kandidaten(&if lizenz_ids.is_empty() { katalog().ids() } else { lizenz_ids.clone() }, anlass).0;
         let laufend = vorab.clone();
@@ -604,6 +621,17 @@ impl App {
         let zugang = ablage().ok_or("Keine Update-Quelle in der Lizenz")?;
         let current = Version::parse(rj_update::CURRENT_VERSION).map_err(|e| e.to_string())?;
         self.plugins_sync(zugang, current, SyncAnlass::Update, licensed_ids())
+    }
+
+    /// „Jetzt suchen“ (Lizenzseite): wie „aktualisieren“, aber nur nachsehen; Neueres wird als `available` gemeldet
+    /// und erst mit „Erweiterungen aktualisieren“ geholt.
+    pub fn plugins_check(&mut self) -> Result<Value, String> {
+        if let Some(grund) = crate::license::wartung_grund() {
+            return Err(grund);
+        }
+        let zugang = ablage().ok_or("Keine Update-Quelle in der Lizenz")?;
+        let current = Version::parse(rj_update::CURRENT_VERSION).map_err(|e| e.to_string())?;
+        self.plugins_sync(zugang, current, SyncAnlass::Pruefen, licensed_ids())
     }
 
     /// Läuft gerade ein Download einer Erweiterung? Kennungen.

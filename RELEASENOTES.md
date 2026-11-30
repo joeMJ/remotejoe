@@ -1,3 +1,13 @@
+## 0.1.77 – Serielle Konsole, Übersichtsseite abschaltbar
+
+- Neuer Zieltyp „Konsole (seriell)“ für Konsolenkabel an Switches, Access Points, Firewalls und kleinen Rechnern: Schnittstelle (COM3, /dev/ttyUSB0) mit Liste der gefundenen Schnittstellen und „Neu suchen“, Baudrate, Datenbits, Parität, Stoppbits, Flusskontrolle und Zeilenende frei wählbar (Vorgabe 115200 8N1). Das Terminal ist dasselbe wie bei SSH und Telnet, mit Kopieren, Einfügen, Suchen, Tastenfolgen und Makros.
+- Eine Schnittstelle kann nur eine Sitzung gleichzeitig halten; ein zweiter Versuch nennt die offene Sitzung. Ist die Schnittstelle von einem anderen Programm belegt, fehlt sie oder fehlen die Rechte, sagt die Meldung das (unter Linux mit dem Hinweis auf die Gruppe dialout).
+- Mitschrieb: Auf Wunsch (Vorgabe an) landet alles Empfangene je Sitzung in einer Datei unter Datenordner/protokolle/konsole/; der Pfad steht in der Fußzeile des Tabs.
+- Erweiterungen können Vorlagen je Gerätefamilie anbieten (Feld „Vorlage“ im Zielobjekt); ohne Erweiterung gibt es das Feld nicht.
+- Zielobjekt: Haken „Übersichtsseite bei Einfachklick nicht öffnen“. Ein Klick im Baum wählt das Ziel dann nur aus; Doppelklick verbindet wie gewohnt. Die Übersicht bleibt über die Ordnerübersicht erreichbar.
+- Einstellungen → Lizenz und Erweiterungen: „Jetzt suchen“ prüft die Update-Quelle auf neuere Erweiterungen, ohne etwas herunterzuladen (Ergebnis je Erweiterung in der Liste); „Neu starten“ beendet remotejoe und startet es neu.
+- Datenbestände mit einem Konsolen-Ziel verlangen 0.1.77 oder neuer (ältere Fassungen kennen den Zieltyp nicht).
+
 ## 0.1.76 – Schneller Zielbaum, Ordner sortieren
 
 - Deutlich schnellerer Aufbau des Zielbaums bei großen Datenbeständen: bisher viele Sekunden, jetzt Millisekunden.

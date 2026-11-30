@@ -167,6 +167,7 @@ fn protocol_label(p: Protocol) -> &'static str {
         Protocol::Proxmox => "Proxmox",
         Protocol::Hyperv => "Hyper-V",
         Protocol::Psrp => "PowerShell",
+        Protocol::Serial => "Konsole",
         #[allow(unreachable_patterns)]
         _ => "Ziel",
     }
@@ -220,6 +221,8 @@ impl App {
     /// Adresse für Portprüfung und Ping: beim Ziel der Host, beim Gast die gemeldete bzw. ermittelte IP.
     fn ov_host(&self, s: &Subject) -> Option<String> {
         match s {
+            // Serielle Konsole: keine Netzadresse, also kein Ping und keine Portprüfung.
+            Subject::Target(t) if t.protocol.is_local_port() => None,
             Subject::Target(t) => Some(t.host.clone()).filter(|h| !h.trim().is_empty()),
             Subject::Guest { address, .. } => address.clone().or_else(|| self.overview.store.load_key(&s.key()).value("ip").map(str::to_string)),
         }
@@ -256,7 +259,11 @@ impl App {
         match &s {
             Subject::Target(t) => {
                 v["name"] = json!(rj_core::charset::mark_visible(&t.name, false));
-                v["sub"] = json!(format!("{} · {}:{}", protocol_label(t.protocol), rj_core::charset::mark_visible(&t.host, false), t.effective_port()));
+                v["sub"] = if t.protocol.is_local_port() {
+                    json!(format!("{} · {}", protocol_label(t.protocol), rj_core::charset::mark_visible(&t.host, false)))
+                } else {
+                    json!(format!("{} · {}:{}", protocol_label(t.protocol), rj_core::charset::mark_visible(&t.host, false), t.effective_port()))
+                };
                 v["notes"] = json!(t.meta.notes);
                 // Zugangswege: Knopf je Weg in der Kopfkarte; hervorgehoben der Weg für den Doppelklick.
                 v["main_way"] = json!(protocol_label(t.protocol));

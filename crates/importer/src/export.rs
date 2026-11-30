@@ -92,6 +92,7 @@ fn csv_type(p: Protocol) -> &'static str {
         Protocol::Hyperv => "Hyper-V",
         Protocol::Psrp => "PowerShell",
         Protocol::Telnet => "Telnet",
+        Protocol::Serial => "Seriell",
     }
 }
 

@@ -810,6 +810,15 @@ QWidget* PropertiesTab::pageGeneral()
 		m_fav->setEnabled(false);
 	track(m_fav, QStringLiteral("favorite"));
 	f->addRow(QString(), m_fav);
+	// Einfachklick im Baum: Übersichtsseite für dieses Ziel nicht öffnen (nur Ziele).
+	if (m_data.contains(QStringLiteral("no_overview")))
+	{
+		m_noOverview = new QCheckBox(rjText(m_backend, "edit.no_overview"), w);
+		m_noOverview->setChecked(m_data.value(QStringLiteral("no_overview")).toBool());
+		m_noOverview->setToolTip(rjText(m_backend, "edit.no_overview.tip"));
+		track(m_noOverview, QStringLiteral("no_overview"));
+		f->addRow(QString(), m_noOverview);
+	}
 	// Inventar mit Anmeldung (SSH/PowerShell): geerbt, an, aus. Web-Ziele sind ohne eigene Festlegung aus.
 	if (m_data.contains(QStringLiteral("inventory")))
 	{
@@ -880,6 +889,46 @@ QWidget* PropertiesTab::pageConnection()
 		f->addRow(pl, m_port);
 		m_errors.insert(QStringLiteral("port"), errorLabel(w));
 		f->addRow(QString(), m_errors.value(QStringLiteral("port")));
+		if (proto == QLatin1String("serial"))
+		{
+			// Serielle Konsole: Host ist der Name der Schnittstelle; gefundene Schnittstellen zur Auswahl, kein Port.
+			hl->setText(rjText(m_backend, "edit.serial.port"));
+			m_host->setPlaceholderText(QStringLiteral("COM3 / /dev/ttyUSB0"));
+			auto* row = new QWidget(w);
+			auto* rl = new QHBoxLayout(row);
+			rl->setContentsMargins(0, 0, 0, 0);
+			auto* found = new QComboBox(row);
+			found->setObjectName(QStringLiteral("serialPorts"));
+			found->setMinimumWidth(220);
+			auto* rescan = new QPushButton(rjText(m_backend, "edit.serial.rescan"), row);
+			rl->addWidget(found, 1);
+			rl->addWidget(rescan);
+			auto fill = [this, found](const QJsonArray& ports) {
+				found->clear();
+				found->addItem(rjText(m_backend, "edit.serial.found").arg(ports.size()), QString());
+				for (const QJsonValue& v : ports)
+				{
+					const QJsonObject o = v.toObject();
+					const QString info = o.value(QStringLiteral("info")).toString();
+					found->addItem(info.isEmpty() ? o.value(QStringLiteral("name")).toString() : QStringLiteral("%1 – %2").arg(o.value(QStringLiteral("name")).toString(), info), o.value(QStringLiteral("name")).toString());
+				}
+			};
+			fill(m_data.value(QStringLiteral("serial_ports")).toArray());
+			connect(found, &QComboBox::activated, this, [this, found](int i) {
+				const QString n = found->itemData(i).toString();
+				if (!n.isEmpty())
+				{
+					m_host->setText(n);
+					markDirty(QStringLiteral("host"));
+				}
+			});
+			connect(rescan, &QPushButton::clicked, this, [this, fill] {
+				fill(parse(edit({ { QStringLiteral("op"), QStringLiteral("serial_ports") } })).value(QStringLiteral("ports")).toArray());
+			});
+			f->addRow(QString(), row);
+			for (QWidget* x : { static_cast<QWidget*>(m_port), static_cast<QWidget*>(m_errors.value(QStringLiteral("port"))) })
+				f->setRowVisible(x, false);
+		}
 		if (proto == QLatin1String("web"))
 		{
 			// Bei Web genügt die Adresse (URL); Host und Port werden daraus abgeleitet.
@@ -1013,6 +1062,80 @@ QWidget* PropertiesTab::pageConnection()
 		}
 		else if (proto == QLatin1String("vnc"))
 			check("view_only", "edit.opt.view_only");
+		else if (proto == QLatin1String("serial"))
+		{
+			// Parameter der Schnittstelle: alles frei wählbar; Vorlagen kommen aus den Erweiterungen (falls geladen).
+			auto combo = [&](const char* key, const char* label, const QList<QPair<QString, QString>>& items, const QString& fallback) {
+				auto* cb = new QComboBox(w);
+				for (const auto& it : items)
+					cb->addItem(rjText(m_backend, it.second.toLatin1().constData()), it.first);
+				cb->setCurrentIndex(qMax(0, cb->findData(o.value(QString::fromLatin1(key)).toString(fallback))));
+				track(cb, QStringLiteral("options"));
+				f->addRow(rjText(m_backend, label), cb);
+				m_opts.insert(QString::fromLatin1(key), cb);
+				return cb;
+			};
+			const QJsonArray presets = m_data.value(QStringLiteral("serial_presets")).toArray();
+			QComboBox* preset = nullptr;
+			if (!presets.isEmpty())
+			{
+				preset = new QComboBox(w);
+				preset->setObjectName(QStringLiteral("serialPreset"));
+				preset->addItem(rjText(m_backend, "edit.serial.preset.none"), QJsonValue());
+				for (const QJsonValue& v : presets)
+					preset->addItem(v.toObject().value(QStringLiteral("name")).toString(), v.toObject());
+				f->addRow(rjText(m_backend, "edit.serial.preset"), preset);
+			}
+			// Baudrate als Zahl (Serde erwartet eine Zahl, keine Zeichenkette), mit üblichen Werten als Vorschlag.
+			auto* baud = new QLineEdit(QString::number(o.value(QStringLiteral("baud")).toInt(115200)), w);
+			baud->setProperty("numeric", true);
+			baud->setPlaceholderText(QStringLiteral("115200"));
+			auto* baudList = new QCompleter({ QStringLiteral("9600"), QStringLiteral("19200"), QStringLiteral("38400"), QStringLiteral("57600"), QStringLiteral("115200") }, baud);
+			baud->setCompleter(baudList);
+			track(baud, QStringLiteral("options"));
+			f->addRow(rjText(m_backend, "edit.serial.baud"), baud);
+			m_opts.insert(QStringLiteral("baud"), baud);
+			m_errors.insert(QStringLiteral("baud"), errorLabel(w));
+			f->addRow(QString(), m_errors.value(QStringLiteral("baud")));
+			auto* dataBits = new QLineEdit(QString::number(o.value(QStringLiteral("data_bits")).toInt(8)), w);
+			dataBits->setProperty("numeric", true);
+			dataBits->setMaximumWidth(60);
+			track(dataBits, QStringLiteral("options"));
+			f->addRow(rjText(m_backend, "edit.serial.data_bits"), dataBits);
+			m_opts.insert(QStringLiteral("data_bits"), dataBits);
+			QComboBox* parity = combo("parity", "edit.serial.parity", { { QStringLiteral("none"), QStringLiteral("edit.serial.parity.none") }, { QStringLiteral("even"), QStringLiteral("edit.serial.parity.even") }, { QStringLiteral("odd"), QStringLiteral("edit.serial.parity.odd") } }, QStringLiteral("none"));
+			auto* stopBits = new QLineEdit(QString::number(o.value(QStringLiteral("stop_bits")).toInt(1)), w);
+			stopBits->setProperty("numeric", true);
+			stopBits->setMaximumWidth(60);
+			track(stopBits, QStringLiteral("options"));
+			f->addRow(rjText(m_backend, "edit.serial.stop_bits"), stopBits);
+			m_opts.insert(QStringLiteral("stop_bits"), stopBits);
+			QComboBox* flow = combo("flow", "edit.serial.flow", { { QStringLiteral("none"), QStringLiteral("edit.serial.flow.none") }, { QStringLiteral("hardware"), QStringLiteral("edit.serial.flow.hardware") }, { QStringLiteral("software"), QStringLiteral("edit.serial.flow.software") } }, QStringLiteral("none"));
+			QComboBox* lineEnd = combo("line_end", "edit.serial.line_end", { { QStringLiteral("cr"), QStringLiteral("edit.serial.line_end.cr") }, { QStringLiteral("lf"), QStringLiteral("edit.serial.line_end.lf") }, { QStringLiteral("crlf"), QStringLiteral("edit.serial.line_end.crlf") } }, QStringLiteral("cr"));
+			auto* log = new QCheckBox(rjText(m_backend, "edit.serial.log"), w);
+			log->setChecked(o.value(QStringLiteral("log")).toBool(true));
+			log->setToolTip(rjText(m_backend, "edit.serial.log.tip"));
+			track(log, QStringLiteral("options"));
+			f->addRow(QString(), log);
+			m_opts.insert(QStringLiteral("log"), log);
+			auto* hint = new QLabel(rjText(m_backend, "edit.serial.hint"), w);
+			hint->setWordWrap(true);
+			hint->setObjectName(QStringLiteral("rjMuted"));
+			f->addRow(QString(), hint);
+			if (preset)
+				connect(preset, &QComboBox::activated, this, [this, preset, baud, dataBits, parity, stopBits, flow, lineEnd](int i) {
+					const QJsonObject p = preset->itemData(i).toJsonObject();
+					if (p.isEmpty())
+						return;
+					baud->setText(QString::number(p.value(QStringLiteral("baud")).toInt(115200)));
+					dataBits->setText(QString::number(p.value(QStringLiteral("data_bits")).toInt(8)));
+					stopBits->setText(QString::number(p.value(QStringLiteral("stop_bits")).toInt(1)));
+					parity->setCurrentIndex(qMax(0, parity->findData(p.value(QStringLiteral("parity")).toString(QStringLiteral("none")))));
+					flow->setCurrentIndex(qMax(0, flow->findData(p.value(QStringLiteral("flow")).toString(QStringLiteral("none")))));
+					lineEnd->setCurrentIndex(qMax(0, lineEnd->findData(p.value(QStringLiteral("line_end")).toString(QStringLiteral("cr")))));
+					markDirty(QStringLiteral("options"));
+				});
+		}
 		else if (proto == QLatin1String("web") || proto == QLatin1String("proxmox"))
 		{
 			text("url", "edit.opt.url");
@@ -1800,6 +1923,8 @@ QJsonObject PropertiesTab::collect() const
 	}
 	if (m_inventory && m_dirty.contains(QStringLiteral("inventory")))
 		f.insert(QStringLiteral("inventory"), m_inventory->currentData().toString());
+	if (m_noOverview && m_dirty.contains(QStringLiteral("no_overview")))
+		f.insert(QStringLiteral("no_overview"), m_noOverview->isChecked());
 	if (target && m_dirty.contains(QStringLiteral("host")))
 		f.insert(QStringLiteral("host"), m_host->text());
 	if (target && m_dirty.contains(QStringLiteral("port")))
@@ -3367,7 +3492,7 @@ BulkAddTab::BulkAddTab(RjBackend* backend, const QString& parentId, QWidget* par
 	top->addLayout(f, 3);
 	m_kind = new QComboBox(left);
 	m_kind->setObjectName(QStringLiteral("bulkKind"));
-	for (const char* k : { "rdp", "ssh", "vnc", "web", "proxmox", "hyperv", "psrp", "telnet" })
+	for (const char* k : { "rdp", "ssh", "vnc", "web", "proxmox", "hyperv", "psrp", "telnet", "serial" })
 		m_kind->addItem(rjText(backend, (QByteArray("add.") + k).constData()).remove(QLatin1Char('&')), QString::fromLatin1(k));
 	auto* kl = new QLabel(rjText(backend, "bulk.kind"), left);
 	kl->setBuddy(m_kind);
@@ -4970,6 +5095,7 @@ QString PropertiesTab::protocolGlyph(const QString& protocol)
 		{ QStringLiteral("vnc"), QStringLiteral("desktop") }, { QStringLiteral("web"), QStringLiteral("globe") },
 		{ QStringLiteral("psrp"), QStringLiteral("code") }, { QStringLiteral("proxmox"), QStringLiteral("cubes") },
 		{ QStringLiteral("hyperv"), QStringLiteral("layer-group") }, { QStringLiteral("telnet"), QStringLiteral("keyboard") },
+		{ QStringLiteral("serial"), QStringLiteral("plug") },
 	};
 	return map.value(protocol, QStringLiteral("plug"));
 }

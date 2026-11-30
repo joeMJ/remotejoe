@@ -119,6 +119,7 @@ fn protocol_from(kind: &str) -> Option<Protocol> {
         "hyperv" => Protocol::Hyperv,
         "psrp" => Protocol::Psrp,
         "telnet" => Protocol::Telnet,
+        "serial" => Protocol::Serial,
         _ => return None,
     })
 }
@@ -153,6 +154,18 @@ pub fn validate_connection(protocol: Protocol, host: &str, port: Option<&Value>,
         }
     }
     if let Some(o) = options {
+        if protocol == Protocol::Serial {
+            match serde_json::from_value::<rj_core::SerialOptions>(o.clone()) {
+                Ok(s) => {
+                    if let Err(m) = s.validate() {
+                        e.insert("baud".into(), m);
+                    }
+                }
+                Err(x) => {
+                    e.insert("baud".into(), format!("Konsole: {x}"));
+                }
+            }
+        }
         if matches!(protocol, Protocol::Web | Protocol::Proxmox) {
             if let Some(url) = o.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
                 let lower = url.to_ascii_lowercase();
@@ -221,6 +234,11 @@ fn options_from(protocol: Protocol, v: &Value) -> Result<ProtocolOptions, String
         Protocol::Vnc => serde_json::from_value(v.clone()).map(ProtocolOptions::Vnc),
         Protocol::Web | Protocol::Proxmox => serde_json::from_value(v.clone()).map(ProtocolOptions::Web),
         Protocol::Psrp | Protocol::Telnet => return Ok(ProtocolOptions::None),
+        Protocol::Serial => {
+            let o: rj_core::SerialOptions = serde_json::from_value(v.clone()).map_err(|e| format!("Optionen: ungültiger Wert ({e})"))?;
+            o.validate()?;
+            return Ok(ProtocolOptions::Serial(o));
+        }
     };
     r.map_err(|e| format!("Optionen: ungültiger Wert ({e})"))
 }
@@ -231,6 +249,7 @@ fn options_value(o: &ProtocolOptions) -> Value {
         ProtocolOptions::Ssh(x) => serde_json::to_value(x).unwrap_or_default(),
         ProtocolOptions::Vnc(x) => serde_json::to_value(x).unwrap_or_default(),
         ProtocolOptions::Web(x) => serde_json::to_value(x).unwrap_or_default(),
+        ProtocolOptions::Serial(x) => serde_json::to_value(x).unwrap_or_default(),
         ProtocolOptions::None => json!({}),
     }
 }
@@ -308,6 +327,10 @@ impl App {
             v["port"] = json!(t.port);
             v["default_port"] = json!(t.protocol.default_port());
             v["options"] = options_value(&t.options);
+            if t.protocol == Protocol::Serial {
+                v["serial_ports"] = json!(rj_ssh::serial::ports().into_iter().map(|(n, i)| json!({ "name": n, "info": i })).collect::<Vec<_>>());
+                v["serial_presets"] = json!(crate::plugins::serial_presets(self));
+            }
             v["templates"] = json!(self.index.templates.iter().filter(|x| x.protocol == t.protocol).map(|x| json!({ "id": x.id, "name": x.name, "is_default": x.is_default })).collect::<Vec<_>>());
             if let Ok(Some((tid, origin))) = rj_core::inherit::resolve_tunnel(&self.index, id) {
                 let name = self.index.tunnels.iter().find(|x| x.id == tid).map(|x| x.name.clone()).unwrap_or_default();
@@ -322,6 +345,7 @@ impl App {
         }
         v["inventory"] = json!(match settings.inventory { None => "inherit", Some(true) => "on", Some(false) => "off" });
         if let Some(Node::Target(t)) = &node {
+            v["no_overview"] = json!(t.settings.no_overview);
             // Eigene Zugangsdaten eines Wegs: Benutzername zeigen, nie das Kennwort.
             v["ways"] = json!(t
                 .ways
@@ -504,6 +528,8 @@ impl App {
         let op = str_of(&c, "op").unwrap_or_default().to_string();
         let r = match op.as_str() {
             "editor" => return id_of(&c, "id").map(|id| self.editor_json(id)).unwrap_or_else(|| err("ID fehlt")),
+            // Serielle Konsole: vorhandene Schnittstellen (Editor „Neu suchen“) und Vorlagen der Erweiterungen.
+            "serial_ports" => return ok(json!({ "ports": rj_ssh::serial::ports().into_iter().map(|(n, i)| json!({ "name": n, "info": i })).collect::<Vec<_>>(), "presets": crate::plugins::serial_presets(self) })),
             "check_text" => return ok(check_text(str_of(&c, "text").unwrap_or_default(), c.get("multiline").and_then(Value::as_bool).unwrap_or(false))),
             "add" => self.op_add(&c),
             "bulk_preview" => self.op_bulk(&c, false),
@@ -978,6 +1004,7 @@ impl App {
                 })
             }
             "plugins_update" => self.plugins_update(),
+            "plugins_check" => self.plugins_check(),
             // Erweiterungen aus Datei: erst prüfen (Prüfdialog), dann einspielen (prüft erneut).
             "plugins_file_check" => self.plugins_file_check(&strings_of(&c, "dateien")),
             "plugins_file_install" => self.plugins_file_install(&strings_of(&c, "dateien")),
@@ -1474,6 +1501,9 @@ impl App {
             }
             if let Some(i) = inventory {
                 settings.inventory = i;
+            }
+            if let Some(b) = f.get("no_overview").and_then(Value::as_bool) {
+                settings.no_overview = b;
             }
             if let Some(d) = str_of(&f, "description") {
                 meta.description = d.to_string();
@@ -3432,6 +3462,7 @@ fn ways_from(v: &Value, t: &rj_core::Target, index: &Index) -> Result<(Vec<rj_co
             Some("vnc") => Protocol::Vnc,
             Some("psrp") => Protocol::Psrp,
             Some("telnet") => Protocol::Telnet,
+            Some("serial") => Protocol::Serial,
             _ => return Err(format!("Weg {nr}: Protokoll fehlt oder wird nicht unterstützt")),
         };
         let host = w.get("host").and_then(Value::as_str).unwrap_or_default().trim().to_string();

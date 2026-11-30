@@ -456,6 +456,20 @@ pub fn providers(anschluss: &str) -> Vec<String> {
     v
 }
 
+/// Vorlagen für serielle Konsolen aus den Erweiterungen: jede freigeschaltete Erweiterung darf die Operation
+/// `serial_presets` beantworten (`[{ "name", "baud", "data_bits", "parity", "stop_bits", "flow", "line_end" }]`);
+/// Erweiterungen ohne diese Operation werden übergangen. Der Kern kennt keine Gerätefamilien.
+pub fn serial_presets(app: &mut App) -> Vec<Value> {
+    let mut out = Vec::new();
+    for p in all() {
+        let h = host(app);
+        if let Some(Ok(Value::Array(list))) = p.handle(h, "serial_presets", &Value::Null) {
+            out.extend(list.into_iter().filter(|v| v.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty())));
+        }
+    }
+    out
+}
+
 pub fn any_active() -> bool {
     !all().is_empty()
 }

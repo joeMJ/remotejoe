@@ -28,6 +28,8 @@ struct Options {
     legacy_allowed: u8,
     /// Telnet statt SSH (Zieltyp Telnet, unverschlüsselt).
     telnet: bool,
+    /// Serielle Konsole statt SSH: `host` ist der Name der Schnittstelle, die Parameter stehen in denselben Optionen.
+    serial: bool,
 }
 
 fn main() {
@@ -210,6 +212,13 @@ async fn establish(
     ask: rj_ssh::client::HostKeyAsk,
 ) -> Result<(Option<SshConnection>, Shell, bool), String> {
     let opts: Options = serde_json::from_str(&r.options_json).unwrap_or_default();
+    if opts.serial {
+        let params: rj_ssh::serial::SerialParams = serde_json::from_str(&r.options_json).unwrap_or_default();
+        let name = r.host.clone();
+        // Blockierendes Öffnen außerhalb der Laufzeit.
+        let shell = tokio::task::spawn_blocking(move || rj_ssh::serial::open(&name, &params)).await.map_err(|e| e.to_string())??;
+        return Ok((None, shell, false));
+    }
     if opts.telnet {
         let term = opts.term.clone().unwrap_or_else(|| "xterm".into());
         let timeout = Duration::from_secs(r.connect_timeout_secs.max(1) as u64);

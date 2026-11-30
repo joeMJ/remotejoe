@@ -304,8 +304,8 @@ pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(120);
 pub fn worker_program(p: Protocol) -> Option<&'static str> {
     match p {
         Protocol::Rdp | Protocol::Hyperv => Some("rj-worker-rdp"),
-        // Telnet: derselbe Terminal-Worker im Telnet-Modus (Option `telnet`).
-        Protocol::Ssh | Protocol::Telnet => Some("rj-worker-ssh"),
+        // Telnet und serielle Konsole: derselbe Terminal-Worker (Optionen `telnet` bzw. `serial`).
+        Protocol::Ssh | Protocol::Telnet | Protocol::Serial => Some("rj-worker-ssh"),
         Protocol::Vnc => Some("rj-worker-vnc"),
         // Proxmox: die Weboberfläche des Hosts; Gäste haben eigene Konsolen.
         Protocol::Web | Protocol::Proxmox => Some("rj-worker-web"),
@@ -881,6 +881,14 @@ impl Manager {
         self.hold.contains(&s)
     }
 
+    /// Serielle Konsole: Titel der Sitzung, die die Schnittstelle `port` gerade offen hat (nur eine je Schnittstelle).
+    pub fn serial_in_use(&self, port: &str) -> Option<String> {
+        self.sessions
+            .values()
+            .find(|x| x.spec.protocol == Protocol::Serial && x.spec.request.host.eq_ignore_ascii_case(port) && !matches!(x.state.as_str(), "failed" | "disconnected" | "crashed"))
+            .map(|x| x.spec.title.clone())
+    }
+
     /// Hinweis im Tab einer Sitzung.
     pub fn push_notice(&mut self, s: SessionId, text: &str) {
         self.pending.push(UiEvent::Notice { s, text: text.to_string() });
@@ -1056,7 +1064,7 @@ impl Manager {
         x.admin = None;
         let (n, automatic) = (x.connect_count, std::mem::take(&mut x.auto_reconnect));
         x.auto = None;
-        if !matches!(x.spec.protocol, Protocol::Rdp | Protocol::Ssh | Protocol::Telnet) {
+        if !matches!(x.spec.protocol, Protocol::Rdp | Protocol::Ssh | Protocol::Telnet | Protocol::Serial) {
             return;
         }
         let cfg: Option<rj_core::autokeys::AutoKeys> = serde_json::from_str::<serde_json::Value>(&x.spec.request.options_json)

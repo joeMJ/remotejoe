@@ -24,6 +24,8 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# Serielle Konsole; ohne libudev (Portliste über /sys bzw. die Registry), damit der Bau keine Systembibliothek braucht.
+serialport = { version = "4.10", default-features = false }
 
 [features]
 # Nur für Tests: löst im Terminal des Workers auf bestimmte Ausgabe Panik oder Hänger aus.

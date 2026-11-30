@@ -31,6 +31,7 @@ fn protocol(kind: &str) -> Option<Protocol> {
         "HyperV" | "16" => Protocol::Hyperv,
         "Proxmox" => Protocol::Proxmox,
         "Telnet" => Protocol::Telnet,
+        "Serial" | "SerialPort" => Protocol::Serial,
         _ => return None,
     })
 }

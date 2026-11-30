@@ -51,6 +51,10 @@ pub fn required_program(index: &Index) -> Option<String> {
                     if t.protocol == crate::model::Protocol::Telnet || t.ways.iter().any(|w| w.protocol == crate::model::Protocol::Telnet) {
                         raise(best, "0.1.75");
                     }
+                    // 0.1.77: Zieltyp serielle Konsole.
+                    if t.protocol == crate::model::Protocol::Serial || t.ways.iter().any(|w| w.protocol == crate::model::Protocol::Serial) {
+                        raise(best, "0.1.77");
+                    }
                 }
             }
         }
