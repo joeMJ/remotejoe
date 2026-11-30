@@ -142,6 +142,7 @@ const READ_ONLY_OPS: &[&str] = &[
     "index", "target", "folder", "node_path", "settings_extra", "settings_core", "data_dir", "text", "demo", "vault_open", "read_only",
     "device", "inventory", "inventory_web_way", "services_ip", "cli_ticket", "http_ticket", "secret_state", "folder_has_slot", "snmp_ticket", "busy", "busy_set",
     "busy_clear", "cfgstore_state", "light", "redact", "mcp_target", "login_kinds", "edition", "tree_changed",
+    "index_generation", "device_keys", "diag", "tree_display_parents", "tree_grouped_folders",
 ];
 
 impl FfiHost {
@@ -296,6 +297,11 @@ pub fn plugin_call(p: &dyn Plugin, host: Option<&mut dyn Host>, shared: Option<A
                 p.set_settings(h, a.get("c").unwrap_or(&Value::Null));
                 ok(Value::Null)
             }
+            None => no_host(),
+        },
+        // Alle Angaben für den Baum in einem Aufruf (ab 0.1.76), ohne den Ordnerinhalt über die Grenze zu reichen.
+        "tree_marks" => match host {
+            Some(h) => ok(serde_json::to_value(p.tree_marks(h)).unwrap_or(Value::Null)),
             None => no_host(),
         },
         "folder_marked" => match de::<rj_core::model::Folder>(a.get("f").cloned().unwrap_or(Value::Null)) {
@@ -499,6 +505,19 @@ pub mod host {
         /// Startzeit, nur wenn eingeschaltet.
         pub(crate) fn start() -> Option<Instant> {
             on().then(Instant::now)
+        }
+
+        /// Zeile ausgeben (ohne Schwelle), wenn das Protokoll eingeschaltet ist – für Zeilen der Erweiterungen
+        /// (Host-Operation `diag`).
+        pub fn line(text: &str) {
+            if !on() {
+                return;
+            }
+            if let Ok(s) = SINK.read() {
+                if let Some(f) = *s {
+                    f(text);
+                }
+            }
         }
 
         /// Zeile ausgeben, wenn seit `t0` mehr als die Schwelle verging; `detail` wird nur dann gebildet.
@@ -786,6 +805,10 @@ pub mod host {
         }
         fn set_settings(&self, host: &mut dyn Host, c: &Value) {
             self.get(Some(host), "set_settings", json!({ "c": c }));
+        }
+        /// Sammelabfrage; eine ältere Bibliothek kennt die Methode nicht (Fehler) → `None`, der Kern fragt je Ordner.
+        fn tree_marks(&self, host: &mut dyn Host) -> Option<crate::TreeMarks> {
+            unres(self.raw(Some(host), None, "tree_marks", Value::Null)).ok().and_then(|v| serde_json::from_value::<Option<crate::TreeMarks>>(v).ok()).flatten()
         }
         fn folder_marked(&self, f: &rj_core::model::Folder) -> bool {
             self.get(None, "folder_marked", json!({ "f": f })).as_bool().unwrap_or(false)

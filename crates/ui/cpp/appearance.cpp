@@ -191,6 +191,10 @@ AppearanceTab::AppearanceTab(RjBackend* backend, QWidget* parent)
 	form->addRow(QString(), m_round);
 	m_favorites = new QCheckBox(T("appearance.show_favorites"), page);
 	form->addRow(QString(), m_favorites);
+	m_sortFolders = new QCheckBox(T("appearance.sort_folders_first"), page);
+	form->addRow(QString(), m_sortFolders);
+	m_groupedFirst = new QCheckBox(T("appearance.grouped_first"), page);
+	form->addRow(QString(), m_groupedFirst);
 	for (QSpinBox** sp : { &m_flyOpen, &m_flyClose })
 	{
 		*sp = new QSpinBox(page);
@@ -332,6 +336,14 @@ AppearanceTab::AppearanceTab(RjBackend* backend, QWidget* parent)
 		if (!m_loading)
 			apply({ { QStringLiteral("show_favorites"), on } });
 	});
+	connect(m_sortFolders, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_loading)
+			apply({ { QStringLiteral("sort_folders_first"), on } });
+	});
+	connect(m_groupedFirst, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_loading)
+			apply({ { QStringLiteral("grouped_first"), on } });
+	});
 	connect(m_flyOpen, &QSpinBox::editingFinished, this, [this] {
 		if (!m_loading)
 			apply({ { QStringLiteral("flyout_open_ms"), m_flyOpen->value() } });
@@ -419,6 +431,8 @@ void AppearanceTab::reload()
 	m_iconStyle->setCurrentIndex(qMax(0, m_iconStyle->findData(m_state.value(QStringLiteral("icon_style")).toString(QStringLiteral("einheitlich")))));
 	m_round->setChecked(m_state.value(QStringLiteral("round_corners")).toBool(true));
 	m_favorites->setChecked(m_state.value(QStringLiteral("show_favorites")).toBool(true));
+	m_sortFolders->setChecked(m_state.value(QStringLiteral("sort_folders_first")).toBool(true));
+	m_groupedFirst->setChecked(m_state.value(QStringLiteral("grouped_first")).toBool(false));
 	m_flyOpen->setValue(m_state.value(QStringLiteral("flyout_open_ms")).toInt(300));
 	m_flyClose->setValue(m_state.value(QStringLiteral("flyout_close_ms")).toInt(500));
 	m_searchMin->setValue(m_state.value(QStringLiteral("search_min_chars")).toInt(4));

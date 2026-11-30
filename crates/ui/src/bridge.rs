@@ -102,7 +102,7 @@ pub mod qobject {
         fn is_vault_open(self: &RjBackend) -> bool;
         #[qinvokable]
         #[cxx_name = "treeJson"]
-        fn tree_json(self: &RjBackend, filter: &QString) -> QString;
+        fn tree_json(self: Pin<&mut RjBackend>, filter: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "propertiesJson"]
         fn properties_json(self: &RjBackend, id: &QString) -> QString;
@@ -442,8 +442,8 @@ impl qobject::RjBackend {
         self.app().is_some_and(|a| a.demo || (a.vault.is_some() && !a.locked))
     }
 
-    fn tree_json(&self, filter: &QString) -> QString {
-        q(self.app().map(|a| a.tree_json(&filter.to_string())).unwrap_or_else(|| "[]".into()))
+    fn tree_json(self: Pin<&mut Self>, filter: &QString) -> QString {
+        q(self.app_mut().map(|a| a.tree_json(&filter.to_string())).unwrap_or_else(|| "[]".into()))
     }
 
     fn properties_json(&self, id: &QString) -> QString {

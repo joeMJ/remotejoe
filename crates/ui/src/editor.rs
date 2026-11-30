@@ -516,6 +516,15 @@ impl App {
                 let pos = c.get("pos").and_then(Value::as_u64).map(|p| p as usize);
                 edit::move_node(idx, id, parent, pos).map(|_| json!({ "ok": true }))
             }),
+            "sort" => {
+                let folders_first = self.config.appearance.sort_folders_first;
+                let grouped_first = self.config.appearance.grouped_first;
+                let grouped: std::collections::HashSet<uuid::Uuid> = self.grouped_folders.values().flatten().copied().collect();
+                self.simple("Sortieren", |idx| {
+                    let id = id_of(&c, "id").ok_or(EditError::NotFound)?;
+                    edit::sort_children(idx, id, folders_first, &grouped, grouped_first).map(|_| json!({ "ok": true }))
+                })
+            }
             "reorder" => self.simple("Verschieben", |idx| {
                 let id = id_of(&c, "id").ok_or(EditError::NotFound)?;
                 edit::reorder(idx, id, c.get("delta").and_then(Value::as_i64).unwrap_or(0) as i32).map(|_| json!({ "ok": true }))
@@ -616,8 +625,9 @@ impl App {
             "templates" => Ok(json!(self.index.templates.iter().map(|t| json!({ "id": t.id, "name": t.name, "protocol": t.protocol.as_str(), "is_default": t.is_default })).collect::<Vec<_>>())),
             // Favoriten als Baumknoten (Ordner „Favoriten“ oben im Baum); Verweise, keine Kopien.
             "favorites_tree" => {
+                let marks = crate::plugins::tree_marks(self);
                 let lights = |id: Uuid| self.lights.get(&id).copied();
-                let mut nodes = crate::tree::listed(&self.index, &self.index.favorites, "", &lights);
+                let mut nodes = crate::tree::listed(&self.index, &self.index.favorites, "", &lights, &marks);
                 crate::tree::mark_devices(&mut nodes, &|id| self.overview.devices.get(&id).map(crate::overview::inventory::device_key));
                 Ok(json!(nodes))
             }
@@ -3038,7 +3048,7 @@ pub(crate) mod tests {
         assert_eq!(list["logins"][0]["username"], "admin");
         assert!(!list.to_string().contains("geheim-1"), "Kennwort nie in der Liste");
         // Im Baum steht die Anmeldung im Ordner.
-        let tree = crate::tree::tree(&app.index, "", &|_| None);
+        let tree = crate::tree::tree(&app.index, "", &|_| None, &Default::default());
         assert!(tree[0].children.iter().any(|n| n.login && n.id.to_string() == lid));
         // Am Ordner wählen: das Ziel erbt sie.
         let r = cmd(&mut app, json!({ "op": "update", "id": f, "credential": { "mode": "login", "login": lid } }));

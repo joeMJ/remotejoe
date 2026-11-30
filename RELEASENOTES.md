@@ -1,3 +1,11 @@
+## 0.1.76 – Schneller Zielbaum, Ordner sortieren
+
+- Deutlich schnellerer Aufbau des Zielbaums bei großen Datenbeständen: bisher viele Sekunden, jetzt Millisekunden.
+- Zielbaum, Rechtsklick auf einen Ordner → „Inhalt alphabetisch sortieren“: sortiert nur diese Ebene nach Namen (Zahlen natürlich, „Haus 2“ vor „Haus 10“; Umlaute wie ihr Grundbuchstabe) und speichert die Reihenfolge. Strg+Z macht es rückgängig.
+- Einstellungen → Darstellung: „Beim alphabetischen Sortieren Ordner vor Zielen“ (Vorgabe an) und „Beim alphabetischen Sortieren gruppierte Ordner zuerst“ (Vorgabe aus). Beide wirken nur beim Sortieren.
+- VNC: Anmeldung mit Benutzer und Kennwort (Sicherheitstyp 30, z. B. Bildschirmfreigabe von macOS). Ein VNC-Ziel mit Benutzername nutzt sie von selbst, wenn die Gegenstelle sie anbietet.
+- Diagnoseprotokoll: jeder Aufbau des Zielbaums steht mit Knotenzahl und Dauer im Protokoll.
+
 ## 0.1.75 – Telnet
 
 - Neuer Zieltyp „Telnet“ (Port 23) für ältere Geräte ohne SSH: Terminal wie bei SSH, mit Kopieren, Einfügen und Tastenfolgen. Die Anmeldung mit den hinterlegten Zugangsdaten läuft von selbst (Benutzer und Kennwort je einmal); ohne Zugangsdaten meldet man sich von Hand an.

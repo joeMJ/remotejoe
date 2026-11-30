@@ -369,6 +369,8 @@ impl App {
                 let id = id_of(&a, "id")?;
                 serde_json::to_value(self.overview.devices.get(&id)).map_err(|e| e.to_string())
             }
+            // Alle Gerätearten in einem Aufruf (Ziel-ID → Schlüssel der Erweiterung). Ab 0.1.76.
+            "device_keys" => Ok(Value::Object(self.overview.devices.iter().map(|(id, d)| (id.to_string(), json!(d.key))).collect())),
             "set_device" => {
                 let id = id_of(&a, "id")?;
                 match serde_json::from_value::<Option<DeviceInfo>>(a["device"].clone()).map_err(|e| e.to_string())? {
@@ -470,6 +472,11 @@ impl App {
                 self.plugin_events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::TreeChanged);
                 Ok(Value::Null)
             }
+            // Zeile einer Erweiterung ins Diagnoseprotokoll (nur wenn es an ist). Ab 0.1.76.
+            "diag" => {
+                crate::diag::line(&format!("[erw] {}", a["text"].as_str().unwrap_or_default()));
+                Ok(Value::Null)
+            }
             // Nur Darstellung: `source` (Kennung der Erweiterung) meldet, welche Ziele unter welchem Ziel stehen
             // (`parents`: Kind → Eltern); ersetzt die frühere Meldung derselben Quelle. Ab 0.1.75.
             "tree_display_parents" => {
@@ -483,6 +490,22 @@ impl App {
                     self.display_parents.remove(&source);
                 } else {
                     self.display_parents.insert(source, map);
+                }
+                if changed {
+                    self.plugin_events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::TreeChanged);
+                }
+                Ok(json!({ "changed": changed }))
+            }
+            // Nur Darstellung: `source` meldet Ordner, die als gruppiert gelten (`ids`; eigenes Symbol, auf Wunsch vorn);
+            // ersetzt die frühere Meldung derselben Quelle. Ab 0.1.76.
+            "tree_grouped_folders" => {
+                let source = a["source"].as_str().filter(|s| !s.is_empty()).ok_or("Quelle fehlt")?.to_string();
+                let set: std::collections::HashSet<Uuid> = a["ids"].as_array().map(|v| v.iter().filter_map(|x| Uuid::parse_str(x.as_str()?).ok()).collect()).unwrap_or_default();
+                let changed = self.grouped_folders.get(&source) != Some(&set);
+                if set.is_empty() {
+                    self.grouped_folders.remove(&source);
+                } else {
+                    self.grouped_folders.insert(source, set);
                 }
                 if changed {
                     self.plugin_events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::TreeChanged);

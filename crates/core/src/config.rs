@@ -168,6 +168,10 @@ pub struct AppearanceSettings {
     pub round_corners: bool,
     /// Ordner „Favoriten“ oben im Baum.
     pub show_favorites: bool,
+    /// „Inhalt alphabetisch sortieren“: Unterordner vor Zielen.
+    pub sort_folders_first: bool,
+    /// „Inhalt alphabetisch sortieren“: Ordner, die eine Erweiterung als gruppiert meldet, vor den übrigen.
+    pub grouped_first: bool,
     /// Zielbereich (F9-Block) angeheftet; sonst klappt er ein und öffnet beim Überfahren der Registerkarte „Ziele“.
     pub tree_pinned: bool,
     /// Verzögerung beim Aufklappen (Verweilen über „Ziele“) und Zuklappen (nach dem Verlassen), in Millisekunden.
@@ -198,6 +202,8 @@ impl Default for AppearanceSettings {
             icon_colors: Default::default(),
             round_corners: true,
             show_favorites: true,
+            sort_folders_first: true,
+            grouped_first: false,
             tree_pinned: true,
             flyout_open_ms: 300,
             flyout_close_ms: 500,

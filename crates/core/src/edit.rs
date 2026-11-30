@@ -245,6 +245,61 @@ pub fn reorder(index: &mut Index, id: Uuid, delta: i32) -> Result<(), EditError>
     Ok(())
 }
 
+/// Schlüssel für die Namenssortierung: klein, Umlaute wie ihr Grundbuchstabe (ä → a, ß → ss), Ziffernfolgen als
+/// Zahl („Haus 2“ vor „Haus 10“).
+fn sort_key(name: &str) -> Vec<(u8, u128, String)> {
+    let folded: String = name
+        .chars()
+        .flat_map(|c| match c {
+            'ä' | 'Ä' => "a".chars().collect::<Vec<_>>(),
+            'ö' | 'Ö' => vec!['o'],
+            'ü' | 'Ü' => vec!['u'],
+            'ß' => vec!['s', 's'],
+            c => c.to_lowercase().collect(),
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut chars = folded.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            let mut digits = String::new();
+            while let Some(&d) = chars.peek().filter(|d| d.is_ascii_digit()) {
+                digits.push(d);
+                chars.next();
+            }
+            let n = digits.trim_start_matches('0').parse::<u128>().unwrap_or(if digits.chars().all(|d| d == '0') { 0 } else { u128::MAX });
+            out.push((0, n, String::new()));
+        } else {
+            let mut text = String::new();
+            while let Some(&t) = chars.peek().filter(|t| !t.is_ascii_digit()) {
+                text.push(t);
+                chars.next();
+            }
+            out.push((1, 0, text));
+        }
+    }
+    out
+}
+
+/// Sortiert den Inhalt eines Ordners (nur diese Ebene) nach Namen und speichert die Reihenfolge. Mit `grouped_first`
+/// stehen die Ordner aus `grouped` (von Erweiterungen als gruppiert gemeldet) vorn, mit `folders_first` danach die
+/// übrigen Unterordner vor den Zielen. Anmeldeobjekte des Ordners werden ebenfalls nach Namen sortiert.
+pub fn sort_children(index: &mut Index, id: Uuid, folders_first: bool, grouped: &std::collections::HashSet<Uuid>, grouped_first: bool) -> Result<(), EditError> {
+    let f = folder_mut(index, id).ok_or(EditError::NotAFolder)?;
+    // Stabil: gleiche Schlüssel behalten ihre bisherige Reihenfolge.
+    f.children.sort_by_cached_key(|n| {
+        let folder = matches!(n, Node::Folder(_));
+        (!(grouped_first && folder && grouped.contains(&n.id())), folders_first && !folder, sort_key(n.name()), n.name().to_string())
+    });
+    let slots = login_slots(index, id);
+    let mut logins: Vec<Login> = slots.iter().map(|&i| index.logins[i].clone()).collect();
+    logins.sort_by_cached_key(|l| (sort_key(&l.name), l.name.clone()));
+    for (slot, l) in slots.into_iter().zip(logins) {
+        index.logins[slot] = l;
+    }
+    Ok(())
+}
+
 fn renew_ids(node: &mut Node) {
     match node {
         Node::Target(t) => t.id = Uuid::new_v4(),
@@ -627,6 +682,43 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_children_natural_umlauts_and_folders_first() {
+        let mut idx = Index::default();
+        let mut f = Folder::new("Ort");
+        let sub = Folder::new("Zentrale");
+        let mut inner = Folder::new("innen");
+        inner.children.push(Node::Target(Target::new("b", Protocol::Ssh, "192.0.2.2")));
+        inner.children.push(Node::Target(Target::new("a", Protocol::Ssh, "192.0.2.1")));
+        for n in ["Haus 10", "haus 2", "Ärztehaus", "Bahnhof", "Haus 02"] {
+            f.children.push(Node::Target(Target::new(n, Protocol::Ssh, "192.0.2.9")));
+        }
+        f.children.push(Node::Folder(sub));
+        f.children.push(Node::Folder(inner));
+        let fid = f.id;
+        idx.root.children.push(Node::Folder(f));
+        let names = |idx: &Index| folder(idx, fid).unwrap().children.iter().map(|n| n.name().to_string()).collect::<Vec<_>>();
+
+        let none = std::collections::HashSet::new();
+        sort_children(&mut idx, fid, false, &none, false).unwrap();
+        assert_eq!(names(&idx), ["Ärztehaus", "Bahnhof", "Haus 02", "haus 2", "Haus 10", "innen", "Zentrale"]);
+        sort_children(&mut idx, fid, true, &none, false).unwrap();
+        assert_eq!(names(&idx), ["innen", "Zentrale", "Ärztehaus", "Bahnhof", "Haus 02", "haus 2", "Haus 10"]);
+        // Gruppierter Ordner „Zentrale“ zuerst; ohne den Schalter wirkt die Meldung nicht.
+        let zentrale = folder(&idx, fid).unwrap().children.iter().find(|n| n.name() == "Zentrale").unwrap().id();
+        let grouped = std::collections::HashSet::from([zentrale]);
+        sort_children(&mut idx, fid, true, &grouped, true).unwrap();
+        assert_eq!(names(&idx), ["Zentrale", "innen", "Ärztehaus", "Bahnhof", "Haus 02", "haus 2", "Haus 10"]);
+        sort_children(&mut idx, fid, false, &grouped, true).unwrap();
+        assert_eq!(names(&idx), ["Zentrale", "Ärztehaus", "Bahnhof", "Haus 02", "haus 2", "Haus 10", "innen"]);
+        sort_children(&mut idx, fid, true, &grouped, false).unwrap();
+        assert_eq!(names(&idx), ["innen", "Zentrale", "Ärztehaus", "Bahnhof", "Haus 02", "haus 2", "Haus 10"]);
+        let inner = folder(&idx, fid).unwrap().children.iter().find_map(|n| match n { Node::Folder(x) if x.name == "innen" => Some(x), _ => None }).unwrap();
+        assert_eq!(inner.children[0].name(), "b", "nur die oberste Ebene wird sortiert");
+        let target = inner.children[0].id();
+        assert!(sort_children(&mut idx, target, true, &none, false).is_err(), "Ziel ist kein Ordner");
+    }
 
     #[test]
     fn copies_are_numbered_and_sorted_after_the_original() {

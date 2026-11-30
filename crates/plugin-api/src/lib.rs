@@ -33,10 +33,63 @@ pub fn now() -> u64 {
 }
 
 /// Virtueller Eintrag unter einem Ordner (kein Ziel; eine Erweiterung öffnet ihn).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VirtualChild {
     pub id: Uuid,
     pub name: String,
+}
+
+/// Angaben einer Erweiterung für den Baum in EINEM Aufruf (ab 0.1.76): markierte Ordner (eigenes Symbol, eigene
+/// Karte), virtuelle Einträge je Ordner und Gerätearten von Zielen, die die Erweiterung an Ordnern führt. Ersetzt
+/// die Rundfrage je Ordner über die Grenze zur Bibliothek (die den ganzen Ordnerinhalt je Aufruf serialisierte).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TreeMarks {
+    #[serde(default)]
+    pub marked: std::collections::HashSet<Uuid>,
+    #[serde(default)]
+    pub virtual_children: std::collections::HashMap<Uuid, Vec<VirtualChild>>,
+    #[serde(default)]
+    pub devices: Vec<(Uuid, String)>,
+}
+
+impl TreeMarks {
+    /// Aus den Methoden je Ordner (`folder_marked`, `folder_virtual_children`, `folder_devices`) über den ganzen
+    /// Index, ohne Aufrufe über eine Grenze. `folder_devices` nur für Ordner mit Angaben von Erweiterungen
+    /// (`extra` nicht leer), wie bisher.
+    pub fn collect<P: Plugin + ?Sized>(p: &P, index: &Index) -> TreeMarks {
+        fn walk<P: Plugin + ?Sized>(p: &P, f: &Folder, out: &mut TreeMarks) {
+            if p.folder_marked(f) {
+                out.marked.insert(f.id);
+            }
+            let v = p.folder_virtual_children(f);
+            if !v.is_empty() {
+                out.virtual_children.insert(f.id, v);
+            }
+            if !f.extra.is_empty() {
+                out.devices.extend(p.folder_devices(f));
+            }
+            for n in &f.children {
+                if let rj_core::Node::Folder(sub) = n {
+                    walk(p, sub, out);
+                }
+            }
+        }
+        let mut out = TreeMarks::default();
+        walk(p, &index.root, &mut out);
+        out
+    }
+
+    pub fn merge(&mut self, other: TreeMarks) {
+        self.marked.extend(other.marked);
+        for (k, v) in other.virtual_children {
+            self.virtual_children.entry(k).or_default().extend(v);
+        }
+        self.devices.extend(other.devices);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.marked.is_empty() && self.virtual_children.is_empty() && self.devices.is_empty()
+    }
 }
 
 /// Geräteart eines Ziels, wie eine Erweiterung sie aus dem Inventar erkennt (neutral für Baum, Symbole, Übersicht).
@@ -190,6 +243,20 @@ pub trait HostExt {
         self.index_owned()
     }
     fn index_owned(&self) -> Index;
+    /// Der Index lesend (bei Bibliotheken der Zwischenspeicher, neu geholt nur bei geändertem Stand).
+    fn index_borrow(&self) -> &Index;
+    /// Zeile ins Diagnoseprotokoll des Kerns (nur wenn es eingeschaltet ist; ab 0.1.76, ältere Kerne übergehen
+    /// den Aufruf). Für Zeitmessungen innerhalb einer Erweiterung.
+    fn diag(&mut self, text: &str) {
+        let _ = self.call_json("diag", json!({ "text": text }));
+    }
+    /// Dauer seit `t0` ins Diagnoseprotokoll, wenn sie `min_ms` erreicht.
+    fn diag_since(&mut self, t0: std::time::Instant, min_ms: u128, what: &str) {
+        let ms = t0.elapsed().as_millis();
+        if ms >= min_ms {
+            self.diag(&format!("{what} {ms} ms"));
+        }
+    }
     /// Laufende Abfrage eines Ziels merken bzw. beenden (keine doppelten Starts; die Übersicht zeigt „läuft“).
     fn busy_set(&mut self, key: &str, job: u64) {
         let _ = self.call_json("busy_set", json!({ "key": key, "job": job }));
@@ -214,11 +281,21 @@ pub trait HostExt {
     fn edit(&mut self, cmd: Value) -> Result<Value, String> {
         self.call_json("edit", cmd)
     }
+    /// Ziel aus dem Index (Kopie). Seit 0.1.76 aus dem Index-Zwischenspeicher statt je Aufruf über die Grenze
+    /// (gleicher Stand wie der Kern; nach einer Änderung über den Host wird der Index neu geholt).
     fn target(&mut self, id: Uuid) -> Option<Target> {
-        self.call_json("target", json!({ "id": id })).ok().and_then(|v| serde_json::from_value(v).ok())
+        match self.index_borrow().path_to(id)?.last()? {
+            rj_core::Node::Target(t) => Some(t.clone()),
+            _ => None,
+        }
     }
+    /// Ordner aus dem Index (Kopie; auch die Wurzel), siehe [`HostExt::target`].
     fn folder(&mut self, id: Uuid) -> Option<Folder> {
-        self.call_json("folder", json!({ "id": id })).ok().and_then(|v| serde_json::from_value(v).ok())
+        let idx = self.index_borrow();
+        if id == idx.root.id {
+            return Some(idx.root.clone());
+        }
+        rj_core::edit::folder(idx, id).cloned()
     }
     /// Einstellungsabschnitt der Erweiterung (Zusatzschlüssel in `[features]`).
     fn settings_section<T: DeserializeOwned + Default>(&mut self) -> T {
@@ -248,6 +325,12 @@ pub trait HostExt {
         self.call_json("read_only", Value::Null).ok().and_then(|v| v.as_bool()).unwrap_or(true)
     }
     /// Geräteart je Ziel (aus dem Inventar).
+    /// Schlüssel aller bekannten Gerätearten in einem Aufruf (Ziel-ID → `DeviceInfo::key`). Ab 0.1.76; ältere Kerne
+    /// kennen die Operation nicht (`None`).
+    fn device_keys(&mut self) -> Option<std::collections::HashMap<Uuid, String>> {
+        let v = self.call_json("device_keys", Value::Null).ok()?;
+        Some(v.as_object()?.iter().filter_map(|(k, v)| Some((Uuid::parse_str(k).ok()?, v.as_str()?.to_string()))).collect())
+    }
     fn device(&mut self, id: Uuid) -> Option<DeviceInfo> {
         self.call_json("device", json!({ "id": id })).ok().and_then(|v| serde_json::from_value(v).ok())
     }
@@ -377,6 +460,13 @@ pub trait HostExt {
         let map: Map<String, Value> = parents.iter().map(|(c, p)| (c.to_string(), Value::from(p.to_string()))).collect();
         let _ = self.call_json("tree_display_parents", json!({ "source": source, "parents": map }));
     }
+    /// Nur Darstellung im Baum: Ordner, die als gruppiert gelten (eigenes Symbol, auf Wunsch vor den übrigen);
+    /// ersetzt die frühere Meldung derselben Quelle (`source`), leer = keine. Ab 0.1.76; ältere Kerne kennen die
+    /// Operation nicht (Fehler, wird ignoriert).
+    fn tree_grouped_folders(&mut self, source: &str, ids: &std::collections::HashSet<Uuid>) {
+        let list: Vec<Value> = ids.iter().map(|i| Value::from(i.to_string())).collect();
+        let _ = self.call_json("tree_grouped_folders", json!({ "source": source, "ids": list }));
+    }
     /// Kurzform: Name und Pfad eines Knotens.
     fn node_path(&mut self, id: Uuid) -> String {
         self.call_json("node_path", json!({ "id": id })).ok().map(|v| s(&v, "path")).unwrap_or_default()
@@ -389,6 +479,9 @@ impl HostExt for dyn Host + '_ {
     }
     fn index_owned(&self) -> Index {
         self.index_ref().clone()
+    }
+    fn index_borrow(&self) -> &Index {
+        self.index_ref()
     }
 }
 
@@ -649,6 +742,12 @@ pub trait Plugin: Sync + Send {
     }
     fn settings_json(&self, _host: &mut dyn Host, _m: &mut Map<String, Value>) {}
     fn set_settings(&self, _host: &mut dyn Host, _c: &Value) {}
+    /// Alle Angaben für den Baum in einem Aufruf (siehe [`TreeMarks`]); Vorgabe: aus den Methoden je Ordner über
+    /// den Index des Hosts. `None` liefert nur eine ältere Bibliothek, die die Methode nicht kennt – der Kern fragt
+    /// dann wie früher je Ordner.
+    fn tree_marks(&self, host: &mut dyn Host) -> Option<TreeMarks> {
+        Some(TreeMarks::collect(self, host.index_ref()))
+    }
     /// Trägt der Ordner Angaben der Erweiterung (eigenes Symbol, eigene Karte)?
     fn folder_marked(&self, _f: &Folder) -> bool {
         false

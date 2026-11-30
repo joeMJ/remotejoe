@@ -56,6 +56,8 @@ private:
 	QComboBox* m_treeSize;
 	QCheckBox* m_round = nullptr;
 	QCheckBox* m_favorites = nullptr;
+	QCheckBox* m_sortFolders = nullptr;
+	QCheckBox* m_groupedFirst = nullptr;
 	class QSpinBox* m_flyOpen = nullptr;
 	class QSpinBox* m_flyClose = nullptr;
 	class QSpinBox* m_searchMin = nullptr;

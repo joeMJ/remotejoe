@@ -19,6 +19,17 @@ fn sink(line: &str) {
     crate::bridge::qobject::diag_log_line(&cxx_qt_lib::QString::from(line));
 }
 
+/// Ist das Zeitprotokoll eingeschaltet?
+pub fn on() -> bool {
+    rj_plugin_api::ffi::host::diag::on()
+}
+
+/// Zeile ins Zeitprotokoll (nur wenn es eingeschaltet ist): eigene Messungen des Kerns und Zeilen der Erweiterungen
+/// (Host-Operation `diag`).
+pub fn line(text: &str) {
+    rj_plugin_api::ffi::host::diag::line(text);
+}
+
 /// Schalter anwenden (beim Start und nach jeder Änderung). `RJ_DIAG` schaltet zusätzlich ein.
 pub fn apply(on: bool) {
     let on = on || env_on();

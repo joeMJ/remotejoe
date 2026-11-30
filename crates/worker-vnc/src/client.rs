@@ -1,4 +1,5 @@
-//! RFB-Client (RFB 3.3/3.7/3.8, RFC 6143) mit VNC-Kennwort und VeNCrypt.
+//! RFB-Client (RFB 3.3/3.7/3.8, RFC 6143) mit VNC-Kennwort, VeNCrypt und Benutzer/Kennwort über
+//! Diffie-Hellman (Sicherheitstyp 30).
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -34,6 +35,8 @@ pub enum VncError {
     AuthFailed(String),
     #[error("Kennwort erforderlich")]
     PasswordRequired,
+    #[error("Benutzername erforderlich (die Gegenstelle meldet nur mit Benutzer und Kennwort an)")]
+    UsernameRequired,
     #[error("TLS: {0}")]
     Tls(String),
     #[error("Zertifikat abgelehnt")]
@@ -484,6 +487,69 @@ fn vnc_auth(r: &mut dyn Read, w: &mut dyn Write, p: &VncParams) -> Result<(), Vn
     Ok(())
 }
 
+/// RFB-Sicherheitstyp 30: Benutzer und Kennwort, geschützt durch Diffie-Hellman und AES-128.
+const DH_AUTH: u8 = 30;
+
+/// Antwort für Typ 30. Der Server schickt Generator (u16), Schlüssellänge n (u16), Primzahl und seinen
+/// öffentlichen Schlüssel (je n Bytes). Schlüssel für AES-128-ECB ist MD5 des gemeinsamen Geheimnisses (n Bytes);
+/// verschlüsselt werden 128 Bytes: Benutzer (64, nullterminiert) und Kennwort (64, nullterminiert), Rest zufällig.
+/// Zurück gehen die 128 verschlüsselten Bytes und der eigene öffentliche Schlüssel (n Bytes).
+pub fn dh_auth_response(gen: u16, prime: &[u8], server_pub: &[u8], user: &[u8], pw: &[u8], rnd: &mut dyn FnMut(&mut [u8])) -> Result<(Vec<u8>, Vec<u8>), VncError> {
+    use aes::cipher::{BlockEncrypt as _, KeyInit as _};
+    use num_bigint::BigUint;
+    let n = prime.len();
+    let p = BigUint::from_bytes_be(prime);
+    let y = BigUint::from_bytes_be(server_pub);
+    let one = BigUint::from(1u8);
+    if n < 16 || p <= one || y <= one || y >= &p - &one || gen < 2 {
+        return Err(VncError::Refused("ungültige Diffie-Hellman-Werte der Gegenstelle".into()));
+    }
+    let mut xb = vec![0u8; n];
+    rnd(&mut xb);
+    let x = BigUint::from_bytes_be(&xb) % (&p - &one);
+    let x = if x <= one { BigUint::from(2u8) } else { x };
+    let own = BigUint::from(gen).modpow(&x, &p);
+    let shared = y.modpow(&x, &p);
+    let pad = |v: &BigUint| {
+        let b = v.to_bytes_be();
+        let mut out = vec![0u8; n.saturating_sub(b.len())];
+        out.extend_from_slice(&b);
+        out
+    };
+    let key = <md5::Md5 as md5::Digest>::digest(pad(&shared));
+    let mut block = [0u8; 128];
+    rnd(&mut block);
+    let ul = user.len().min(63);
+    block[..ul].copy_from_slice(&user[..ul]);
+    block[ul] = 0;
+    let pl = pw.len().min(63);
+    block[64..64 + pl].copy_from_slice(&pw[..pl]);
+    block[64 + pl] = 0;
+    let aes = aes::Aes128::new_from_slice(&key).expect("16 Bytes");
+    for chunk in block.chunks_mut(16) {
+        aes.encrypt_block(chunk.into());
+    }
+    Ok((block.to_vec(), pad(&own)))
+}
+
+fn dh_auth(r: &mut dyn Read, w: &mut dyn Write, p: &VncParams) -> Result<(), VncError> {
+    let user = p.username.as_ref().ok_or(VncError::UsernameRequired)?;
+    let pw = p.password.as_ref().ok_or(VncError::PasswordRequired)?;
+    let gen = read_u16(r)?;
+    let n = read_u16(r)? as usize;
+    if !(16..=1024).contains(&n) {
+        return Err(VncError::Refused(format!("Diffie-Hellman-Schlüssellänge {n} nicht unterstützt")));
+    }
+    let prime = read_vec(r, n)?;
+    let server_pub = read_vec(r, n)?;
+    let mut rnd = |b: &mut [u8]| getrandom::fill(b).expect("Zufallszahlen");
+    let (cred, own) = dh_auth_response(gen, &prime, &server_pub, user.as_bytes(), pw.as_bytes(), &mut rnd)?;
+    w.write_all(&cred)?;
+    w.write_all(&own)?;
+    w.flush()?;
+    Ok(())
+}
+
 fn security_result(r: &mut dyn Read, minor: u8) -> Result<(), VncError> {
     let res = read_u32(r)?;
     if res != 0 {
@@ -535,8 +601,11 @@ impl VncClient {
             }
             read_vec(&mut r, n as usize)?
         };
+        let have_login = p.username.is_some() && p.password.is_some();
         let choice = if p.prefer_tls && types.contains(&19) {
             19
+        } else if types.contains(&DH_AUTH) && have_login {
+            DH_AUTH
         } else if types.contains(&2) && p.password.is_some() {
             2
         } else if types.contains(&1) {
@@ -545,6 +614,8 @@ impl VncClient {
             19
         } else if types.contains(&2) {
             return Err(VncError::PasswordRequired);
+        } else if types.contains(&DH_AUTH) {
+            return Err(if p.password.is_none() { VncError::PasswordRequired } else { VncError::UsernameRequired });
         } else {
             return Err(VncError::NoSecurity(types));
         };
@@ -607,6 +678,11 @@ impl VncClient {
                     }
                     _ => {}
                 }
+                security_result(&mut r, minor)?;
+            }
+            DH_AUTH => {
+                security = "Benutzer/Kennwort (Diffie-Hellman)".into();
+                dh_auth(&mut r, &mut w, p)?;
                 security_result(&mut r, minor)?;
             }
             _ => unreachable!(),
@@ -949,6 +1025,46 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gegenprobe Typ 30: Server-Seite mit RFC-2409-Gruppe 2 (1024 Bit) nachgebaut; der Server muss Benutzer und
+    /// Kennwort aus der Antwort wiederherstellen können.
+    #[test]
+    fn dh_auth_server_recovers_credentials() {
+        use aes::cipher::{BlockDecrypt as _, KeyInit as _};
+        use num_bigint::BigUint;
+        const P: &str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD\
+                         EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED\
+                         EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF";
+        let p = BigUint::parse_bytes(P.as_bytes(), 16).unwrap();
+        let prime = p.to_bytes_be();
+        assert_eq!(prime.len(), 128);
+        let sx = BigUint::parse_bytes(b"1234567890abcdef1234567890abcdef1234567890abcdef", 16).unwrap();
+        let spub = BigUint::from(2u8).modpow(&sx, &p).to_bytes_be();
+        let mut spub_pad = vec![0u8; 128 - spub.len()];
+        spub_pad.extend_from_slice(&spub);
+        let mut seed = 7u8;
+        let mut rnd = |b: &mut [u8]| {
+            for v in b.iter_mut() {
+                seed = seed.wrapping_mul(31).wrapping_add(17);
+                *v = seed;
+            }
+        };
+        let (cred, own) = dh_auth_response(2, &prime, &spub_pad, b"john", "Kennwört".as_bytes(), &mut rnd).unwrap();
+        assert_eq!((cred.len(), own.len()), (128, 128));
+        let shared = BigUint::from_bytes_be(&own).modpow(&sx, &p).to_bytes_be();
+        let mut sh = vec![0u8; 128 - shared.len()];
+        sh.extend_from_slice(&shared);
+        let key = <md5::Md5 as md5::Digest>::digest(&sh);
+        let aes = aes::Aes128::new_from_slice(&key).unwrap();
+        let mut plain = cred.clone();
+        for c in plain.chunks_mut(16) {
+            aes.decrypt_block(c.into());
+        }
+        let cstr = |b: &[u8]| b[..b.iter().position(|&c| c == 0).unwrap()].to_vec();
+        assert_eq!(cstr(&plain[..64]), b"john");
+        assert_eq!(cstr(&plain[64..]), "Kennwört".as_bytes());
+        assert!(dh_auth_response(2, &prime, &[0u8; 128], b"u", b"p", &mut rnd).is_err(), "Schlüssel 0 ablehnen");
+    }
 
     #[test]
     fn vnc_auth_known_vector() {

@@ -204,6 +204,7 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 		{ "switch", "network-wired", "#00695c" },
 		{ "router", "route", "#00695c" },
 		{ "site", "building", "#6d4c41" },
+		{ "sitegroup", "city", "#6d4c41" },
 		{ "tplfolder", "r-clone", "#5c6bc0" },
 		{ "netfolder", "sitemap", "#00695c" },
 		{ "srvfolder", "server", "#37474f" },
@@ -314,7 +315,8 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 		                         : role == QLatin1String("credentials") ? QStringLiteral("credfolder")
 		                         : !role.isEmpty()                  ? QStringLiteral("tplfolder")
 		                                                            : QString();
-		const QString iconKind = site                                                                         ? QStringLiteral("site")
+		const QString iconKind = site && n.value(QStringLiteral("grouped")).toBool()                          ? QStringLiteral("sitegroup")
+		                         : site                                                                      ? QStringLiteral("site")
 		                         : !roleKind.isEmpty()                                                       ? roleKind
 		                         : device == QLatin1String("switch")                                           ? QStringLiteral("switch")
 		                         : device == QLatin1String("controller")                                       ? QStringLiteral("controller")
@@ -2103,7 +2105,7 @@ void MainWindow::applyMenuIcons()
 		{ "menu.file.keyring.forget", "key" }, { "menu.file.quit", "right-from-bracket" },
 		{ "menu.edit.undo.none", "rotate-left" }, { "menu.edit.term.copy", "r-copy" }, { "menu.edit.term.paste", "r-paste" },
 		{ "menu.edit.properties", "pen-to-square" }, { "menu.edit.add", "plus" }, { "ctx.rename", "i-cursor" },
-		{ "ctx.duplicate", "r-clone" }, { "ctx.move", "arrow-right-arrow-left" }, { "ctx.delete", "r-trash-can" },
+		{ "ctx.duplicate", "r-clone" }, { "ctx.move", "arrow-right-arrow-left" }, { "ctx.sort", "list" }, { "ctx.delete", "r-trash-can" },
 		{ "ctx.favorite.on", "r-star" }, { "ctx.favorite.off", "star" }, { "menu.extras.settings", "gear" }, { "menu.extras.idle", "hourglass-half" },
 		{ "menu.extras.clipclear", "eraser" }, { "menu.extras.shared", "user-group" }, { "menu.extras.credmerge", "object-group" },
 		{ "menu.extras.mcplog", "robot" }, { "menu.extras.orphans", "link-slash" }, { "menu.extras.terminal", "terminal" },
@@ -3575,6 +3577,11 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 	menu.addAction(T(m_backend, "ctx.rename") + QStringLiteral("\tF2"), this, [this] { renameSelected(); });
 	menu.addAction(T(m_backend, "ctx.duplicate") + QStringLiteral("\tCtrl+D"), this, [this] { duplicateSelected(); });
 	menu.addAction(T(m_backend, "ctx.move") + QStringLiteral("\tCtrl+Shift+M"), this, [this] { moveSelected(); });
+	if (folder)
+		menu.addAction(T(m_backend, "ctx.sort"), this, [this, id] {
+			showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("sort") }, { QStringLiteral("id"), id } })));
+			selectId(id);
+		});
 	menu.addAction(T(m_backend, "ctx.delete") + QStringLiteral("\tEntf"), this, [this] { deleteSelected(); });
 	{
 		// Einträge der Erweiterungen: neutrales Puzzleteil (der Kern kennt ihre Namen nicht).

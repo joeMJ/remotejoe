@@ -4,6 +4,7 @@
 
 use rj_core::charset::mark_visible;
 use rj_core::{Folder, Index, Login, Node, Protocol};
+pub use rj_plugin_api::TreeMarks;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -49,6 +50,9 @@ pub struct UiNode {
     /// Ordner eines Moduls (eigenes Symbol, eigene Karte).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub site: bool,
+    /// Ordner, den eine Erweiterung als gruppiert meldet (eigenes Symbol; auf Wunsch vor den übrigen).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grouped: bool,
     /// Virtueller Switch (kein Ziel; öffnet den Tab „Virtueller Switch“).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub vswitch: bool,
@@ -67,6 +71,15 @@ pub struct UiNode {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// Nur Darstellung: gemeldete gruppierte Ordner kennzeichnen. Die Reihenfolge bleibt die gespeicherte; „Gruppierte
+/// Ordner zuerst“ sortiert die Oberfläche selbst um (ohne den Baum neu aufzubauen).
+pub fn mark_grouped(nodes: &mut [UiNode], grouped: &std::collections::HashSet<Uuid>) {
+    for n in nodes.iter_mut() {
+        n.grouped = n.folder && grouped.contains(&n.id);
+        mark_grouped(&mut n.children, grouped);
+    }
 }
 
 /// Nur Darstellung: Ziele unter einem anderen Ziel desselben Ordners zeigen (`parents`: Kind → Eltern). Der Bestand
@@ -100,16 +113,16 @@ fn matches(name: &str, host: Option<&str>, q: &[String]) -> bool {
     q.iter().all(|w| hay.contains(w.as_str()))
 }
 
-fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, logins: &[Login]) -> Vec<UiNode> {
+fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, logins: &[Login], marks: &TreeMarks) -> Vec<UiNode> {
     let mut out = Vec::new();
     for n in &f.children {
         match n {
             Node::Folder(sub) => {
-                let children = build(sub, q, lights, logins);
+                let children = build(sub, q, lights, logins, marks);
                 let hit = matches(&sub.name, None, q);
                 if q.is_empty() || hit || !children.is_empty() {
                     // Bei einem Ordnertreffer alle Kinder liefern (aufklappbar), aber nicht als Treffer markiert.
-                    let children = if hit && !q.is_empty() { build(sub, &[], lights, logins) } else { children };
+                    let children = if hit && !q.is_empty() { build(sub, &[], lights, logins, marks) } else { children };
                     out.push(UiNode {
                         id: sub.id,
                         name: mark_visible(&sub.name, false).into_owned(),
@@ -123,8 +136,9 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         multi: false,
                         other_way: false,
                         login: false,
-                        // Eigenes Symbol nur mit einer aktiven Erweiterung.
-                        site: crate::plugins::folder_marked(sub),
+                        // Eigenes Symbol nur mit einer aktiven Erweiterung (Sammelabfrage vor dem Aufbau).
+                        site: marks.marked.contains(&sub.id),
+                        grouped: false,
                         vswitch: false,
                         role: sub.role.map(|r| r.as_str()),
                         hit: hit && !q.is_empty(),
@@ -149,6 +163,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         other_way: t.open_with.is_some_and(|w| t.ways.iter().any(|x| x.id == w)),
                         login: false,
                         site: false,
+                        grouped: false,
                         vswitch: false,
                         role: None,
                         hit: !q.is_empty(),
@@ -160,7 +175,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
     }
     // Virtuelle Einträge einer Erweiterung nach den Einträgen des Ordners.
     // Ohne die Erweiterung bleiben sie verborgen (die Daten in der KDBX bleiben unverändert).
-    for v in crate::plugins::folder_virtual_children(f) {
+    for v in marks.virtual_children.get(&f.id).into_iter().flatten() {
         if q.is_empty() || matches(&v.name, None, q) {
             let display = mark_visible(&v.name, false);
             out.push(UiNode {
@@ -177,6 +192,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 other_way: false,
                 login: false,
                 site: false,
+                grouped: false,
                 vswitch: true,
                 role: None,
                 hit: !q.is_empty(),
@@ -202,6 +218,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         other_way: false,
                 login: true,
                 site: false,
+                grouped: false,
                 vswitch: false,
                 role: None,
                 hit: !q.is_empty(),
@@ -212,22 +229,23 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
     out
 }
 
-/// Baum mit Filter (Leerzeichen-getrennte Begriffe, alle müssen passen).
-pub fn tree(index: &Index, filter: &str, lights: &dyn Fn(Uuid) -> Option<Light>) -> Vec<UiNode> {
+/// Baum mit Filter (Leerzeichen-getrennte Begriffe, alle müssen passen). `marks`: Angaben der Erweiterungen
+/// (einmal vor dem Aufbau gesammelt, siehe `plugins::tree_marks`).
+pub fn tree(index: &Index, filter: &str, lights: &dyn Fn(Uuid) -> Option<Light>, marks: &TreeMarks) -> Vec<UiNode> {
     let q: Vec<String> = filter.split_whitespace().map(|w| w.to_lowercase()).collect();
-    build(&index.root, &q, lights, &index.logins)
+    build(&index.root, &q, lights, &index.logins, marks)
 }
 
 /// Flache Liste für eine Ansicht oder die Favoriten (Reihenfolge der Liste;
 /// Ordner mit ihrem Inhalt).
-pub fn listed(index: &Index, ids: &[Uuid], filter: &str, lights: &dyn Fn(Uuid) -> Option<Light>) -> Vec<UiNode> {
+pub fn listed(index: &Index, ids: &[Uuid], filter: &str, lights: &dyn Fn(Uuid) -> Option<Light>, marks: &TreeMarks) -> Vec<UiNode> {
     let q: Vec<String> = filter.split_whitespace().map(|w| w.to_lowercase()).collect();
     let mut out = Vec::new();
     for id in ids {
         let Some(node) = index.path_to(*id).and_then(|p| p.last().copied()) else { continue };
         let mut tmp = Folder::new("");
         tmp.children.push(node.clone());
-        out.extend(build(&tmp, &q, lights, &index.logins));
+        out.extend(build(&tmp, &q, lights, &index.logins, marks));
     }
     out
 }
@@ -306,11 +324,11 @@ mod tests {
     #[test]
     fn search_marks_only_real_hits() {
         let idx = demo_index(40);
-        let t = tree(&idx, "Standort Nord", &|_| None);
+        let t = tree(&idx, "Standort Nord", &|_| None, &Default::default());
         assert_eq!(t.len(), 1);
         assert!(t[0].hit, "gefundener Ordner");
         assert!(!t[0].children.is_empty() && t[0].children.iter().all(|c| !c.hit), "Inhalt geliefert, aber keine Treffer");
-        let t = tree(&idx, "ssh-001", &|_| None);
+        let t = tree(&idx, "ssh-001", &|_| None, &Default::default());
         assert!(!t[0].hit, "übergeordneter Ordner ist kein Treffer");
         fn hits(n: &[UiNode], out: &mut Vec<String>) {
             for x in n {
@@ -323,13 +341,13 @@ mod tests {
         let mut h = Vec::new();
         hits(&t, &mut h);
         assert!(!h.is_empty() && h.iter().all(|n| !n.starts_with("Standort")), "nur Ziele als Treffer: {h:?}");
-        assert!(!tree(&idx, "", &|_| None).iter().any(|n| n.hit), "ohne Suche keine Treffer");
+        assert!(!tree(&idx, "", &|_| None, &Default::default()).iter().any(|n| n.hit), "ohne Suche keine Treffer");
     }
 
     #[test]
     fn order_and_marking() {
         let idx = demo_index(40);
-        let t = tree(&idx, "", &|_| None);
+        let t = tree(&idx, "", &|_| None, &Default::default());
         assert_eq!(t[0].name, "Standort Nord");
         assert_eq!(t[3].name, "Büro Ost 🏢");
         let all = serde_json::to_string(&t).unwrap();
@@ -353,7 +371,7 @@ mod tests {
         }
         idx.root.children.push(Node::Folder(f));
         idx.root.children.push(Node::Target(other));
-        let mut nodes = tree(&idx, "", &|_| None);
+        let mut nodes = tree(&idx, "", &|_| None, &Default::default());
         let parents: std::collections::HashMap<Uuid, Uuid> = [(ap1id, ctlid), (ap2id, ctlid), (otherid, ctlid), (ctlid, ctlid)].into();
         nest(&mut nodes, &parents);
         let site = nodes.iter().find(|n| n.folder).unwrap();
@@ -363,7 +381,7 @@ mod tests {
         assert_eq!(site.children[0].children.iter().map(|n| n.id).collect::<Vec<_>>(), [ap1id, ap2id]);
         assert!(nodes.iter().any(|n| n.id == otherid), "anderer Ordner bleibt");
         // Kette: Eltern, das selbst Kind ist, nimmt nichts auf.
-        let mut nodes = tree(&idx, "", &|_| None);
+        let mut nodes = tree(&idx, "", &|_| None, &Default::default());
         nest(&mut nodes, &[(ap1id, ap2id), (ap2id, ctlid)].into());
         let site = nodes.iter().find(|n| n.folder).unwrap();
         assert_eq!(site.children.len(), 2);
@@ -372,7 +390,7 @@ mod tests {
     #[test]
     fn filter_keeps_parents() {
         let idx = demo_index(100);
-        let t = tree(&idx, "ssh-000", &|_| None);
+        let t = tree(&idx, "ssh-000", &|_| None, &Default::default());
         assert!(!t.is_empty());
         fn leaves(n: &[UiNode], out: &mut Vec<String>) {
             for x in n {
@@ -387,12 +405,12 @@ mod tests {
         leaves(&t, &mut l);
         assert!(l.iter().all(|n| n == "ssh-000"), "{l:?}");
         // Suche nach Host und mehreren Begriffen.
-        let t = tree(&idx, "site1 rdp", &|_| None);
+        let t = tree(&idx, "site1 rdp", &|_| None, &Default::default());
         let mut l = Vec::new();
         leaves(&t, &mut l);
         assert!(!l.is_empty() && l.iter().all(|n| n.starts_with("rdp")));
         // Ordnertreffer zeigt alle Kinder.
-        let t = tree(&idx, "labor", &|_| None);
+        let t = tree(&idx, "labor", &|_| None, &Default::default());
         assert_eq!(t.len(), 1);
         assert!(count(&t) > 4);
     }
@@ -401,7 +419,7 @@ mod tests {
     fn five_hundred_entries_are_fast() {
         let idx = demo_index(500);
         let start = std::time::Instant::now();
-        let t = tree(&idx, "", &|_| Some(Light::Green));
+        let t = tree(&idx, "", &|_| Some(Light::Green), &Default::default());
         let json = serde_json::to_string(&t).unwrap();
         let el = start.elapsed();
         let mut targets = 0;

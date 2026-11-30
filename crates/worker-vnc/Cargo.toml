@@ -22,6 +22,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 des = "0.8"
+# RFB-Sicherheitstyp 30 (Diffie-Hellman + AES-128, Benutzer/Kennwort)
+aes = "0.8"
+md-5 = "0.10"
+num-bigint = "0.4"
+getrandom = "0.4"
 flate2 = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 

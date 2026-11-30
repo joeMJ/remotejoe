@@ -76,6 +76,11 @@ pub struct App {
     pub(crate) lights: std::collections::HashMap<Uuid, Light>,
     /// Nur Darstellung im Baum: Ziel unter einem anderen Ziel zeigen, je Erweiterung (Kennung → Kind → Eltern).
     pub(crate) display_parents: std::collections::BTreeMap<String, std::collections::HashMap<Uuid, Uuid>>,
+    /// Von Erweiterungen gemeldete gruppierte Ordner (Quelle → Ordner-IDs), nur Darstellung.
+    pub(crate) grouped_folders: std::collections::BTreeMap<String, std::collections::HashSet<Uuid>>,
+    /// Gerätearten, die Erweiterungen an Ordnern führen, vom letzten Baumaufbau (die Übersicht eines Ziels fragt so
+    /// nicht bei jedem Klick alle Erweiterungen über den ganzen Bestand).
+    pub(crate) folder_device_marks: std::sync::Mutex<Option<std::collections::HashMap<Uuid, &'static str>>>,
     _rt: tokio::runtime::Runtime,
     /// Tunnel; aufgebaut wird in Hintergrundaufgaben.
     pub(crate) tunnels: std::sync::Arc<std::sync::Mutex<TunnelManager>>,
@@ -216,6 +221,8 @@ impl App {
             probe: None,
             lights: Default::default(),
             display_parents: Default::default(),
+            grouped_folders: Default::default(),
+            folder_device_marks: Default::default(),
             update: Default::default(),
             plugin_jobs: Default::default(),
             plugin_auto_done: false,
@@ -853,25 +860,37 @@ impl App {
         Ok(saved)
     }
 
-    pub fn tree_json(&self, filter: &str) -> String {
+    pub fn tree_json(&mut self, filter: &str) -> String {
+        // Angaben der Erweiterungen einmal vor dem Aufbau (je Erweiterung ein Aufruf, nicht je Ordner).
+        let t0 = std::time::Instant::now();
+        let marks = crate::plugins::tree_marks(self);
+        let marks_ms = t0.elapsed().as_millis();
         let lights = |id: Uuid| self.lights.get(&id).copied();
         let mut nodes = match self.view.as_str() {
-            "" => tree::tree(&self.index, filter, &lights),
-            "favorites" => tree::listed(&self.index, &self.index.favorites, filter, &lights),
+            "" => tree::tree(&self.index, filter, &lights, &marks),
+            "favorites" => tree::listed(&self.index, &self.index.favorites, filter, &lights, &marks),
             v => match self.index.views.iter().find(|x| x.id.to_string() == v) {
-                Some(view) => tree::listed(&self.index, &view.targets, filter, &lights),
-                None => tree::tree(&self.index, filter, &lights),
+                Some(view) => tree::listed(&self.index, &view.targets, filter, &lights, &marks),
+                None => tree::tree(&self.index, filter, &lights, &marks),
             },
         };
         // Von Erweiterungen geführte Gerätearten gehen vor dem Inventar (ausdrücklich so eingerichtet).
-        let marked = crate::plugins::folder_devices(&self.index);
+        let marked = crate::plugins::device_marks(&marks);
+        *self.folder_device_marks.lock().unwrap_or_else(|e| e.into_inner()) = Some(marked.clone());
         tree::mark_devices(&mut nodes, &|id| marked.get(&id).copied().or_else(|| self.overview.devices.get(&id).map(crate::overview::inventory::device_key)));
+        let grouped: std::collections::HashSet<Uuid> = self.grouped_folders.values().flatten().copied().collect();
+        tree::mark_grouped(&mut nodes, &grouped);
         // Von Erweiterungen gemeldete Anzeige-Eltern (nur im normalen Baum, nicht bei einer Suche).
         if self.view.is_empty() && filter.trim().is_empty() {
             let parents: std::collections::HashMap<Uuid, Uuid> = self.display_parents.values().flat_map(|m| m.iter().map(|(c, p)| (*c, *p))).collect();
             tree::nest(&mut nodes, &parents);
         }
-        serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".into())
+        let json = serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".into());
+        // Jeder Aufbau eine Zeile (selten, und der Vergleich mit früheren Protokollen braucht auch die schnellen).
+        if crate::diag::on() {
+            crate::diag::line(&format!("[kern] Baumaufbau {} Knoten, Erweiterungen {marks_ms} ms, gesamt {} ms", tree::count(&nodes), t0.elapsed().as_millis()));
+        }
+        json
     }
 
     pub fn set_light(&mut self, id: Uuid, light: Light) {

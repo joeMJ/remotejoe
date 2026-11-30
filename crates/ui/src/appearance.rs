@@ -34,6 +34,8 @@ impl App {
             "icon_kinds": crate::icons::KINDS,
             "round_corners": a.round_corners,
             "show_favorites": a.show_favorites,
+            "sort_folders_first": a.sort_folders_first,
+            "grouped_first": a.grouped_first,
             "tree_pinned": a.tree_pinned,
             "flyout_open_ms": a.flyout_open_ms,
             "flyout_close_ms": a.flyout_close_ms,
@@ -57,6 +59,8 @@ impl App {
             "focus_frame": a.focus_frame,
             "round_corners": a.round_corners,
             "show_favorites": a.show_favorites,
+            "sort_folders_first": a.sort_folders_first,
+            "grouped_first": a.grouped_first,
             "tree_pinned": a.tree_pinned,
             "flyout_open_ms": a.flyout_open_ms,
             "flyout_close_ms": a.flyout_close_ms,
@@ -102,7 +106,7 @@ impl App {
         }
         {
             let a = &mut self.config.appearance;
-            for (key, slot) in [("round_corners", &mut a.round_corners), ("show_favorites", &mut a.show_favorites), ("tree_pinned", &mut a.tree_pinned), ("first_hints_off", &mut a.first_hints_off), ("search_on_enter", &mut a.search_on_enter)] {
+            for (key, slot) in [("round_corners", &mut a.round_corners), ("show_favorites", &mut a.show_favorites), ("sort_folders_first", &mut a.sort_folders_first), ("grouped_first", &mut a.grouped_first), ("tree_pinned", &mut a.tree_pinned), ("first_hints_off", &mut a.first_hints_off), ("search_on_enter", &mut a.search_on_enter)] {
                 if let Some(b) = c.get(key).and_then(Value::as_bool) {
                     *slot = b;
                 }

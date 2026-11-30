@@ -10,7 +10,7 @@ use rj_core::{Folder, Target};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-pub use rj_plugin_api::{CliTicket, DeviceInfo, Found, Host, HostShared, Manifest, Plugin, VirtualChild};
+pub use rj_plugin_api::{CliTicket, DeviceInfo, Found, Host, HostShared, Manifest, Plugin, TreeMarks, VirtualChild};
 
 use crate::app::App;
 
@@ -516,8 +516,20 @@ pub fn set_settings(app: &mut App, c: &Value) {
     }
 }
 
-pub fn folder_marked(f: &Folder) -> bool {
-    all().into_iter().any(|p| p.folder_marked(f))
+/// Angaben aller Erweiterungen für den Baum, je Erweiterung EIN Aufruf (Sammelabfrage ab 0.1.76); eine ältere
+/// Bibliothek ohne Sammelabfrage wird wie früher je Ordner gefragt.
+pub fn tree_marks(app: &mut App) -> TreeMarks {
+    let mut out = TreeMarks::default();
+    for p in all() {
+        let m = p.tree_marks(host(app)).unwrap_or_else(|| TreeMarks::collect(p, &app.index));
+        out.merge(m);
+    }
+    out
+}
+
+/// Gerätearten aus den Sammelangaben (Ziel-ID → Klasse), wie [`folder_devices`].
+pub fn device_marks(marks: &TreeMarks) -> std::collections::HashMap<Uuid, &'static str> {
+    marks.devices.iter().map(|(id, class)| (*id, DeviceInfo { class: class.clone(), label: String::new(), key: String::new(), web_port: None }.class_key())).collect()
 }
 
 /// Gerätearten von Zielen, die Erweiterungen an Ordnern führen (Ziel-ID → Klasse), für das Symbol im Baum. Gefragt
@@ -548,10 +560,6 @@ pub fn folder_devices(index: &rj_core::Index) -> std::collections::HashMap<Uuid,
         }
     }
     out
-}
-
-pub fn folder_virtual_children(f: &Folder) -> Vec<VirtualChild> {
-    all().into_iter().flat_map(|p| p.folder_virtual_children(f)).collect()
 }
 
 pub fn folder_editor_json(app: &mut App, f: &Folder, v: &mut Value) {
