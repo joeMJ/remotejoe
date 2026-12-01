@@ -185,6 +185,10 @@ foreach ($exe in @('remotejoe', 'rj-worker-ssh', 'rj-worker-rdp', 'rj-worker-vnc
     Copy-Item $src $paket -Force
 }
 Copy-Item (Join-Path $inst 'bin\*.dll') $paket -Force
+# Handbuch (PDF, eingecheckt unter docs\handbuch): Menü → Hilfe → Handbuch.
+$handbuch = Join-Path $Root 'docs\handbuch\de_remotejoe.pdf'
+if (-not (Test-Path $handbuch)) { Fehler 'docs\handbuch\de_remotejoe.pdf fehlt.' 'Unter Linux tools/handbuch-bauen.sh ausführen und das PDF einchecken.' }
+Copy-Item $handbuch (Join-Path $paket 'remotejoe.pdf') -Force
 # Lizenztexte der mitgelieferten vcpkg-Bibliotheken (FreeRDP, OpenSSL, cJSON, zlib, pkgconf …); build-msi.ps1
 # hängt sie an THIRD_PARTY_LICENSES.txt an.
 $teile = foreach ($c in Get-ChildItem (Join-Path $inst 'share\*\copyright') -ErrorAction SilentlyContinue |

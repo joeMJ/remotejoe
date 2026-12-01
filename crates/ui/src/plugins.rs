@@ -100,6 +100,22 @@ pub fn plugins_dir() -> Option<std::path::PathBuf> {
     rj_core::config::data_dir().map(|d| d.join("plugins"))
 }
 
+/// Handbuch als PDF: Eine geladene Erweiterung darf ein eigenes `handbuch.pdf` in ihrem Ordner mitbringen (es ersetzt
+/// das Programmhandbuch, solange die Erweiterung geladen ist); sonst das Handbuch neben dem Programm
+/// (`share/doc/remotejoe.pdf` unter Linux, `remotejoe.pdf` unter Windows). `None`, wenn keines vorhanden ist.
+pub fn handbuch_pfad() -> Option<std::path::PathBuf> {
+    if let Some(base) = plugins_dir() {
+        for l in loaded().libs.iter().filter(|l| l.geladen) {
+            let p = base.join(&l.id).join("handbuch.pdf");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    [dir.join("share").join("doc").join("remotejoe.pdf"), dir.join("remotejoe.pdf")].into_iter().find(|p| p.is_file())
+}
+
 /// Dateiname der Bibliothek einer Erweiterung auf dieser Plattform.
 pub fn library_name(id: &str) -> String {
     if cfg!(windows) { format!("rj_{id}_plugin.dll") } else { format!("librj_{id}_plugin.so") }

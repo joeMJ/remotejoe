@@ -702,7 +702,7 @@ void PropertiesTab::build()
 	}
 	page(QStringLiteral("connection"), "edit.cat.connection", &PropertiesTab::pageConnection);
 	page(QStringLiteral("credentials"), "edit.cat.credentials", &PropertiesTab::pageCredentials);
-	page(QStringLiteral("tunnel"), "edit.cat.tunnel", &PropertiesTab::pageTunnel);
+	// Bereich „Tunnel“ vorerst abgeschaltet: Tunnel lassen sich noch nicht anlegen (pageTunnel bleibt für später).
 	page(QStringLiteral("tasks"), "edit.cat.tasks", &PropertiesTab::pageTasks);
 	page(QStringLiteral("clipboard"), "edit.cat.clipboard", &PropertiesTab::pageClipboard);
 	if (target && proto == QLatin1String("rdp"))
@@ -1278,22 +1278,12 @@ QWidget* PropertiesTab::pageConnection()
 		for (QWidget* x : { static_cast<QWidget*>(m_psrp), static_cast<QWidget*>(m_psrpAuth), static_cast<QWidget*>(m_psrpPort), static_cast<QWidget*>(m_psrpVerify) })
 			f->setRowVisible(x, showPs);
 	}
-	m_snmp = new QComboBox(w);
-	m_snmp->addItem(rjText(m_backend, "edit.inherit"), QStringLiteral("inherit"));
-	m_snmp->addItem(rjText(m_backend, "edit.none"), QStringLiteral("none"));
-	for (const QJsonValue& d : m_data.value(QStringLiteral("devices")).toArray())
-		m_snmp->addItem(d.toObject().value(QStringLiteral("name")).toString(), d.toObject().value(QStringLiteral("id")).toString());
-	m_snmp->setCurrentIndex(qMax(0, m_snmp->findData(m_data.value(QStringLiteral("snmp")).toString())));
-	track(m_snmp, QStringLiteral("snmp"));
-	f->addRow(rjText(m_backend, "edit.snmp"), m_snmp);
+	// SNMP-Gerät: Feld entfernt (Geräte lassen sich im Kern nicht anlegen; Monitoring folgt über Check_MK).
 	if (!target)
 	{
 		auto* a1 = new QPushButton(rjText(m_backend, "edit.apply") + QStringLiteral(" (") + rjText(m_backend, "edit.psrp") + QLatin1Char(')'), w);
 		connect(a1, &QPushButton::clicked, this, [this] { applyToChildren(QStringLiteral("psrp_transport"), rjText(m_backend, "edit.psrp")); });
-		auto* a2 = new QPushButton(rjText(m_backend, "edit.apply") + QStringLiteral(" (SNMP)"), w);
-		connect(a2, &QPushButton::clicked, this, [this] { applyToChildren(QStringLiteral("snmp"), QStringLiteral("SNMP")); });
 		f->addRow(QString(), a1);
-		f->addRow(QString(), a2);
 	}
 	return w;
 }
@@ -2001,9 +1991,9 @@ QJsonObject PropertiesTab::collect() const
 	}
 	if (!target && m_clip && m_dirty.contains(QStringLiteral("clipboard")))
 		f.insert(QStringLiteral("clipboard"), m_clip->currentData().toString());
-	if (m_dirty.contains(QStringLiteral("tunnel")))
+	if (m_dirty.contains(QStringLiteral("tunnel")) && m_tunnel)
 		f.insert(QStringLiteral("tunnel"), m_tunnel->currentData().toString());
-	if (m_dirty.contains(QStringLiteral("snmp")))
+	if (m_dirty.contains(QStringLiteral("snmp")) && m_snmp)
 		f.insert(QStringLiteral("snmp"), m_snmp->currentData().toString());
 	if (m_dirty.contains(QStringLiteral("psrp")))
 	{

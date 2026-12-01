@@ -2317,7 +2317,14 @@ void MainWindow::buildMenus()
 			ext->setVisible(!QJsonDocument::fromJson(m_backend->lizenzJson().toUtf8()).object().value(QStringLiteral("lizenz")).toObject().isEmpty());
 		});
 	}
-	help->addAction(T(m_backend, "menu.help.help"), QKeySequence::HelpContents, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kHelpUrl))); });
+	help->addAction(T(m_backend, "menu.help.help"), QKeySequence::HelpContents, this, [this] {
+		// Handbuch als PDF: eine geladene Erweiterung darf ein eigenes mitbringen, sonst das Handbuch neben dem Programm;
+		// fehlt beides (z. B. Entwicklungsbau), bleibt die Projektbeschreibung auf GitHub.
+		const QString pdf = m_backend->handbuchPfad();
+		if (!pdf.isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(pdf)))
+			return;
+		QDesktopServices::openUrl(QUrl(QString::fromLatin1(kHelpUrl)));
+	});
 	help->addAction(T(m_backend, "menu.help.issues"), this, [this] {
 		if (auto* old = findChild<ReportTab*>())
 		{
@@ -5652,7 +5659,7 @@ void MainWindow::buildAddMenu(QMenu* menu, const QString& parentId)
 {
 	const char* kinds[][2] = { { "folder", "add.folder" }, { "rdp", "add.rdp" },         { "ssh", "add.ssh" },     { "vnc", "add.vnc" },
 		                       { "web", "add.web" },       { "proxmox", "add.proxmox" }, { "hyperv", "add.hyperv" }, { "psrp", "add.psrp" },
-		                       { "telnet", "add.telnet" }, { "serial", "add.serial" }, { "task", "add.task" },     { "macro", "add.macro" } };
+		                       { "telnet", "add.telnet" }, { "serial", "add.serial" }, { "macro", "add.macro" } };
 	auto run = [this, parentId](QJsonObject cmd) {
 		if (!parentId.isEmpty())
 			cmd.insert(QStringLiteral("parent"), parentId);
@@ -5678,14 +5685,14 @@ void MainWindow::buildAddMenu(QMenu* menu, const QString& parentId)
 	for (auto& k : kinds)
 	{
 		const QString kind = QString::fromLatin1(k[0]);
-		if (kind == QLatin1String("task"))
+		if (kind == QLatin1String("macro"))
 			menu->addSeparator();
 		QAction* a = menu->addAction(m_backend->text(QString::fromLatin1(k[1])), this, [run, kind] {
 			run({ { QStringLiteral("op"), QStringLiteral("add") }, { QStringLiteral("kind"), kind } });
 		});
 		a->setObjectName(QStringLiteral("add_") + kind);
 		a->setIcon(protocolIcon(kind, QString(), kind == QLatin1String("folder")));
-		if ((kind == QLatin1String("task") || kind == QLatin1String("macro")) && parentId.isEmpty())
+		if (kind == QLatin1String("macro") && parentId.isEmpty())
 			a->setEnabled(true);
 	}
 	menu->addSeparator();
@@ -5702,6 +5709,26 @@ void MainWindow::buildAddMenu(QMenu* menu, const QString& parentId)
 		tpl->addAction(protocolIcon(o.value(QStringLiteral("protocol")).toString(), QString(), false),
 		               o.value(QStringLiteral("name")).toString() + (o.value(QStringLiteral("is_default")).toBool() ? QStringLiteral(" ★") : QString()), this,
 		               [run, tid] { run({ { QStringLiteral("op"), QStringLiteral("add") }, { QStringLiteral("template"), tid } }); });
+	}
+	if (!list.isEmpty())
+	{
+		// Vorlagen löschen: je Vorlage ein Eintrag mit Rückfrage; Ziele, die aus der Vorlage entstanden sind, bleiben.
+		tpl->addSeparator();
+		QMenu* del = tpl->addMenu(T(m_backend, "add.template.delete"));
+		del->setObjectName(QStringLiteral("add_template_delete"));
+		for (const QJsonValue& v : list)
+		{
+			const QJsonObject o = v.toObject();
+			const QString tid = o.value(QStringLiteral("id")).toString();
+			const QString name = o.value(QStringLiteral("name")).toString();
+			del->addAction(protocolIcon(o.value(QStringLiteral("protocol")).toString(), QString(), false), name, this, [this, tid, name] {
+				QMessageBox box(QMessageBox::Question, QStringLiteral("remotejoe"), T(m_backend, "add.template.delete.confirm").arg(name), QMessageBox::Yes | QMessageBox::No, this);
+				box.setDefaultButton(QMessageBox::No);
+				if (box.exec() != QMessageBox::Yes)
+					return;
+				showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("template_delete") }, { QStringLiteral("id"), tid } })));
+			});
+		}
 	}
 }
 

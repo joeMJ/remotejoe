@@ -1,0 +1,22 @@
+{
+  "Über dieses Handbuch": "book",
+  "Erste Schritte": "play",
+  "Das Hauptfenster": "r-window-maximize",
+  "Ziele und Ordner anlegen": "folder-tree",
+  "Eigenschaften von Zielen und Ordnern": "sliders",
+  "Konten: Zugangsdaten und Anmeldungen": "key",
+  "Verbinden und Sitzungen": "plug",
+  "Makros, Tastenfolgen und Aufgaben": "list-check",
+  "Übersicht und Inventar": "magnifying-glass-chart",
+  "Import und Export": "file-import",
+  "Prüfungen und Aufräumen": "clipboard-check",
+  "Einstellungen": "gear",
+  "Updates": "arrows-rotate",
+  "Lizenz und Erweiterungen": "puzzle-piece",
+  "Claude-Anbindung (MCP)": "robot",
+  "Hilfe und Fehler melden": "circle-question",
+  "Tastenkürzel": "keyboard",
+  "Häufige Fragen": "r-lightbulb",
+  "Rechtliche Hinweise": "certificate",
+  "Nutzungsbedingungen": "r-file-lines"
+}

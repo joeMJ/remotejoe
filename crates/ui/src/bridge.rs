@@ -63,6 +63,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "pluginUiEntries"]
         fn plugin_ui_entries(self: &RjBackend) -> QString;
+        /// Pfad des Handbuchs (PDF): von einer geladenen Erweiterung oder neben dem Programm; leer, wenn keines da ist.
+        #[qinvokable]
+        #[cxx_name = "handbuchPfad"]
+        fn handbuch_pfad(self: &RjBackend) -> QString;
         /// Lizenz für Einstellungen → Lizenz (JSON: status, lizenz, neustart …; Kennwort nie im Klartext).
         #[qinvokable]
         #[cxx_name = "lizenzJson"]
@@ -371,6 +375,10 @@ impl qobject::RjBackend {
 
     fn plugin_ui_entries(&self) -> QString {
         QString::from(&crate::plugins::ui_entries_json())
+    }
+
+    fn handbuch_pfad(&self) -> QString {
+        q(crate::plugins::handbuch_pfad().map(|p| p.display().to_string()).unwrap_or_default())
     }
 
     fn lizenz_json(&self) -> QString {

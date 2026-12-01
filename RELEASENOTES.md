@@ -1,3 +1,9 @@
+## 0.1.79 – Handbuch im Programm, Vorlagen löschen, Programmbereinigung
+
+- Menü Hilfe → „Handbuch …“ (F1) öffnet das Anwenderhandbuch als PDF mit dem PDF-Programm des Systems. Das Handbuch liegt dem Programm bei (Linux: share/doc/remotejoe.pdf, Windows: remotejoe.pdf im Programmordner) und beschreibt alle Funktionen mit Menüwegen, Einstellungen und Bildern.
+- Vorlagen lassen sich löschen: Rechtsklick → Hinzufügen → Aus Vorlage → „Vorlage löschen“, je Vorlage mit Rückfrage. Ziele, die aus der Vorlage entstanden sind, bleiben unverändert.
+- Programmbereinigung: Einige Felder und Menüpunkte ohne Funktion sind entfernt.
+
 ## 0.1.78 – Schutz vor unvollständigen Änderungen durch Erweiterungen, Pflege
 
 - Schutz: Eine Erweiterung kann das Verzeichnis nicht mehr durch ein unvollständiges ersetzen. Abgelehnt wird eine Änderung, die sich auf ein anderes Verzeichnis bezieht oder bei der mehr als 10 Ziele und zugleich mehr als ein Fünftel aller Ziele verschwänden; dann wird nichts geändert, und die Meldung empfiehlt, die Erweiterungen zu aktualisieren. Übliche Änderungen (Ordner anlegen, Ziele verschieben, einzelne Ziele löschen) bleiben möglich.

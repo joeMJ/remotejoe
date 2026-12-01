@@ -15,7 +15,7 @@
 //!     Zugriffsschlüssel aus der Umgebungsvariable RJ_GITEA_TOKEN
 //! rj-update packen-ohne-signatur <programmordner> <version> <plattform> <ausgabeordner>
 //!     wie „packen“, aber ohne Signatur (für die automatische Paketierung auf GitHub)
-//! rj-update packen-plugin <bibliothek> <manifest.json> <plattform> <ausgabeordner> [--schluessel <datei>] [--oeffentlich <datei>]
+//! rj-update packen-plugin <bibliothek> <manifest.json> <plattform> <ausgabeordner> [--schluessel <datei>] [--oeffentlich <datei>] [--datei <pfad>]…
 //!     packt die Bibliothek einer Erweiterung (z. B. librj_beispiel_plugin.so) samt Manifest (Kennung, eigene
 //!     Version) als remotejoe-<kennung>-<version>-<plattform>.tar.zst (Windows: .zip) mit eigener, signierter
 //!     SHA256SUMS darin (der Lader prüft sie bei jedem Start), trägt die Fassung in die index.json des
@@ -147,7 +147,18 @@ fn pack_plugin(lib: &Path, manifest: &Path, platform: &str, out: &Path, opts: &[
     let mtext = fs::read_to_string(manifest).map_err(|e| UpdateError::Url(format!("{}: {e}", manifest.display())))?;
     let m = rj_plugin_api::Manifest::parse(&mtext).map_err(UpdateError::Parse)?;
     let v = Version::parse(&m.version)?;
-    let (key_path, pub_path) = key_paths(opts)?;
+    // Weitere Dateien (`--datei <pfad>`, z. B. handbuch.pdf) kommen unter ihrem Dateinamen mit ins Paket und in die Prüfsummen.
+    let mut extra: Vec<PathBuf> = Vec::new();
+    let mut rest: Vec<String> = Vec::new();
+    let mut it = opts.iter();
+    while let Some(o) = it.next() {
+        if o == "--datei" {
+            extra.push(PathBuf::from(it.next().ok_or_else(|| UpdateError::Url("Wert für --datei fehlt".into()))?));
+        } else {
+            rest.push(o.clone());
+        }
+    }
+    let (key_path, pub_path) = key_paths(&rest)?;
     let sk = signing_key(&key_path, &pub_path)?;
     let id = &m.id;
     let lib_name = if platform.starts_with("windows") { format!("rj_{id}_plugin.dll") } else { format!("librj_{id}_plugin.so") };
@@ -155,7 +166,14 @@ fn pack_plugin(lib: &Path, manifest: &Path, platform: &str, out: &Path, opts: &[
     let stage = tempfile::tempdir()?;
     fs::write(stage.path().join(&lib_name), &data)?;
     fs::write(stage.path().join(rj_plugin_api::MANIFEST_FILE), &mtext)?;
-    let inner = sign::sums_text(&[(lib_name.clone(), sign::sha256_hex(&data)), (rj_plugin_api::MANIFEST_FILE.into(), sign::sha256_hex(mtext.as_bytes()))]);
+    let mut sums = vec![(lib_name.clone(), sign::sha256_hex(&data)), (rj_plugin_api::MANIFEST_FILE.into(), sign::sha256_hex(mtext.as_bytes()))];
+    for e in &extra {
+        let name = e.file_name().and_then(|n| n.to_str()).ok_or_else(|| UpdateError::Url(format!("{}: kein Dateiname", e.display())))?.to_string();
+        let d = fs::read(e).map_err(|err| UpdateError::Url(format!("{}: {err}", e.display())))?;
+        fs::write(stage.path().join(&name), &d)?;
+        sums.push((name, sign::sha256_hex(&d)));
+    }
+    let inner = sign::sums_text(&sums);
     fs::write(stage.path().join(SUMS), &inner)?;
     fs::write(stage.path().join(SIG), sign::sign(&sk, inner.as_bytes()))?;
     let ext = if platform.starts_with("windows") { "zip" } else { "tar.zst" };

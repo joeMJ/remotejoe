@@ -31,6 +31,10 @@ for f in assets/logo/remotejoe-*.png; do
 done
 install -m 0644 packaging/linux/remotejoe.desktop "$STAGE/share/remotejoe.desktop.in"
 install -m 0644 LICENSE NOTICE THIRD_PARTY.md THIRD_PARTY_LICENSES.txt "$STAGE/"
+# Handbuch (PDF, gebaut mit tools/handbuch-bauen.sh und eingecheckt): Menü → Hilfe → Handbuch.
+[ -f docs/handbuch/de_remotejoe.pdf ] || { echo "Fehlt: docs/handbuch/de_remotejoe.pdf (tools/handbuch-bauen.sh, dann einchecken)" >&2; exit 1; }
+mkdir -p "$STAGE/share/doc"
+install -m 0644 docs/handbuch/de_remotejoe.pdf "$STAGE/share/doc/remotejoe.pdf"
 printf '%s\n' "$VERSION" > "$STAGE/VERSION"
 
 # Plattformkennung aus dem Bauumfeld (Ubuntu 24.04 bekommt „-ubuntu2404“).
