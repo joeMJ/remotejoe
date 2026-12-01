@@ -137,6 +137,38 @@ pub struct FfiHost {
 /// nur, wenn der Kern einen anderen Stand meldet).
 static INDEX_CACHE: std::sync::Mutex<Option<(u64, Arc<rj_core::Index>)>> = std::sync::Mutex::new(None);
 
+/// Der zuletzt eingelesene Index ist unvollständig (Ziele unbekannter Art ausgelassen): Zurückschreiben verboten,
+/// sonst gingen diese Ziele verloren (Vorfall 01.12.2026).
+static INDEX_PARTIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Index aus JSON einlesen; scheitert das wegen unbekannter Inhalte eines neueren Kerns (z. B. eines neuen Zieltyps),
+/// werden nur die Ziele ausgelassen, die sich nicht lesen lassen, und notfalls die Zusatzlisten (Vorlagen, Aufgaben …)
+/// geleert. Ergebnis mit `true`, wenn etwas ausgelassen wurde.
+pub fn lenient_index(v: &Value) -> Option<(rj_core::Index, bool)> {
+    if let Ok(i) = serde_json::from_value::<rj_core::Index>(v.clone()) {
+        return Some((i, false));
+    }
+    fn prune(folder: &mut Value) {
+        if let Some(children) = folder.get_mut("children").and_then(Value::as_array_mut) {
+            children.retain(|n| n["kind"] != "target" || serde_json::from_value::<rj_core::Target>(n.clone()).is_ok());
+            for c in children.iter_mut().filter(|n| n["kind"] == "folder") {
+                prune(c);
+            }
+        }
+    }
+    let mut v = v.clone();
+    prune(&mut v["root"]);
+    if let Ok(i) = serde_json::from_value::<rj_core::Index>(v.clone()) {
+        return Some((i, true));
+    }
+    if let Some(o) = v.as_object_mut() {
+        for k in ["tunnels", "snmp_devices", "tasks", "macros", "views", "templates"] {
+            o.remove(k);
+        }
+    }
+    serde_json::from_value::<rj_core::Index>(v).ok().map(|i| (i, true))
+}
+
 /// Operationen, nach denen der zwischengespeicherte Index weiter gilt.
 const READ_ONLY_OPS: &[&str] = &[
     "index", "target", "folder", "node_path", "settings_extra", "settings_core", "data_dir", "text", "demo", "vault_open", "read_only",
@@ -164,7 +196,18 @@ impl FfiHost {
         if p.is_null() {
             return None;
         }
-        let r = serde_json::from_slice::<Wrap>(unsafe { CStr::from_ptr(p) }.to_bytes()).ok().map(|w| w.ok);
+        let bytes = unsafe { CStr::from_ptr(p) }.to_bytes();
+        let r = match serde_json::from_slice::<Wrap>(bytes) {
+            Ok(w) => {
+                INDEX_PARTIAL.store(false, std::sync::atomic::Ordering::Relaxed);
+                Some(w.ok)
+            }
+            // Unbekannte Zieltypen (neuerer Kern): ohne sie einlesen und nichts zurückschreiben.
+            Err(_) => serde_json::from_slice::<Value>(bytes).ok().and_then(|v| lenient_index(&v["ok"])).map(|(idx, partial)| {
+                INDEX_PARTIAL.store(partial, std::sync::atomic::Ordering::Relaxed);
+                idx
+            }),
+        };
         unsafe { (vt.free)(p) };
         r
     }
@@ -184,8 +227,11 @@ impl FfiHost {
                 return idx;
             }
         }
-        // Ältere Kerne ohne Stand: wie bisher.
-        Arc::new(self.raw("index", Value::Null).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
+        // Ältere Kerne ohne Stand: wie bisher, ebenfalls tolerant gegen unbekannte Zieltypen.
+        let r = self.raw("index", Value::Null).ok().and_then(|v| lenient_index(&v));
+        let partial = r.as_ref().is_none_or(|(_, p)| *p);
+        INDEX_PARTIAL.store(partial, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(r.map(|(i, _)| i).unwrap_or_default())
     }
 
     fn raw(&self, op: &str, args: Value) -> Result<Value, String> {
@@ -204,6 +250,9 @@ impl FfiHost {
 
 impl Host for FfiHost {
     fn call(&mut self, op: &str, args: Value) -> Result<Value, String> {
+        if matches!(op, "index_apply" | "index_set") && INDEX_PARTIAL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Diese Erweiterung kennt nicht alle Zielarten im Verzeichnis und ändert deshalb nichts. Bitte die Erweiterungen aktualisieren.".into());
+        }
         if !READ_ONLY_OPS.contains(&op) {
             self.index.take();
         }
@@ -937,5 +986,33 @@ pub mod host {
             plugins.push(Box::new(p));
         }
         Ok(Loaded { manifest, plugins, ui })
+    }
+}
+
+#[cfg(test)]
+mod lenient_tests {
+    use super::lenient_index;
+    use serde_json::json;
+
+    /// Ein Ziel unbekannter Art (aus einem neueren Kern) wird ausgelassen, der Rest bleibt lesbar und als unvollständig
+    /// gekennzeichnet; ein normaler Index bleibt vollständig.
+    #[test]
+    fn unknown_target_kind_is_skipped_and_marked() {
+        let mut idx = rj_core::Index::default();
+        let mut site = rj_core::Folder::new("Standort");
+        site.children.push(rj_core::Node::Target(rj_core::Target::new("sw1", rj_core::Protocol::Ssh, "192.0.2.1")));
+        idx.root.children.push(rj_core::Node::Folder(site));
+        let mut v = serde_json::to_value(&idx).unwrap();
+        assert!(!lenient_index(&v).unwrap().1, "vollständig");
+        let mut fremd = serde_json::to_value(rj_core::Target::new("neu", rj_core::Protocol::Ssh, "x")).unwrap();
+        fremd["kind"] = json!("target");
+        fremd["protocol"] = json!("zukunft");
+        v["root"]["children"][0]["children"].as_array_mut().unwrap().push(fremd);
+        v["templates"] = json!([{ "unbekannt": true }]);
+        let (i, partial) = lenient_index(&v).expect("lesbar");
+        assert!(partial);
+        let rj_core::Node::Folder(f) = &i.root.children[0] else { panic!() };
+        assert_eq!(f.children.len(), 1, "nur das bekannte Ziel");
+        assert_eq!(i.root.id, idx.root.id, "gleiche Wurzel");
     }
 }

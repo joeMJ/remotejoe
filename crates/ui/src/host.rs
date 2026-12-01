@@ -291,11 +291,16 @@ impl App {
             }
             "index" => serde_json::to_value(&self.index).map_err(|e| e.to_string()),
             "index_set" => {
-                self.index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                let index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                check_index_apply(&self.index, &index)?;
+                self.index = index;
                 Ok(Value::Null)
             }
             "index_apply" => {
                 let index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                // Schutz: Eine Erweiterung, die das Verzeichnis nicht vollständig lesen konnte, darf es nicht
+                // ersetzen (Vorfall 01.12.2026: leeres Ersatzverzeichnis nach unbekanntem Zieltyp).
+                check_index_apply(&self.index, &index)?;
                 let before = std::mem::replace(&mut self.index, index);
                 self.commit(a["label"].as_str().unwrap_or("Erweiterung"), before);
                 Ok(Value::Null)
@@ -548,6 +553,77 @@ impl Host for App {
             self.index_cache = Some((self.index_gen, self.index.clone(), Arc::new(json)));
         }
         self.index_cache.as_ref().map(|(g, _, j)| (*g, j.clone()))
+    }
+}
+
+/// Prüft ein von einer Erweiterung zurückgeschriebenes Verzeichnis gegen das aktuelle: gleiche Wurzel und keine
+/// große Zahl verschwundener Ziele (mehr als 10 und mehr als ein Fünftel). Übliche Änderungen (Ordner anlegen,
+/// Ziele verschieben, einzelne Ziele löschen) bleiben erlaubt.
+pub(crate) fn check_index_apply(current: &rj_core::Index, incoming: &rj_core::Index) -> Result<(), String> {
+    if incoming.root.id != current.root.id {
+        return Err("Änderung der Erweiterung abgelehnt: Sie bezog sich auf ein anderes Verzeichnis (fremde Wurzel). Bitte die Erweiterungen aktualisieren.".into());
+    }
+    fn ids(f: &rj_core::Folder, out: &mut std::collections::HashSet<uuid::Uuid>) {
+        for n in &f.children {
+            match n {
+                rj_core::Node::Folder(s) => ids(s, out),
+                rj_core::Node::Target(t) => {
+                    out.insert(t.id);
+                }
+            }
+        }
+    }
+    let (mut before, mut after) = (Default::default(), Default::default());
+    ids(&current.root, &mut before);
+    ids(&incoming.root, &mut after);
+    let lost = before.difference(&after).count();
+    if lost > 10 && lost * 5 > before.len() {
+        return Err(format!(
+            "Änderung der Erweiterung abgelehnt: {lost} von {} Zielen wären verschwunden. Bitte die Erweiterungen aktualisieren; nichts wurde geändert.",
+            before.len()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod index_apply_tests {
+    use super::check_index_apply;
+    use rj_core::{Folder, Index, Node, Protocol, Target};
+
+    fn with_targets(n: usize) -> Index {
+        let mut idx = Index::default();
+        let mut f = Folder::new("Standort");
+        for i in 0..n {
+            f.children.push(Node::Target(Target::new(&format!("t{i}"), Protocol::Ssh, "192.0.2.1")));
+        }
+        idx.root.children.push(Node::Folder(f));
+        idx
+    }
+
+    #[test]
+    fn empty_or_foreign_index_from_a_plugin_is_refused() {
+        let cur = with_targets(600);
+        // Leeres Ersatzverzeichnis (eigene Wurzel) wie beim Vorfall: abgelehnt.
+        assert!(check_index_apply(&cur, &Index::default()).unwrap_err().contains("fremde Wurzel"));
+        // Gleiche Wurzel, aber fast alle Ziele weg: abgelehnt.
+        let mut gone = cur.clone();
+        gone.root.children.clear();
+        assert!(check_index_apply(&cur, &gone).unwrap_err().contains("600 von 600"));
+        // Übliche Änderungen: ein neuer Ordner, drei Ziele gelöscht – erlaubt.
+        let mut ok = cur.clone();
+        ok.root.children.push(Node::Folder(Folder::new("Neu")));
+        if let Node::Folder(f) = &mut ok.root.children[0] {
+            f.children.truncate(597);
+        }
+        assert!(check_index_apply(&cur, &ok).is_ok());
+        // Kleiner Bestand: 8 von 10 gelöscht (unter der Schwelle von 10) – erlaubt.
+        let small = with_targets(10);
+        let mut s2 = small.clone();
+        if let Node::Folder(f) = &mut s2.root.children[0] {
+            f.children.truncate(2);
+        }
+        assert!(check_index_apply(&small, &s2).is_ok());
     }
 }
 

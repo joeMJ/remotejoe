@@ -2120,7 +2120,7 @@ void MainWindow::applyMenuIcons()
 		{ "menu.view.free", "up-down-left-right" }, { "menu.view.term.bigger", "magnifying-glass-plus" },
 		{ "menu.view.term.smaller", "magnifying-glass-minus" }, { "menu.view.term.default", "text-height" },
 		{ "menu.view.detach", "up-right-from-square" }, { "menu.view.tree", "thumbtack" }, { "menu.view.reset_window", "rotate" },
-		{ "menu.help.update", "arrows-rotate" }, { "menu.help.help", "circle-question" }, { "menu.help.issues", "bug" },
+		{ "menu.help.update", "arrows-rotate" }, { "menu.help.update.ext", "puzzle-piece" }, { "menu.help.help", "circle-question" }, { "menu.help.issues", "bug" },
 		{ "menu.help.about", "circle-info" }, { "menu.help.news", "r-lightbulb" }, { "menu.help.firststeps", "circle-info" },
 		// Kontextmenü des Baums
 		{ "ctx.connect", "plug" }, { "ctx.tile", "table-columns" }, { "ctx.copy.user", "user" }, { "ctx.copy.password", "key" },
@@ -2303,6 +2303,20 @@ void MainWindow::buildMenus()
 	}
 	help->addAction(T(m_backend, "menu.help.firststeps"), this, [this] { showFirstHints(true); });
 	help->addAction(T(m_backend, "menu.help.update"), this, [this] { openUpdateTab(); });
+	// Erweiterungen: nur prüfen (wie „Jetzt suchen“ auf der Seite der Erweiterungen), Ergebnis dort im Protokoll.
+	{
+		auto* ext = help->addAction(T(m_backend, "menu.help.update.ext"), this, [this] {
+			openSettings(QStringLiteral("updates_ext"));
+			if (auto* t = findChild<SettingsTab*>())
+				if (auto* b = t->findChild<QPushButton*>(QStringLiteral("pluginsCheck")); b && b->isEnabled())
+					b->click();
+		});
+		ext->setObjectName(QStringLiteral("menuHelpUpdateExt"));
+		// Nur mit eingespielter Lizenz (wie die Seite der Erweiterungen).
+		connect(help, &QMenu::aboutToShow, this, [this, ext] {
+			ext->setVisible(!QJsonDocument::fromJson(m_backend->lizenzJson().toUtf8()).object().value(QStringLiteral("lizenz")).toObject().isEmpty());
+		});
+	}
 	help->addAction(T(m_backend, "menu.help.help"), QKeySequence::HelpContents, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kHelpUrl))); });
 	help->addAction(T(m_backend, "menu.help.issues"), this, [this] {
 		if (auto* old = findChild<ReportTab*>())

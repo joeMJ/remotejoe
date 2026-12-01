@@ -1,3 +1,10 @@
+## 0.1.78 – Schutz vor unvollständigen Änderungen durch Erweiterungen, Pflege
+
+- Schutz: Eine Erweiterung kann das Verzeichnis nicht mehr durch ein unvollständiges ersetzen. Abgelehnt wird eine Änderung, die sich auf ein anderes Verzeichnis bezieht oder bei der mehr als 10 Ziele und zugleich mehr als ein Fünftel aller Ziele verschwänden; dann wird nichts geändert, und die Meldung empfiehlt, die Erweiterungen zu aktualisieren. Übliche Änderungen (Ordner anlegen, Ziele verschieben, einzelne Ziele löschen) bleiben möglich.
+- Erweiterungen, die für 0.1.78 gebaut sind, lesen ein Verzeichnis mit Zielarten, die sie nicht kennen, trotzdem ein: Sie lassen diese Ziele aus und ändern dann nichts am Verzeichnis. Ein neuer Zieltyp legt Erweiterungen damit nicht mehr lahm.
+- „Über remotejoe“: Die Erweiterungen stehen als Liste untereinander; die Verbindungsarten nennen auch Telnet, die serielle Konsole und „weitere“; alle Knöpfe stehen in einer Reihe.
+- Menü Hilfe: neuer Punkt „Nach Erweiterungsupdates suchen …“ unter „Nach Updates suchen“. Er öffnet die Seite der Erweiterungen und startet die Prüfung (sichtbar mit eingespielter Lizenz).
+
 ## 0.1.77 – Serielle Konsole, Übersichtsseite abschaltbar
 
 - Neuer Zieltyp „Konsole (seriell)“ für Konsolenkabel an Switches, Access Points, Firewalls und kleinen Rechnern: Schnittstelle (COM3, /dev/ttyUSB0) mit Liste der gefundenen Schnittstellen und „Neu suchen“, Baudrate, Datenbits, Parität, Stoppbits, Flusskontrolle und Zeilenende frei wählbar (Vorgabe 115200 8N1). Das Terminal ist dasselbe wie bei SSH und Telnet, mit Kopieren, Einfügen, Suchen, Tastenfolgen und Makros.

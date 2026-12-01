@@ -357,7 +357,9 @@ AboutDialog::AboutDialog(RjBackend* backend, const QString& version, QWidget* pa
 		for (const QJsonValue& e : lj.value(QStringLiteral("installiert")).toArray())
 			if (const QJsonObject o = e.toObject(); o.value(QStringLiteral("geladen")).toBool())
 				names << (o.value(QStringLiteral("name")).toString() + QLatin1Char(' ') + o.value(QStringLiteral("version")).toString()).toHtmlEscaped();
-		pluginsLine = QStringLiteral("<p>%1</p>").arg(names.isEmpty() ? T("about.plugins.none") : T("about.plugins").arg(names.join(QStringLiteral(" · "))));
+		// Untereinander, eine Erweiterung je Zeile.
+		pluginsLine = names.isEmpty() ? QStringLiteral("<p>%1</p>").arg(T("about.plugins.none"))
+		                              : QStringLiteral("<p>%1<br>%2</p>").arg(T("about.plugins.list"), names.join(QStringLiteral("<br>")));
 	}
 	text->setText(QStringLiteral("<h2>%6</h2>"
 	                             "<p><b>%1</b></p>"
@@ -371,14 +373,14 @@ AboutDialog::AboutDialog(RjBackend* backend, const QString& version, QWidget* pa
 	top->addSpacing(12);
 	top->addWidget(text, 1);
 	root->addLayout(top);
-	// Rechtstexte im eingebauten Leser: Lizenz bzw. Nutzungsbedingungen, Bibliotheken Dritter (Übersicht und Lizenztexte).
+	// Rechtstexte im eingebauten Leser: Lizenz bzw. Nutzungsbedingungen, Bibliotheken Dritter (Übersicht und Lizenztexte);
+	// beide Knöpfe und „Schließen“ in einer Reihe.
 	auto* legal = new QHBoxLayout;
 	auto* showLicense = new QPushButton(licenseButton, this);
 	auto* showThird = new QPushButton(T("about.third_party.show"), this);
 	legal->addWidget(showLicense);
 	legal->addWidget(showThird);
 	legal->addStretch(1);
-	root->addLayout(legal);
 	QStringList sections{ licenseKey };
 	if (licenseKey == QLatin1String("license"))
 		sections << QStringLiteral("notice");
@@ -388,7 +390,8 @@ AboutDialog::AboutDialog(RjBackend* backend, const QString& version, QWidget* pa
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	buttons->button(QDialogButtonBox::Close)->setText(T("about.close"));
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
-	root->addWidget(buttons);
+	legal->addWidget(buttons);
+	root->addLayout(legal);
 	setMinimumWidth(460);
 }
 

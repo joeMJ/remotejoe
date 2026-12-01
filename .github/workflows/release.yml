@@ -33,6 +33,15 @@ jobs:
       # deren Datei noch fehlt: 404). Darum bis zu sechs Versuche, jeweils mit neu geholtem Verzeichnis.
       - name: Systempakete
         run: |
+          # Paketquellen auf den Azure-Spiegel (offizieller Ubuntu-Spiegel, Pakete signiert wie bei archive.ubuntu.com;
+          # die Runner laufen bei Azure). archive.ubuntu.com und security.ubuntu.com waren am 01.12.2026 nicht erreichbar.
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
+            if [ -f "$f" ]; then
+              sed -i -e 's#http://archive.ubuntu.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' \
+                     -e 's#http://security.ubuntu.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$f"
+            fi
+          done
+          grep -rh '^URIs:\|^deb ' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true
           for i in 1 2 3 4 5 6; do
             if apt-get update && apt-get install -y -o Acquire::Retries=3 \
                  build-essential pkg-config cmake clang libclang-dev lld \
