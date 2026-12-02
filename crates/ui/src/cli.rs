@@ -153,6 +153,44 @@ pub fn run(chan: &mut dyn Chan, login: Option<(&str, &str)>, cmds: &[&str], limi
 /// Wie [`run`]; `log` erhält die bereinigte Antwort des Geräts über die ganze Sitzung (auch bei Fehlern; das Kennwort
 /// zeigt kein Gerät an), für „Rohantwort kopieren“.
 pub fn run_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, cmds: &[&str], limit: Duration, log: &mut String) -> Result<Session, CliError> {
+    let steps: Vec<Step> = cmds.iter().map(|c| Step { command: c.to_string(), answers: Vec::new() }).collect();
+    run_steps_logged(chan, login, &steps, limit, log)
+}
+
+/// Befehl einer Switch-Sitzung mit möglichen Rückfragen des Geräts: erscheint nach dem Echo ein Teiltext
+/// (`prompt`), wird `answer` gesendet (sooft die Rückfrage erscheint); `secret` = die Antwort ist ein Kennwort und
+/// steht nirgends im Protokoll (das Gerät zeigt sie ohnehin nicht an).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Step {
+    pub command: String,
+    pub answers: Vec<StepAnswer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepAnswer {
+    pub prompt: String,
+    pub answer: String,
+    pub secret: bool,
+}
+
+impl Step {
+    pub fn cmd(c: &str) -> Self {
+        Step { command: c.to_string(), answers: Vec::new() }
+    }
+}
+
+/// Wie [`run_logged`], je Befehl mit Rückfragen (siehe [`Step`]).
+pub fn run_steps_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, steps: &[Step], limit: Duration, log: &mut String) -> Result<Session, CliError> {
+    let cmds: Vec<&str> = steps.iter().map(|s| s.command.as_str()).collect();
+    // Länge der Rohantwort bei der letzten beantworteten Rückfrage (dieselbe Rückfrage nur einmal je Erscheinen).
+    let mut answered_at = 0usize;
+    // Antworten je Befehl zählen: ein Kennwort höchstens einmal (eine erneute Abfrage hieße „falsch“, und manche
+    // Geräte zeichnen die Abfragezeile mehrfach neu), andere Rückfragen höchstens dreimal.
+    let mut answered_n: Vec<u32> = Vec::new();
+    // Zeitpunkt der letzten Daten: Rückfragen erst beantworten, wenn das Gerät kurz still ist (manche zeichnen die
+    // Abfragezeile mehrfach neu; jede Wiederholung würde sonst eine weitere Antwort auslösen, die das Gerät später als
+    // Befehl ausführt).
+    let mut last_data = Instant::now();
     let begin = Instant::now();
     let deadline = begin + limit;
     let mut timed_out = false;
@@ -182,6 +220,7 @@ pub fn run_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, cmds: &[&str
             Ok(Some(d)) => {
                 buf.extend_from_slice(&d);
                 quiet_since = Instant::now();
+                last_data = Instant::now();
             }
             Ok(None) => {}
             Err(e) => {
@@ -330,12 +369,36 @@ pub fn run_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, cmds: &[&str
                     }
                     send_cmd(chan, cmds[idx], &mut buf)?;
                     help_since = Instant::now();
+                    answered_at = buf.len();
+                    answered_n.clear();
+                } else if buf.len() > answered_at && last_data.elapsed() >= Duration::from_millis(700) {
+                    // Rückfrage des Geräts nach dem Befehl (Kennwort, „(y/n)“ …): mit der vorgesehenen Antwort weiter.
+                    // Nur, wenn die Rückfrage in der letzten Zeile steht und erst nach der vorigen Antwort kam – sonst
+                    // würde dieselbe Abfrage bei jedem weiteren Datenblock erneut beantwortet.
+                    let since = clean(&buf[answered_at.max(mark).min(buf.len())..]);
+                    let ll = last_line(&since).to_lowercase();
+                    if answered_n.len() != steps[idx].answers.len() {
+                        answered_n = vec![0; steps[idx].answers.len()];
+                    }
+                    if let Some((i, a)) = steps[idx].answers.iter().enumerate().find(|(i, a)| !a.prompt.is_empty() && ll.contains(&a.prompt.to_lowercase()) && answered_n[*i] < if a.secret { 1 } else { 3 }) {
+                        chan.send(format!("{}\r", a.answer).as_bytes()).map_err(CliError::Other)?;
+                        answered_n[i] += 1;
+                        answered_at = buf.len();
+                    }
                 }
             }
         }
     }
     let text = clean(&buf);
     log.push_str(&text);
+    if let Some(path) = std::env::var_os("RJ_CLI_DUMP") {
+        let mut dump = format!("\n===== Switch-Sitzung {} (Befehle: {}; idx {idx}, timed_out {timed_out})\n", chrono_like_now(), cmds.join(" | "));
+        dump.push_str(&text);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write as _;
+            let _ = f.write_all(dump.as_bytes());
+        }
+    }
     if started && idx < cmds.len() {
         // Unvollständig: was da ist.
         outputs.push(clean(&buf[mark.min(buf.len())..]));
@@ -474,14 +537,22 @@ pub struct Cred {
 
 /// SSH-Sitzung zu einem Switch; mit `legacy` auch ältere Verfahren (SHA-1-Schlüsselaustausch, CBC).
 pub fn ssh_try(ip: std::net::Ipv4Addr, c: &Cred, legacy: bool, known: &rj_ssh::known_hosts::KnownHosts, cmds: &[&str], limit: Duration, log: &mut String) -> Result<Session, CliError> {
+    let steps: Vec<Step> = cmds.iter().map(|c| Step::cmd(c)).collect();
+    ssh_try_steps(ip, c, legacy, known, &steps, limit, log)
+}
+
+/// Wie [`ssh_try`], je Befehl mit Rückfragen (siehe [`Step`]).
+pub fn ssh_try_steps(ip: std::net::Ipv4Addr, c: &Cred, legacy: bool, known: &rj_ssh::known_hosts::KnownHosts, steps: &[Step], limit: Duration, log: &mut String) -> Result<Session, CliError> {
     let spec = crate::patch::JobSpec { protocol: rj_core::Protocol::Ssh, host: ip.to_string(), port: 22, credentials: c.payload.clone(), transport: None, legacy };
     match crate::overview::remote::ssh_open(&spec, 22, known.clone()) {
         Ok((rt, conn, _, _, _)) => match rt.block_on(conn.open_shell("vt100", 200, 50)) {
             Ok(shell) => {
                 let mut ch = SshChan { rt: &rt, shell };
-                let r = run_logged(&mut ch, None, cmds, limit, log);
-                rt.block_on(ch.shell.close());
-                rt.block_on(conn.disconnect());
+                let r = run_steps_logged(&mut ch, None, steps, limit, log);
+                // Hat das Gerät die Sitzung schon beendet (z. B. nach seiner Leerlauffrist), antwortet es auf das
+                // Schließen nicht mehr: höchstens 5 s warten.
+                let _ = wait_for(&rt, Duration::from_secs(5), ch.shell.close());
+                let _ = wait_for(&rt, Duration::from_secs(5), conn.disconnect());
                 r
             }
             Err(e) => Err(CliError::Other(e.to_string())),
@@ -553,4 +624,9 @@ mod tests {
         assert!(!prompt_with("SW1 Halle uptime #", Some("SW1 Halle")));
         assert!(!prompt_with("Name  IP Address  Serial #", None));
     }
+}
+
+/// Zeitstempel für die Rohmitschrift (Sekunden seit 1970; ohne weitere Abhängigkeit).
+fn chrono_like_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

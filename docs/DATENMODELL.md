@@ -17,7 +17,7 @@ Oberste Ebene:
 | `schema_version` | Version des Formats (derzeit 3) |
 | `revision` | Zähler, wird bei jedem Speichern erhöht |
 | `root` | Wurzelordner mit dem ganzen Baum |
-| `tunnels` | Tunneldefinitionen (SSH-Kette, WireGuard, System) |
+| `tunnels` | Tunneldefinitionen (SSH-Kette, System; ältere WireGuard-Einträge bleiben lesbar, ohne Funktion) |
 | `snmp_devices` | SNMP-Geräte |
 | `tasks` | Aufgabendefinitionen |
 | `macros` | Makros (Folgen von Schritten) |

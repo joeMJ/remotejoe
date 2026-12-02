@@ -1418,19 +1418,8 @@ impl App {
                 }
                 Ok(TunnelSpec::Ssh { hops: out })
             }
-            rj_core::TunnelKind::Wireguard { config_entry } => {
-                let vault = self.vault.as_ref().ok_or("Die Schlüsseldatenbank ist gesperrt")?;
-                let c = vault.resolve(config_entry).map_err(|e| e.to_string())?;
-                let text = c
-                    .attachments
-                    .iter()
-                    .find(|a| a.ends_with(".conf"))
-                    .and_then(|a| vault.attachment(c.uuid, a))
-                    .or_else(|| c.data.notes.as_deref().map(rj_core::Secret::from_str_exact))
-                    .ok_or("WireGuard-Konfiguration fehlt (Anhang *.conf oder Notizen)")?;
-                let text = text.as_str().ok_or("WireGuard-Konfiguration ist kein gültiges UTF-8")?;
-                Ok(TunnelSpec::Wireguard { config: rj_tunnel::wireguard::WgConfig::parse(text).map_err(|e| e.to_string())? })
-            }
+            // WireGuard-Tunnel sind seit 0.1.80 entfernt; ältere Einträge bleiben lesbar, bauen aber nichts auf.
+            rj_core::TunnelKind::Wireguard { .. } => Err("WireGuard-Tunnel sind in dieser Fassung entfernt".into()),
         }
     }
 

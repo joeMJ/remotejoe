@@ -1,0 +1,20 @@
+[package]
+name = "remotejoe-files"
+description = "Dateiübertragung per FTP und FTPS (Verzeichnisse lesen, Dateien holen und ablegen)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "rj_files"
+
+[dependencies]
+suppaftp = { version = "13", default-features = false, features = ["rustls-aws-lc-rs"] }
+thiserror.workspace = true
+serde.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

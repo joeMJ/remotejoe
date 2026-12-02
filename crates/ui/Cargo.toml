@@ -32,6 +32,7 @@ remotejoe-kdbx = { path = "../kdbx", features = ["configstore"] }
 remotejoe-ipc = { path = "../ipc" }
 remotejoe-supervisor = { path = "../supervisor" }
 remotejoe-worker-ssh = { path = "../worker-ssh" }
+remotejoe-files = { path = "../files" }
 remotejoe-tunnel = { path = "../tunnel" }
 remotejoe-tasks = { path = "../tasks" }
 remotejoe-importer = { path = "../importer" }

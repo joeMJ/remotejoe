@@ -29,6 +29,19 @@ pub enum SshError {
     Protocol(#[from] russh::Error),
     #[error("Kanal geschlossen")]
     Closed,
+    #[error("SFTP: {0}")]
+    Sftp(String),
+}
+
+/// Eintrag einer SFTP-Verzeichnisliste (`sftp_list`): Pfad relativ zum Startpfad, Name, Verzeichnis ja/nein,
+/// Größe in Bytes und Änderungszeit (Sekunden seit 1970), soweit der Server sie liefert.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SftpEntry {
+    pub path: String,
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+    pub mtime: u64,
 }
 
 /// Anmeldeverfahren in der Reihenfolge der Versuche.
@@ -441,6 +454,67 @@ impl SshConnection {
     pub async fn direct_tcpip(&self, host: &str, port: u16) -> Result<russh::ChannelStream<client::Msg>, SshError> {
         let ch = self.handle.channel_open_direct_tcpip(host, port as u32, "127.0.0.1", 0).await?;
         Ok(ch.into_stream())
+    }
+
+    /// SFTP-Sitzung über das Subsystem `sftp` der bestehenden Verbindung (keine Shell).
+    async fn sftp_session(&self) -> Result<russh_sftp::client::SftpSession, SshError> {
+        let ch = self.handle.channel_open_session().await?;
+        ch.request_subsystem(true, "sftp").await.map_err(|e| SshError::Sftp(format!("Subsystem nicht verfügbar: {e}")))?;
+        russh_sftp::client::SftpSession::new(ch.into_stream()).await.map_err(|e| SshError::Sftp(e.to_string()))
+    }
+
+    /// Verzeichnis per SFTP lesen: `path` auf dem Server, Unterverzeichnisse bis `depth` Ebenen tief (0 = nur
+    /// `path`). Einträge in Leserichtung, Verzeichnisse vor ihrem Inhalt, Namen sortiert; `.` und `..` fehlen.
+    /// Symbolische Verknüpfungen werden nicht verfolgt.
+    pub async fn sftp_list(&self, path: &str, depth: u32) -> Result<Vec<SftpEntry>, SshError> {
+        let sftp = self.sftp_session().await?;
+        let mut out = Vec::new();
+        let mut queue: std::collections::VecDeque<(String, u32)> = std::collections::VecDeque::new();
+        queue.push_back((path.to_string(), 0));
+        while let Some((dir, level)) = queue.pop_front() {
+            let mut entries: Vec<_> = sftp.read_dir(dir.as_str()).await.map_err(|e| SshError::Sftp(format!("{dir}: {e}")))?.collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let name = e.file_name();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let m = e.metadata();
+                let full = if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") };
+                let rel = full.strip_prefix(path).map(|r| r.trim_start_matches('/').to_string()).unwrap_or_else(|| full.clone());
+                let is_dir = m.is_dir();
+                out.push(SftpEntry { path: rel, name, dir: is_dir, size: m.size.unwrap_or(0), mtime: m.mtime.map(u64::from).unwrap_or(0) });
+                if is_dir && level < depth {
+                    queue.push_back((full, level + 1));
+                }
+            }
+        }
+        let _ = sftp.close().await;
+        Ok(out)
+    }
+
+    /// Datei per SFTP holen: `remote` auf dem Server nach `local` (wird überschrieben). Liefert die Anzahl Bytes.
+    pub async fn sftp_get(&self, remote: &str, local: &std::path::Path) -> Result<u64, SshError> {
+        let sftp = self.sftp_session().await?;
+        let mut src = sftp.open(remote).await.map_err(|e| SshError::Sftp(format!("{remote}: {e}")))?;
+        let mut dst = tokio::fs::File::create(local).await.map_err(|e| SshError::Sftp(format!("{}: {e}", local.display())))?;
+        let n = tokio::io::copy(&mut src, &mut dst).await.map_err(|e| SshError::Sftp(format!("{remote}: {e}")))?;
+        let _ = src.close().await;
+        tokio::io::AsyncWriteExt::flush(&mut dst).await.map_err(|e| SshError::Sftp(e.to_string()))?;
+        let _ = sftp.close().await;
+        Ok(n)
+    }
+
+    /// Datei per SFTP ablegen: `local` nach `remote` auf dem Server (wird überschrieben). Liefert die Anzahl Bytes.
+    pub async fn sftp_put(&self, local: &std::path::Path, remote: &str) -> Result<u64, SshError> {
+        let sftp = self.sftp_session().await?;
+        let mut src = tokio::fs::File::open(local).await.map_err(|e| SshError::Sftp(format!("{}: {e}", local.display())))?;
+        let mut dst = sftp.create(remote).await.map_err(|e| SshError::Sftp(format!("{remote}: {e}")))?;
+        let n = tokio::io::copy(&mut src, &mut dst).await.map_err(|e| SshError::Sftp(format!("{remote}: {e}")))?;
+        tokio::io::AsyncWriteExt::shutdown(&mut dst).await.map_err(|e| SshError::Sftp(format!("{remote}: {e}")))?;
+        let _ = dst.close().await;
+        let _ = sftp.close().await;
+        Ok(n)
     }
 
     pub async fn disconnect(&self) {

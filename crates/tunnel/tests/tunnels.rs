@@ -1,15 +1,12 @@
-//! Tunnel gegen echte sshd-Instanzen (Testkit) und eine WireGuard-Schleife
-//! zwischen zwei Instanzen im Benutzerbereich.
+//! Tunnel gegen echte sshd-Instanzen (Testkit) und Systemtunnel.
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use rj_core::Secret;
 use rj_ssh::client::{Auth, HostKeyAsk, SshConnection, SshParams};
 use rj_ssh::known_hosts::KnownHosts;
 use rj_testkit::sshd::{Sshd, PASSWORD, USER};
-use rj_tunnel::wireguard::{public_key_b64, WgConfig, WgTunnel};
 use rj_tunnel::*;
 use uuid::Uuid;
 
@@ -100,100 +97,11 @@ fn ssh_jump_hosts_refcount_and_rebuild() {
     assert_eq!(m.state(two), TunnelState::Up { users: 1 });
 }
 
-fn keypair() -> ([u8; 32], String) {
-    let mut k = [0u8; 32];
-    getrandom::fill(&mut k).unwrap();
-    let p = public_key_b64(&k);
-    (k, p)
-}
-
-fn wg_pair(wrong_key: bool) -> (WgTunnel, WgTunnel) {
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let (ka, pa) = keypair();
-    let (kb, pb) = keypair();
-    let (_, other) = keypair();
-    let server = WgConfig::parse(&format!(
-        "[Interface]\nPrivateKey = {}\nAddress = 192.0.2.2/24\n[Peer]\nPublicKey = {pa}\n",
-        b64.encode(kb)
-    ))
-    .unwrap();
-    let srv = WgTunnel::start(server, SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
-    srv.serve_echo(7).unwrap();
-    let client = WgConfig::parse(&format!(
-        "[Interface]\nPrivateKey = {}\nAddress = 192.0.2.1/24\n[Peer]\nPublicKey = {}\nEndpoint = 127.0.0.1:{}\nPersistentKeepalive = 1\n",
-        b64.encode(ka),
-        if wrong_key { other } else { pb },
-        srv.udp_port()
-    ))
-    .unwrap();
-    let cli = WgTunnel::start(client, SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
-    (srv, cli)
-}
-
-fn echo_roundtrip(port: u16, data: &[u8], timeout: Duration) -> Option<Vec<u8>> {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    s.set_read_timeout(Some(timeout)).ok()?;
-    s.write_all(data).ok()?;
-    let mut got = vec![0u8; data.len()];
-    let mut n = 0;
-    while n < got.len() {
-        match s.read(&mut got[n..]) {
-            Ok(0) | Err(_) => return None,
-            Ok(k) => n += k,
-        }
-    }
-    Some(got)
-}
-
 #[test]
-fn wireguard_loop_between_two_userspace_instances() {
-    let (_srv, cli) = wg_pair(false);
-    let port = cli.forward("192.0.2.2:7".parse().unwrap()).unwrap();
-    let msg = "Grüße durch den Tunnel 🚀\n".repeat(4000);
-    let got = echo_roundtrip(port, msg.as_bytes(), Duration::from_secs(15)).expect("Echo durch WireGuard");
-    assert_eq!(got, msg.as_bytes(), "{} Bytes unverändert zurück", msg.len());
-    assert_eq!(cli.state(), rj_tunnel::wireguard::WgState::Up);
-    // Zweite Verbindung über denselben Tunnel.
-    assert_eq!(echo_roundtrip(port, b"zweite", Duration::from_secs(5)).as_deref(), Some(&b"zweite"[..]));
-}
-
-#[test]
-fn wireguard_wrong_key_gets_no_connection() {
-    let (_srv, cli) = wg_pair(true);
-    let port = cli.forward("192.0.2.2:7".parse().unwrap()).unwrap();
-    assert!(echo_roundtrip(port, b"hallo", Duration::from_secs(3)).is_none());
-    assert_ne!(cli.state(), rj_tunnel::wireguard::WgState::Up);
-}
-
-#[test]
-fn manager_with_wireguard_and_system_tunnel() {
+fn manager_with_system_tunnel() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut m = TunnelManager::new(rt.handle().clone(), KnownHosts::new(dir.path().join("k")), accept_all(&rt));
-    // WireGuard über den Manager (Konfiguration wie aus einem KDBX-Anhang).
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let (ka, pa) = keypair();
-    let (kb, pb) = keypair();
-    let srv = WgTunnel::start(
-        WgConfig::parse(&format!("[Interface]\nPrivateKey = {}\nAddress = 192.0.2.2/24\n[Peer]\nPublicKey = {pa}\n", b64.encode(kb))).unwrap(),
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-    )
-    .unwrap();
-    srv.serve_echo(22).unwrap();
-    let cfg = WgConfig::parse(&format!(
-        "[Interface]\nPrivateKey = {}\nAddress = 192.0.2.1/24\n[Peer]\nPublicKey = {pb}\nEndpoint = 127.0.0.1:{}\n",
-        b64.encode(ka),
-        srv.udp_port()
-    ))
-    .unwrap();
-    let id = Uuid::new_v4();
-    let ep = m.acquire(id, &TunnelSpec::Wireguard { config: cfg }, "192.0.2.2", 22).unwrap();
-    assert_eq!(echo_roundtrip(ep.port, "ä🚀".as_bytes(), Duration::from_secs(10)).as_deref(), Some("ä🚀".as_bytes()));
-    m.release(id, "192.0.2.2", 22);
-    assert_eq!(m.state(id), TunnelState::Down);
-
     // Systemtunnel: nur Erreichbarkeit.
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let p = l.local_addr().unwrap().port();

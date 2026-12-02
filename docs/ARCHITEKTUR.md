@@ -32,7 +32,7 @@ anderen Sitzungen unberührt.
 | `worker-web` | WebKitGTK in einem `GtkOffscreenWindow` (kein sichtbares Fenster), Bild in den geteilten Speicher, Eingaben als GDK-Ereignisse, Formular-Anmeldung, Profil je Ziel, Zertifikatsrückfrage |
 | `worker-psrp` | PowerShell-Remoting über lokales `pwsh` (WinRM oder SSH), Hyper-V-Befehle |
 | `proxmox` | Proxmox-VE-REST, Aktionen, Konsole über VNC-Websocket mit lokaler Brücke |
-| `tunnel` | SSH-Sprungserver-Ketten, WireGuard im Prozess (boringtun + smoltcp), System-Tunnel |
+| `tunnel` | SSH-Sprungserver-Ketten, System-Tunnel |
 | `tasks` | Makros, apt-Aktualisierung, Windows-Update-Skript, Patchday (parallel) |
 | `importer` | Import exportierter Dateien anderer Verbindungsmanager (Planen, dann Anwenden) |
 | `update` | Update-Funktion: SemVer, Abruf von Veröffentlichungen (Gitea, GitHub), HTTPS mit Systemzertifikaten, Ed25519-Signatur und SHA-256, sicheres Entpacken, Installation mit `.alt`-Sicherung |
@@ -229,6 +229,6 @@ einen neuen Worker); der Hauptprozess verarbeitet keine Terminalbytes des Ziels 
 - Ein Tunnel wird vor dem Start des Workers aufgebaut; der Worker verbindet sich dann mit einem
   lokalen Endpunkt (127.0.0.1, zufälliger Port). Mehrere Sitzungen teilen einen Tunnel
   (Zählung im `TunnelManager`), er schließt mit der letzten Sitzung.
-- Arten: SSH-Kette über einen oder mehrere Sprungserver, WireGuard im Prozess (kein
-  Systemadapter, keine Administratorrechte), System-Tunnel (nur Erreichbarkeitsprobe, z. B.
-  für ein bereits laufendes VPN).
+- Arten: SSH-Kette über einen oder mehrere Sprungserver, System-Tunnel (nur
+  Erreichbarkeitsprobe, z. B. für ein bereits laufendes VPN). Ältere Einträge der Art
+  WireGuard bleiben lesbar und melden beim Verbinden, dass sie entfernt sind (seit 0.1.80).

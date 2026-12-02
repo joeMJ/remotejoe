@@ -65,7 +65,12 @@ impl HostShared for AppShared {
                 self.deferred.lock().unwrap_or_else(|e| e.into_inner()).push((a["op"].as_str().unwrap_or_default().to_string(), a["args"].clone()));
                 Ok(Value::Null)
             }
-            "job_begin" => Ok(json!({ "id": self.jobs.lock().unwrap_or_else(|e| e.into_inner()).begin(a["label"].as_str().unwrap_or("Erweiterung")) })),
+            "job_begin" => {
+                let id = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).begin(a["label"].as_str().unwrap_or("Erweiterung"));
+                // Statusleiste sofort nachführen (bisher erst beim Ende einer Aufgabe).
+                self.events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::JobsChanged);
+                Ok(json!({ "id": id }))
+            }
             "job_end" => {
                 self.jobs.lock().unwrap_or_else(|e| e.into_inner()).end(a["id"].as_u64().unwrap_or(0));
                 self.events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::JobsChanged);
@@ -79,6 +84,10 @@ impl HostShared for AppShared {
                 serde_json::to_value(out).map_err(|e| e.to_string())
             }
             "cli_ticket_info" => Ok(self.cli.info(CliTicket(a["ticket"].as_u64().unwrap_or(0)))),
+            "file_list" | "file_get" | "file_put" => {
+                let proto = a["protocol"].as_str().unwrap_or("sftp");
+                self.cli.file_op(CliTicket(a["ticket"].as_u64().unwrap_or(0)), proto, &op[5..], &a)
+            }
             "http_request" => self.cli.http(CliTicket(a["ticket"].as_u64().unwrap_or(0)), &a),
             "snmp_walk" => {
                 let max = a["max"].as_u64().unwrap_or(500).min(5000) as usize;

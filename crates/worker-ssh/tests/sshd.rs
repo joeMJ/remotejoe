@@ -534,3 +534,77 @@ fn apt_dry_run_over_ssh() {
     assert!(!report.upgraded);
     assert!(!log.0.join("\n").contains(PASSWORD));
 }
+
+/// Dateiübertragung über das SFTP-Subsystem: Liste (Verzeichnisse vor Inhalt, sortiert, ohne `.`/`..`, Tiefe
+/// beachtet), Datei holen und ablegen.
+#[test]
+fn sftp_lists_gets_and_puts_files() {
+    let _g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = fixture() else { return };
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("a/b/c")).unwrap();
+    std::fs::create_dir_all(root.path().join("x/y")).unwrap();
+    std::fs::write(root.path().join("x/y/datei-2.bin"), b"abc").unwrap();
+    std::fs::write(root.path().join("a/b/c/datei-1.bin"), b"abcdef").unwrap();
+    // Der sshd läuft als root, der Testnutzer braucht Lese- und Schreibrechte auf das Temp-Verzeichnis.
+    for p in ["", "a", "a/b", "a/b/c", "x", "x/y"] {
+        std::fs::set_permissions(root.path().join(p), std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+    }
+    let conn = f.connect(Fix::pw()).expect("Anmeldung mit Kennwort");
+    let base = root.path().to_string_lossy().into_owned();
+    let flat = f.rt.block_on(conn.sftp_list(&base, 0)).unwrap();
+    assert_eq!(flat.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(), vec![("a", true), ("x", true)]);
+    let deep = f.rt.block_on(conn.sftp_list(&base, 3)).unwrap();
+    let paths: Vec<&str> = deep.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, vec!["a", "x", "a/b", "x/y", "a/b/c", "x/y/datei-2.bin", "a/b/c/datei-1.bin"]);
+    let d2 = deep.iter().find(|e| e.name == "datei-2.bin").unwrap();
+    assert!(!d2.dir && d2.size == 3 && d2.mtime > 1_600_000_000, "{d2:?}");
+    assert_eq!(f.rt.block_on(conn.sftp_list(&base, 1)).unwrap().len(), 4);
+    assert!(f.rt.block_on(conn.sftp_list(&format!("{base}/gibt-es-nicht"), 0)).is_err());
+    let local = tempfile::tempdir().unwrap();
+    let got = local.path().join("geholt.bin");
+    assert_eq!(f.rt.block_on(conn.sftp_get(&format!("{base}/a/b/c/datei-1.bin"), &got)).unwrap(), 6);
+    assert_eq!(std::fs::read(&got).unwrap(), b"abcdef");
+    let src = local.path().join("quelle.bin");
+    std::fs::write(&src, vec![9u8; 200_000]).unwrap();
+    assert_eq!(f.rt.block_on(conn.sftp_put(&src, &format!("{base}/x/abgelegt.bin"))).unwrap(), 200_000);
+    assert_eq!(std::fs::read(root.path().join("x/abgelegt.bin")).unwrap(), vec![9u8; 200_000]);
+    assert!(f.rt.block_on(conn.sftp_get(&format!("{base}/fehlt.bin"), &got)).is_err());
+    f.rt.block_on(conn.disconnect());
+}
+
+/// Gegen einen echten SFTP-Server (ohne Shell), nur mit `RJ_SFTP_HOST`, `RJ_SFTP_USER`, `RJ_SFTP_PASSWORD` und
+/// optional `RJ_SFTP_PATH`, `RJ_SFTP_GET` (eine Datei zum Holen):
+/// `cargo test -p remotejoe-worker-ssh --test sshd sftp_real -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn sftp_real_server_lists_without_a_shell() {
+    let (Ok(host), Ok(user), Ok(pass)) = (std::env::var("RJ_SFTP_HOST"), std::env::var("RJ_SFTP_USER"), std::env::var("RJ_SFTP_PASSWORD")) else {
+        eprintln!("ÜBERSPRUNGEN: RJ_SFTP_HOST/USER/PASSWORD fehlen");
+        return;
+    };
+    let path = std::env::var("RJ_SFTP_PATH").unwrap_or_else(|_| ".".into());
+    let dir = tempfile::tempdir().unwrap();
+    let known = KnownHosts::new(dir.path().join("known_hosts"));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel::<(rj_ssh::known_hosts::HostKeyQuestion, tokio::sync::oneshot::Sender<HostKeyAnswer>)>();
+    rt.spawn(async move {
+        while let Some((_, reply)) = rx.recv().await {
+            let _ = reply.send(HostKeyAnswer::Accept);
+        }
+    });
+    let params = SshParams { host, port: 22, user, auth: vec![Auth::Password(Secret::from_str_exact(&pass))], connect_timeout: Duration::from_secs(15), keepalive: Duration::from_secs(30), legacy: false };
+    let conn = rt.block_on(SshConnection::connect(&params, known, tx)).expect("Verbindung");
+    let list = rt.block_on(conn.sftp_list(&path, 2)).expect("Liste");
+    for e in &list {
+        eprintln!("{} {:>10} {}", if e.dir { "d" } else { "-" }, e.size, e.path);
+    }
+    assert!(!list.is_empty());
+    if let Ok(remote) = std::env::var("RJ_SFTP_GET") {
+        let local = dir.path().join("geholt.bin");
+        let n = rt.block_on(conn.sftp_get(&remote, &local)).expect("Holen");
+        eprintln!("geholt: {n} Bytes");
+        assert_eq!(std::fs::metadata(&local).unwrap().len(), n);
+    }
+    rt.block_on(conn.disconnect());
+}

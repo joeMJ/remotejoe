@@ -1,16 +1,14 @@
-//! Tunnel vor dem Verbinden: SSH (auch über mehrere Sprungserver),
-//! WireGuard im Benutzerbereich und vorhandene Systemtunnel (nur
-//! Erreichbarkeitsprüfung).
+//! Tunnel vor dem Verbinden: SSH (auch über mehrere Sprungserver) und
+//! vorhandene Systemtunnel (nur Erreichbarkeitsprüfung).
 //!
 //! Ein Tunnel wird beim ersten Bedarf aufgebaut und nach der letzten Sitzung
 //! abgebaut (Zähler). Ist er gestört, wird er beim nächsten Bedarf oder über
 //! [`TunnelManager::check`] neu aufgebaut.
 
 pub mod ssh;
-pub mod wireguard;
 
 use std::collections::HashMap;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,14 +19,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rj_ssh::known_hosts::KnownHosts;
 use uuid::Uuid;
 
-use crate::wireguard::{WgConfig, WgTunnel};
-
 #[derive(Debug, thiserror::Error)]
 pub enum TunnelError {
     #[error("SSH-Tunnel: {0}")]
     Ssh(#[from] rj_ssh::client::SshError),
-    #[error("WireGuard: {0}")]
-    Wg(#[from] wireguard::WgError),
     #[error("Tunnel: {0}")]
     Io(#[from] std::io::Error),
     #[error("Systemtunnel: {host}:{port} nicht erreichbar")]
@@ -55,7 +49,6 @@ async fn until_cancelled<F: std::future::Future>(fut: F, cancel: &AtomicBool) ->
 #[derive(Clone)]
 pub enum TunnelSpec {
     Ssh { hops: Vec<SshParams> },
-    Wireguard { config: WgConfig },
     System { probe_host: String, probe_port: u16 },
 }
 
@@ -91,21 +84,18 @@ pub fn reachable(host: &str, port: u16, timeout: Duration) -> bool {
 
 enum Active {
     Ssh { chain: Arc<ssh::Chain>, forwards: HashMap<(String, u16), (ssh::Forward, usize)> },
-    Wg { tunnel: WgTunnel, forwards: HashMap<(String, u16), (u16, usize)> },
 }
 
 impl Active {
     fn users(&self) -> usize {
         match self {
             Active::Ssh { forwards, .. } => forwards.values().map(|f| f.1).sum(),
-            Active::Wg { forwards, .. } => forwards.values().map(|f| f.1).sum(),
         }
     }
 
     fn broken(&self) -> bool {
         match self {
             Active::Ssh { chain, forwards } => !chain.is_alive() || forwards.values().any(|f| f.0.is_broken()),
-            Active::Wg { tunnel, .. } => tunnel.state() == wireguard::WgState::Stopped,
         }
     }
 }
@@ -140,7 +130,6 @@ impl TunnelManager {
             let old = self.active.remove(&id).expect("vorhanden");
             let counts: Vec<((String, u16), usize)> = match &old {
                 Active::Ssh { forwards, .. } => forwards.iter().map(|(k, v)| (k.clone(), v.1)).collect(),
-                Active::Wg { forwards, .. } => forwards.iter().map(|(k, v)| (k.clone(), v.1)).collect(),
             };
             drop(old);
             for (k, n) in counts {
@@ -178,24 +167,6 @@ impl TunnelManager {
                 forwards.insert(key, (fw, 1));
                 Ok(Endpoint { host: "127.0.0.1".into(), port: local })
             }
-            TunnelSpec::Wireguard { config } => {
-                if !self.active.contains_key(&id) {
-                    let t = WgTunnel::start(config.clone(), SocketAddr::from(([0, 0, 0, 0], 0)))?;
-                    self.active.insert(id, Active::Wg { tunnel: t, forwards: HashMap::new() });
-                }
-                let Some(Active::Wg { tunnel, forwards }) = self.active.get_mut(&id) else { unreachable!() };
-                if let Some(f) = forwards.get_mut(&key) {
-                    f.1 += 1;
-                    return Ok(Endpoint { host: "127.0.0.1".into(), port: f.0 });
-                }
-                let remote: SocketAddr = (host, port)
-                    .to_socket_addrs()?
-                    .next()
-                    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Ziel im Tunnel nicht auflösbar"))?;
-                let local = tunnel.forward(remote)?;
-                forwards.insert(key, (local, 1));
-                Ok(Endpoint { host: "127.0.0.1".into(), port: local })
-            }
         }
     }
 
@@ -204,15 +175,6 @@ impl TunnelManager {
         let key = (host.to_string(), port);
         let empty = match self.active.get_mut(&id) {
             Some(Active::Ssh { forwards, .. }) => {
-                if let Some(f) = forwards.get_mut(&key) {
-                    f.1 = f.1.saturating_sub(1);
-                    if f.1 == 0 {
-                        forwards.remove(&key);
-                    }
-                }
-                forwards.is_empty()
-            }
-            Some(Active::Wg { forwards, .. }) => {
                 if let Some(f) = forwards.get_mut(&key) {
                     f.1 = f.1.saturating_sub(1);
                     if f.1 == 0 {
@@ -256,7 +218,6 @@ impl TunnelManager {
             let old = self.active.remove(&id).expect("vorhanden");
             let counts: Vec<((String, u16), usize)> = match &old {
                 Active::Ssh { forwards, .. } => forwards.iter().map(|(k, v)| (k.clone(), v.1)).collect(),
-                Active::Wg { forwards, .. } => forwards.iter().map(|(k, v)| (k.clone(), v.1)).collect(),
             };
             drop(old);
             for ((h, p), n) in counts {

@@ -1,3 +1,10 @@
+## 0.1.80 – Dateiübertragung für Erweiterungen, WireGuard-Tunnel entfernt
+
+- Erweiterungen können über ein Anmeldeobjekt Verzeichnisse eines Servers lesen sowie Dateien holen und ablegen, per SFTP (auch ohne Shell, nur SFTP-Subsystem), FTP und FTPS. FTPS-Zertifikate werden wie bei HTTPS über den angenommenen Fingerabdruck geprüft. Grundlage für Repositorys, aus denen Geräte Dateien selbst abholen; keine Änderung an Oberfläche oder Verhalten des Programms.
+- Erweiterungen können in Befehlszeilen-Sitzungen Rückfragen eines Geräts beantworten, auch mit dem Kennwort eines anderen Anmeldeobjekts (z. B. wenn ein Gerät selbst eine Datei von einem Server holt); das Kennwort erscheint nirgends im Protokoll.
+- Sicherheit: Abhängigkeiten cookie 0.18.3, url 2.5.9 und curve25519-dalek 5.1.0 (behebt drei gemeldete Schwachstellen).
+- WireGuard-Tunnel entfernt: Mit ihr entfällt die Bibliothek boringtun samt der darin gemeldeten Schwachstelle RUSTSEC-2026-0620.
+
 ## 0.1.79 – Handbuch im Programm, Vorlagen löschen, Programmbereinigung
 
 - Menü Hilfe → „Handbuch …“ (F1) öffnet das Anwenderhandbuch als PDF mit dem PDF-Programm des Systems. Das Handbuch liegt dem Programm bei (Linux: share/doc/remotejoe.pdf, Windows: remotejoe.pdf im Programmordner) und beschreibt alle Funktionen mit Menüwegen, Einstellungen und Bildern.

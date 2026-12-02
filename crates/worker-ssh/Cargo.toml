@@ -15,7 +15,7 @@ remotejoe-core = { path = "../core" }
 remotejoe-ipc = { path = "../ipc" }
 remotejoe-tasks = { path = "../tasks" }
 russh = { version = "0.65", features = ["des"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
 alacritty_terminal = "0.26"
 base64 = "0.22"
 hmac = "0.12"
@@ -26,6 +26,7 @@ serde_json.workspace = true
 sha2.workspace = true
 # Serielle Konsole; ohne libudev (Portliste über /sys bzw. die Registry), damit der Bau keine Systembibliothek braucht.
 serialport = { version = "4.10", default-features = false }
+russh-sftp = "4.0.0"
 
 [features]
 # Nur für Tests: löst im Terminal des Workers auf bestimmte Ausgabe Panik oder Hänger aus.

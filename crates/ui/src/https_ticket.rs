@@ -69,7 +69,7 @@ pub fn known() -> BTreeMap<String, String> {
 /// Zuletzt vorgelegte, noch nicht angenommene Fingerabdrücke je `host:port` (nur diese lassen sich annehmen).
 static SEEN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-fn note_seen(host_port: &str, fp: &str) {
+pub(crate) fn note_seen(host_port: &str, fp: &str) {
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(host_port.to_string(), fp.to_string());
 }
 

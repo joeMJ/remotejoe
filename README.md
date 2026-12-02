@@ -283,8 +283,7 @@ neu aufklappen.
 - **Proxmox VE und Hyper-V:** Ziele im Baum aufklappen, Gäste starten, herunterfahren, neu
   starten, ausschalten und deren Konsole öffnen. Die Gäste lädt erst der Pfeil im Baum; ein Doppelklick lädt sie nur,
   wenn er den Hauptweg (Hyper-V bzw. Proxmox) öffnet.
-- **Tunnel:** SSH-Sprungserver (auch mehrstufig), WireGuard ohne Systemadapter, oder ein
-  vorhandenes VPN.
+- **Tunnel:** SSH-Sprungserver (auch mehrstufig) oder ein vorhandenes VPN.
 - **Aufgaben:** Aktualisierungen prüfen und einspielen (apt über SSH, Windows Update über
   PowerShell), als „Patchday“ für viele Ziele parallel.
 - **SNMP-Ampel** am Baum (CPU, Speicher, Schnittstellen) mit Verlauf.

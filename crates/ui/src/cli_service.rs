@@ -10,7 +10,7 @@ use rj_plugin_api::{CliOptions, CliOutput, CliTicket, DialogStep};
 use rj_ssh::known_hosts::KnownHosts;
 use serde_json::{json, Value};
 
-use crate::cli::{run_logged, ssh_try, CliError, Cred, Telnet};
+use crate::cli::{ssh_try_steps, CliError, Cred, Telnet};
 use crate::patch::JobSpec;
 
 enum Ticket {
@@ -136,6 +136,18 @@ impl CliService {
             taken
         };
         let limit = Duration::from_secs(o.limit_secs.max(1));
+        // Rückfragen mit Kennwort aus einem anderen Ticket (z. B. Dateiserver, den das Gerät selbst anspricht).
+        let steps: Vec<DialogStep> = match self.resolve_secrets(steps) {
+            Ok(s) => s,
+            Err(e) => {
+                let mut tab = lock(&self.tickets);
+                if let Some(Ticket::Busy) = tab.remove(&t.0) {
+                    tab.insert(t.0, taken);
+                }
+                return Err(e);
+            }
+        };
+        let steps = steps.as_slice();
         let (result, back) = match taken {
             Ticket::Cli { spec, known, cred } => {
                 let used = match &o.host {
@@ -172,6 +184,79 @@ impl CliService {
             _ => {}
         }
         result
+    }
+
+    /// Dateiübertragung über ein Ticket: `protocol` sftp (SFTP-Subsystem der SSH-Verbindung, keine
+    /// Shell), ftp oder ftps (explizit, Zertifikat über die HTTPS-Zertifikatsablage). `op`: `list` (`path`,
+    /// `depth`), `get` (`remote`, `local`), `put` (`local`, `remote`). Je Aufruf eine Verbindung; für offene
+    /// SSH-Verbindungen deren Kanal.
+    pub fn file_op(&self, t: CliTicket, protocol: &str, op: &str, a: &Value) -> Result<Value, String> {
+        let taken = {
+            let mut tab = lock(&self.tickets);
+            if matches!(tab.get(&t.0), Some(Ticket::Busy)) {
+                return Err("Ticket ist gerade in Benutzung".into());
+            }
+            let taken = tab.remove(&t.0).ok_or("Ticket unbekannt oder verfallen (Schlüsseldatenbank gesperrt?)")?;
+            tab.insert(t.0, Ticket::Busy);
+            taken
+        };
+        let path = a["path"].as_str().unwrap_or(".");
+        let depth = a["depth"].as_u64().unwrap_or(0).min(8) as u32;
+        let remote = a["remote"].as_str().unwrap_or_default();
+        let local = std::path::PathBuf::from(a["local"].as_str().unwrap_or_default());
+        let sftp_on = |rt: &tokio::runtime::Runtime, conn: &rj_ssh::client::SshConnection| -> Result<Value, String> {
+            match op {
+                "list" => rt.block_on(conn.sftp_list(path, depth)).map_err(|e| e.to_string()).and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string())),
+                "get" => rt.block_on(conn.sftp_get(remote, &local)).map(|n| json!({ "bytes": n })).map_err(|e| e.to_string()),
+                "put" => rt.block_on(conn.sftp_put(&local, remote)).map(|n| json!({ "bytes": n })).map_err(|e| e.to_string()),
+                _ => Err(format!("Unbekannte Dateioperation „{op}“")),
+            }
+        };
+        let (result, back) = match taken {
+            Ticket::Cli { spec, known, cred } => {
+                let r = match rj_files::Scheme::parse(protocol) {
+                    Some(scheme) => ftp_op(&spec, scheme, op, path, depth, remote, &local),
+                    None if protocol.eq_ignore_ascii_case("sftp") => crate::overview::remote::ssh_open(&spec, spec.port, known.clone()).and_then(|(rt, conn, _, _, _)| {
+                        let r = sftp_on(&rt, &conn);
+                        rt.block_on(conn.disconnect());
+                        r
+                    }),
+                    None => Err(format!("Unbekanntes Protokoll „{protocol}“ (sftp, ftp, ftps)")),
+                };
+                (r, Some(Ticket::Cli { spec, known, cred }))
+            }
+            Ticket::Open { open } => {
+                let r = if protocol.eq_ignore_ascii_case("sftp") { sftp_on(&open.rt, &open.conn) } else { Err("Offene Verbindung: nur sftp".into()) };
+                (r, Some(Ticket::Open { open }))
+            }
+            Ticket::Snmp { device, lenient } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Snmp { device, lenient })),
+            Ticket::Http { spec } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Http { spec })),
+            Ticket::Busy => (Err("Ticket ist gerade in Benutzung".into()), None),
+        };
+        let mut tab = lock(&self.tickets);
+        if let (Some(Ticket::Busy), Some(b)) = (tab.remove(&t.0), back) {
+            tab.insert(t.0, b);
+        }
+        result
+    }
+
+    /// `secret_ticket` der Schritte durch das Kennwort des genannten Tickets ersetzen (als geheime Antwort, die
+    /// nie ins Protokoll gelangt). Unbekannter Schein = Fehler, damit kein Befehl ohne Antwort hängen bleibt.
+    fn resolve_secrets(&self, steps: &[DialogStep]) -> Result<Vec<DialogStep>, String> {
+        let tab = lock(&self.tickets);
+        steps
+            .iter()
+            .map(|s| {
+                let Some(id) = s.secret_ticket else { return Ok(s.clone()) };
+                let pass = match tab.get(&id) {
+                    Some(Ticket::Cli { spec, .. }) => String::from_utf8_lossy(&spec.credentials.password.0).into_owned(),
+                    Some(Ticket::Http { spec }) => String::from_utf8_lossy(&spec.credentials.password.0).into_owned(),
+                    Some(Ticket::Busy) => return Err("Ticket für die Kennwortabfrage ist gerade in Benutzung".into()),
+                    _ => return Err("Ticket für die Kennwortabfrage unbekannt oder verfallen".into()),
+                };
+                Ok(DialogStep { answer: Some(pass), ..s.clone() })
+            })
+            .collect()
     }
 
     /// SNMP-Werte über den Schein eines Geräts.
@@ -271,11 +356,11 @@ fn json_inner(s: &str) -> String {
 /// Schritte auf einer offenen Verbindung: Switch-Engine (Begrüßung, Seitenumbruch) oder einfache Shell.
 fn open_session(open: &OpenSsh, steps: &[DialogStep], o: &CliOptions, limit: Duration) -> Result<CliOutput, String> {
     if o.switch_cli {
-        let cmds: Vec<&str> = steps.iter().map(|s| s.command.as_str()).collect();
+        let st = cli_steps(steps);
         let shell = open.rt.block_on(open.conn.open_shell("vt100", o.cols.max(80), 50)).map_err(|e| e.to_string())?;
         let mut ch = crate::cli::SshChan { rt: &open.rt, shell };
         let mut log = String::new();
-        let r = run_logged(&mut ch, None, &cmds, limit, &mut log);
+        let r = crate::cli::run_steps_logged(&mut ch, None, &st, limit, &mut log);
         open.rt.block_on(ch.shell.close());
         return match r {
             Ok(s) => Ok(CliOutput { outputs: s.outputs, times: s.times, timed_out: s.timed_out, log, note: None, via: "ssh".into() }),
@@ -293,14 +378,14 @@ fn open_session(open: &OpenSsh, steps: &[DialogStep], o: &CliOptions, limit: Dur
 fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &CliOptions, limit: Duration) -> Result<CliOutput, String> {
     let ip: std::net::Ipv4Addr = spec.host.trim().parse().map_err(|_| format!("{}: keine IPv4-Adresse", spec.host))?;
     let cred = Cred { name: "", payload: spec.credentials.clone() };
-    let cmds: Vec<&str> = steps.iter().map(|s| s.command.as_str()).collect();
+    let st = cli_steps(steps);
     let mut log = String::new();
     let mut via = "ssh";
     if o.telnet_only {
         let user = cred.payload.username.clone();
         let pass = String::from_utf8_lossy(&cred.payload.password.0).into_owned();
         let r = match Telnet::connect(std::net::IpAddr::V4(ip), 23, Duration::from_secs(5)) {
-            Ok(mut t) => run_logged(&mut t, Some((&user, &pass)), &cmds, limit, &mut log),
+            Ok(mut t) => crate::cli::run_steps_logged(&mut t, Some((&user, &pass)), &st, limit, &mut log),
             Err(e) => Err(CliError::Other(e)),
         };
         return match r {
@@ -309,7 +394,7 @@ fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &
             Err(CliError::Other(e)) => Err(if log.is_empty() { e } else { format!("{e}\n{log}") }),
         };
     }
-    let mut r = ssh_try(ip, &cred, spec.legacy, known, &cmds, limit, &mut log);
+    let mut r = ssh_try_steps(ip, &cred, spec.legacy, known, &st, limit, &mut log);
     let msg = |r: &Result<_, CliError>| match r {
         Err(CliError::Other(e)) => e.to_lowercase(),
         _ => String::new(),
@@ -321,7 +406,7 @@ fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &
         if o.marks {
             log.push_str("\n----- erneut mit älteren SSH-Verfahren -----\n");
         }
-        r = ssh_try(ip, &cred, true, known, &cmds, limit, &mut log);
+        r = ssh_try_steps(ip, &cred, true, known, &st, limit, &mut log);
     }
     // Scheitert der Schlüsselaustausch weiter (bzw. ohne Rückfall), den Weg zur Einstellung nennen.
     if rj_ssh::client::legacy_allowed() < 2 {
@@ -341,7 +426,7 @@ fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &
         let pass = String::from_utf8_lossy(&cred.payload.password.0).into_owned();
         via = "telnet";
         r = match Telnet::connect(std::net::IpAddr::V4(ip), 23, Duration::from_secs(5)) {
-            Ok(mut t) => run_logged(&mut t, Some((&user, &pass)), &cmds, limit, &mut log),
+            Ok(mut t) => crate::cli::run_steps_logged(&mut t, Some((&user, &pass)), &st, limit, &mut log),
             Err(e) => Err(CliError::Other(e)),
         };
     }
@@ -381,4 +466,42 @@ fn snmp_json(values: Vec<(String, rj_snmp::Val)>) -> Value {
         out.insert(oid, j);
     }
     Value::Object(out)
+}
+
+/// FTP/FTPS mit den Zugangsdaten eines Scheins. Unbekanntes oder geändertes Zertifikat: Fehler mit
+/// `{"certificate":{"host","fingerprint","old"}}` wie bei HTTPS, annehmbar über `https_accept_certificate`.
+fn ftp_op(spec: &JobSpec, scheme: rj_files::Scheme, op: &str, path: &str, depth: u32, remote: &str, local: &std::path::Path) -> Result<Value, String> {
+    let key = format!("{}:{}", spec.host, spec.port);
+    let accepted = crate::https_ticket::known().get(&key).cloned();
+    let password = String::from_utf8_lossy(&spec.credentials.password.0).into_owned();
+    let acc = rj_files::Account { scheme, host: &spec.host, port: spec.port, user: &spec.credentials.username, password: &password, accepted: accepted.clone(), accept_once: crate::keyerrors::accept(), timeout: Duration::from_secs(30) };
+    let r = match op {
+        "list" => rj_files::list(&acc, path, depth).and_then(|l| serde_json::to_value(l).map_err(|e| rj_files::FilesError::Protocol(e.to_string()))),
+        "get" => rj_files::get(&acc, remote, local).map(|n| json!({ "bytes": n })),
+        "put" => rj_files::put(&acc, local, remote).map(|n| json!({ "bytes": n })),
+        _ => return Err(format!("Unbekannte Dateioperation „{op}“")),
+    };
+    r.map_err(|e| match e {
+        rj_files::FilesError::Certificate { fingerprint } => {
+            crate::https_ticket::note_seen(&key, &fingerprint);
+            json!({ "certificate": { "host": key, "fingerprint": fingerprint, "old": accepted } }).to_string()
+        }
+        e => e.to_string(),
+    })
+}
+
+/// Dialogschritte für die Switch-Befehlszeile ([`crate::cli::Step`]): Hauptrückfrage und weitere Rückfragen; eine
+/// Antwort aus einem Ticket (`secret_ticket`) ist geheim.
+fn cli_steps(steps: &[DialogStep]) -> Vec<crate::cli::Step> {
+    steps
+        .iter()
+        .map(|s| {
+            let mut answers = Vec::new();
+            if let (Some(p), Some(a)) = (&s.prompt, &s.answer) {
+                answers.push(crate::cli::StepAnswer { prompt: p.clone(), answer: a.clone(), secret: s.secret_ticket.is_some() });
+            }
+            answers.extend(s.answers.iter().map(|(p, a)| crate::cli::StepAnswer { prompt: p.clone(), answer: a.clone(), secret: false }));
+            crate::cli::Step { command: s.command.clone(), answers }
+        })
+        .collect()
 }

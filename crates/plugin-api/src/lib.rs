@@ -148,14 +148,31 @@ pub struct DialogStep {
     pub command: String,
     pub prompt: Option<String>,
     pub answer: Option<String>,
+    /// Weitere Rückfragen desselben Befehls (Teiltext → Antwort), z. B. „Konfiguration speichern?“ und „Fortfahren?“.
+    /// Jede Rückfrage wird beantwortet, sooft sie erscheint. Ab 0.1.80.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<(String, String)>,
+    /// Die Antwort auf `prompt` ist das Kennwort des Tickets mit dieser Nummer (z. B. Kennwortabfrage eines
+    /// Dateiservers durch das Gerät); `answer` bleibt leer, das Kennwort erscheint nirgends im Protokoll. Ab 0.1.80.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ticket: Option<u64>,
 }
 
 impl DialogStep {
     pub fn cmd(c: &str) -> Self {
-        DialogStep { command: c.to_string(), prompt: None, answer: None }
+        DialogStep { command: c.to_string(), prompt: None, answer: None, answers: Vec::new(), secret_ticket: None }
     }
     pub fn ask(c: &str, prompt: &str, answer: &str) -> Self {
-        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: Some(answer.to_string()) }
+        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: Some(answer.to_string()), answers: Vec::new(), secret_ticket: None }
+    }
+    /// Rückfrage, deren Antwort das Kennwort des Tickets `ticket` ist.
+    pub fn ask_secret(c: &str, prompt: &str, ticket: CliTicket) -> Self {
+        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: None, answers: Vec::new(), secret_ticket: Some(ticket.0) }
+    }
+    /// Weitere Rückfrage mit Antwort anhängen.
+    pub fn also(mut self, prompt: &str, answer: &str) -> Self {
+        self.answers.push((prompt.to_string(), answer.to_string()));
+        self
     }
 }
 
@@ -555,6 +572,21 @@ pub trait HostSharedExt {
         let mut a = req;
         a["ticket"] = json!(ticket.0);
         self.call_json("http_request", a)
+    }
+    /// Verzeichnis über ein Ticket lesen. `protocol`: `sftp` (SFTP-Subsystem der SSH-Verbindung,
+    /// keine Shell), `ftp` oder `ftps` (explizit; unbekanntes Zertifikat wie bei `http_request` als Fehler
+    /// `{"certificate":…}`). `path` auf dem Server, Unterverzeichnisse bis `depth` Ebenen (höchstens 8). Je Eintrag
+    /// `{ path, name, dir, size, mtime }` (`path` relativ zu `path`, `mtime` Sekunden seit 1970). Ab 0.1.80.
+    fn file_list(&self, ticket: CliTicket, protocol: &str, path: &str, depth: u32) -> Result<Vec<Value>, String> {
+        self.call_json("file_list", json!({ "ticket": ticket.0, "protocol": protocol, "path": path, "depth": depth })).map(|v| v.as_array().cloned().unwrap_or_default())
+    }
+    /// Datei über einen Schein holen (`remote` auf dem Server nach `local`, wird überschrieben); Bytes. Ab 0.1.80.
+    fn file_get(&self, ticket: CliTicket, protocol: &str, remote: &str, local: &std::path::Path) -> Result<u64, String> {
+        self.call_json("file_get", json!({ "ticket": ticket.0, "protocol": protocol, "remote": remote, "local": local })).map(|v| v["bytes"].as_u64().unwrap_or(0))
+    }
+    /// Datei über einen Schein ablegen (`local` nach `remote` auf dem Server, wird überschrieben); Bytes. Ab 0.1.80.
+    fn file_put(&self, ticket: CliTicket, protocol: &str, local: &std::path::Path, remote: &str) -> Result<u64, String> {
+        self.call_json("file_put", json!({ "ticket": ticket.0, "protocol": protocol, "local": local, "remote": remote })).map(|v| v["bytes"].as_u64().unwrap_or(0))
     }
     /// Adresse und Port hinter einem Schein (ohne Zugangsdaten), z. B. für Protokolle.
     fn cli_ticket_info(&self, ticket: CliTicket) -> Value {
