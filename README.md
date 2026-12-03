@@ -5,7 +5,7 @@
 # remotejoe
 
 > **Schlanker, sehr schneller und robuster Verbindungsmanager für Tausende von Zielen – unter Ubuntu und Windows.**
-> RDP, SSH, VNC, Web, PowerShell, Proxmox VE und Hyper-V in einem Fenster, Zugangsdaten in einer KeePass-Schlüsseldatenbank.
+> RDP, SSH, Telnet, serielle Konsole, VNC, Web, Dateitransfer (SFTP, FTP, FTPS), PowerShell, Proxmox VE und Hyper-V in einem Fenster, Zugangsdaten in einer KeePass-Schlüsseldatenbank.
 
 <p align="center">
   <a href="https://www.johnlose.de/unterstutzung-fur-john-joe-lose/"><img src="docs/knoepfe/danke.svg" alt="Danke sagen an John" width="300"></a>
@@ -16,18 +16,21 @@
   <a href="docs/INSTALLATION.md#installation-linux-ubuntu"><img src="docs/knoepfe/ubuntu.svg" alt="Auf Ubuntu installieren" width="260"></a>
 </p>
 
+Das [Handbuch](docs/handbuch/de_remotejoe.pdf) erklärt die Bedienung Schritt für Schritt.
+
 remotejoe bündelt alle Fernzugänge in einem schlanken, schnellen Programm:
 
 - **Robust:** Jede Sitzung läuft in einem eigenen, überwachten Prozess mit eigener Speichergrenze.
   Stürzt eine Verbindung ab oder hängt sie, bleiben das Hauptfenster und alle anderen Sitzungen
-  unberührt. Nach Standby oder Netzabbruch baut remotejoe die Verbindungen selbst wieder auf, Tunnel zuerst.
+  unberührt. Nach Standby oder Netzabbruch baut remotejoe die Verbindungen selbst wieder auf.
 - **Extrem schnell, schlanker Quelltext:** Rust und natives Qt 6 – kein Electron, keine
-  Laufzeitumgebung. Das Hauptfenster steht im Testlauf nach rund 150 ms, mit über 500 Einträgen im Baum.
+  Laufzeitumgebung. Das Hauptfenster lädt schnell, auch mit Hunderten von Einträgen im Baum.
 - **Kompakt:** Die Tabs stehen in der Titelzeile, das Menü hinter einem Knopf, und der Baum lässt sich
   einklappen (F9) – fast die ganze Fensterfläche gehört der Sitzung. Beim Start ist der Baum ausgeklappt.
 
 ## Dokumentation
 
+- [`docs/handbuch/de_remotejoe.pdf`](docs/handbuch/de_remotejoe.pdf) – Handbuch: Bedienung Schritt für Schritt
 - [`docs/UPDATE.md`](docs/UPDATE.md) – Updates: Quelle einstellen, Pakete packen, signieren und veröffentlichen
 - [`docs/ARCHITEKTUR.md`](docs/ARCHITEKTUR.md) – Aufbau: Bausteine, Prozessmodell, Zusammenspiel der Prozesse, Oberfläche
 - [`docs/DATENMODELL.md`](docs/DATENMODELL.md) – Datenmodell: Index, Verweise auf Zugangsdaten, Vererbung, Ablage in der KDBX
@@ -37,6 +40,7 @@ remotejoe bündelt alle Fernzugänge in einem schlanken, schnellen Programm:
 - [`docs/MCP.md`](docs/MCP.md) – Claude-Anbindung (MCP): remotejoe als Werkzeug für Claude Desktop
 - [`docs/EINSTELLUNGEN.md`](docs/EINSTELLUNGEN.md) – alle Einstellungen (Extras → Einstellungen) mit Vorgaben und Wirkung
 - [`docs/TASTATUR.md`](docs/TASTATUR.md) – Tastatur in RDP-Sitzungen, administrativer Tastaturmodus für Fenster „als Administrator“
+- [`docs/POWERSHELL-REMOTING.md`](docs/POWERSHELL-REMOTING.md) – Hyper-V und PowerShell-Remoting: PowerShell 7, Transporte WinRM und SSH, Host einrichten, Anmeldung per Schlüssel
 - [`docs/ZIELE-EINRICHTEN.md`](docs/ZIELE-EINRICHTEN.md) – Windows-Ziele für RDP und PowerShell-Remoting einrichten (mit Skripten unter [`tools/ziel-einrichten/`](tools/ziel-einrichten/))
 - [`THIRD_PARTY.md`](THIRD_PARTY.md) – verwendete Bibliotheken Dritter mit Lizenzen
 - [`SECURITY.md`](SECURITY.md) – Sicherheitslücken vertraulich melden
@@ -101,108 +105,6 @@ Die vollständige Anleitung steht in [`docs/INSTALLATION.md`](docs/INSTALLATION.
 > **Windows: vor der ersten Installation das Zertifikat des Herausgebers eintragen.** Die MSI ist mit einem selbst
 > ausgestellten Zertifikat signiert; ohne eingetragenes Zertifikat meldet Windows einen „unbekannten Herausgeber“.
 > Befehl, Fingerabdruck und Erklärung: [Zertifikat des Herausgebers](docs/INSTALLATION.md#zertifikat-des-herausgebers).
-
----
-
-## Hyper-V und PowerShell-Remoting
-
-remotejoe holt die Gäste eines Hyper-V-Hosts (Liste, Starten, Herunterfahren, Neu starten, Ausschalten)
-und öffnet PowerShell-Sitzungen über ein **lokal installiertes PowerShell 7** (`pwsh`):
-
-- Ubuntu: `sudo snap install powershell --classic`
-- Windows: `winget install Microsoft.PowerShell`
-
-Für die Verbindung zum Host gibt es zwei Transporte (Eigenschaften des Ziels → **PowerShell-Transport**):
-
-| Transport | Von Windows aus | Von Ubuntu aus |
-| :--- | :--- | :--- |
-| **WinRM über HTTPS/HTTP** | ja – Einrichtung des Hosts siehe [`docs/ZIELE-EINRICHTEN.md`](docs/ZIELE-EINRICHTEN.md) | **nein** – PowerShell 7 hat unter Linux keinen WinRM-Client („…requires WSMan, and no supported WSMan client library was found“) |
-| **SSH** | ja | ja |
-
-Der Benutzer braucht auf dem Host Rechte für Hyper-V (Mitglied der Gruppe „Hyper-V-Administratoren“ oder
-Administrator), sonst liefert `Get-VM` keine Gäste.
-
-### Host für PowerShell über SSH einrichten
-
-In einer PowerShell **als Administrator** auf dem Hyper-V-Host einfügen. Voraussetzung ist PowerShell 7 auf dem
-Host. Der Block installiert bei Bedarf den OpenSSH-Server, startet ihn automatisch, trägt PowerShell als
-SSH-Subsystem in `C:\ProgramData\ssh\sshd_config` ein (mit Sicherung) und gibt Port 22 in der Firewall frei.
-Er ist mehrfach ausführbar.
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
-    $cfg  = Join-Path $env:ProgramData 'ssh\sshd_config'
-    $line = 'Subsystem powershell c:/progra~1/powershell/7/pwsh.exe -sshs -nologo'
-    function Ok($t)   { Write-Host "  OK      $t" -ForegroundColor Green }
-    function Fail($t) { Write-Host "  FEHLER  $t" -ForegroundColor Red }
-    Write-Host ''
-    Write-Host '  remotejoe - PowerShell über SSH einrichten' -ForegroundColor Cyan
-    Write-Host ''
-    if (-not (whoami /groups | Select-String -SimpleMatch 'S-1-16-12288' -Quiet)) { Fail 'Bitte PowerShell als Administrator starten.'; return }
-    if (-not (Test-Path $pwsh)) { Fail 'PowerShell 7 fehlt. Bitte zuerst installieren: https://aka.ms/powershell-release?tag=stable'; return }
-    Ok 'PowerShell 7 vorhanden'
-    try {
-        $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
-        if ($cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null; Ok 'OpenSSH-Server installiert' } else { Ok 'OpenSSH-Server vorhanden' }
-        Set-Service sshd -StartupType Automatic
-        Start-Service sshd
-        $lines = @(Get-Content -LiteralPath $cfg)
-        if ($lines | Select-String '^\s*Subsystem\s+powershell\b' -Quiet) {
-            Ok 'Eintrag für PowerShell ist schon vorhanden'
-        } else {
-            Copy-Item -LiteralPath $cfg -Destination "$cfg.bak-remotejoe" -Force
-            $at = -1
-            for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\s*Subsystem\s') { $at = $i + 1; break } }
-            if ($at -lt 0) { for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\s*Match\s') { $at = $i; break } } }
-            if ($at -lt 0) { $at = $lines.Count }
-            $new = @($lines[0..($at - 1)]) + $line + @(if ($at -lt $lines.Count) { $lines[$at..($lines.Count - 1)] })
-            Set-Content -LiteralPath $cfg -Value $new -Encoding ascii
-            Ok "Eintrag ergänzt (Sicherung: $cfg.bak-remotejoe)"
-        }
-        Restart-Service sshd
-        Ok 'sshd neu gestartet'
-        if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
-            New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow | Out-Null
-            Ok 'Firewall: Port 22 freigegeben'
-        } else { Ok 'Firewall-Regel für SSH vorhanden' }
-        Write-Host ''
-        Write-Host '  Fertig. In remotejoe beim Hyper-V-Ziel den PowerShell-Transport auf SSH stellen.' -ForegroundColor Green
-    } catch { Fail $_.Exception.Message }
-    Write-Host ''
-}
-```
-
-### Anmeldung per Schlüssel
-
-Beim Transport SSH nimmt remotejoe **unter Linux** das Kennwort aus der Schlüsseldatenbank: ssh fragt über das
-mitgelieferte Hilfsprogramm `rj-askpass`, das es nur auf eine echte Kennwortfrage herausgibt (nie auf eine
-Host-Schlüssel-Bestätigung). Voraussetzung ist, dass der Host Kennwortanmeldung erlaubt und sein Host-Schlüssel in
-`~/.ssh/known_hosts` steht (Schritt 3 unten). **Unter Windows** und für Hosts ohne Kennwortanmeldung meldet sich
-PowerShell mit dem SSH-Schlüssel des eigenen Benutzerkontos an (`~/.ssh` bzw. ssh-agent). Einmalig:
-
-1. Auf dem eigenen Rechner einen Schlüssel erzeugen, falls noch keiner da ist: `ssh-keygen -t ed25519`
-2. Den Inhalt von `~/.ssh/id_ed25519.pub` auf dem Host eintragen. Für ein Konto **mit Administratorrechten**
-   in einer PowerShell als Administrator auf dem Host (Schlüsselzeile einsetzen):
-
-   ```powershell
-   & {
-       $key = 'ssh-ed25519 AAAA… benutzer@rechner'
-       $f   = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
-       Add-Content -LiteralPath $f -Value $key -Encoding ascii
-       icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
-       Write-Host '  OK  Schlüssel eingetragen' -ForegroundColor Green
-   }
-   ```
-
-   Für ein Konto **ohne** Administratorrechte gehört die Zeile stattdessen in
-   `%USERPROFILE%\.ssh\authorized_keys` im Profil dieses Benutzers.
-3. Einmal von Hand verbinden und den Host-Schlüssel bestätigen, damit er in `~/.ssh/known_hosts` steht:
-   `ssh benutzer@host exit`
-
-Danach in remotejoe beim Hyper-V-Ziel den **PowerShell-Transport** auf **SSH** stellen und den Knoten im Baum
-neu aufklappen.
 
 ---
 
@@ -279,11 +181,14 @@ neu aufklappen.
   automatische Formular-Anmeldung mit „Felder erkennen“ (auch bei Seiten, die ihr Formular erst nach
   dem Laden aufbauen). Anmeldung und Seitenwechsel werden je Ziel mit Zeiten protokolliert
   (`protokoll.log` im Profilordner, ohne Eingaben). Unter Windows über WebView2 (Microsoft Edge).
-- **PowerShell-Remoting** (WinRM oder SSH) über ein lokal installiertes PowerShell 7.
+- **PowerShell-Remoting** (WinRM oder SSH) über ein lokal installiertes PowerShell 7; Einrichtung siehe
+  [`docs/POWERSHELL-REMOTING.md`](docs/POWERSHELL-REMOTING.md).
 - **Proxmox VE und Hyper-V:** Ziele im Baum aufklappen, Gäste starten, herunterfahren, neu
   starten, ausschalten und deren Konsole öffnen. Die Gäste lädt erst der Pfeil im Baum; ein Doppelklick lädt sie nur,
   wenn er den Hauptweg (Hyper-V bzw. Proxmox) öffnet.
-- **Tunnel:** SSH-Sprungserver (auch mehrstufig) oder ein vorhandenes VPN.
+- **Dateitransfer** (SFTP, FTP, FTPS) als Zieltyp oder als Zugangsweg: Karte mit lokaler und entfernter Seite,
+  Warteschlange, Verzeichnisvergleich, Ansehen und Bearbeiten von Dateien, Dateiberechtigungen.
+- **Telnet** für Geräte ohne SSH (unverschlüsselt, die Sitzung weist dauerhaft darauf hin) und **serielle Konsole**.
 - **Aufgaben:** Aktualisierungen prüfen und einspielen (apt über SSH, Windows Update über
   PowerShell), als „Patchday“ für viele Ziele parallel.
 - **SNMP-Ampel** am Baum (CPU, Speicher, Schnittstellen) mit Verlauf.
@@ -322,7 +227,7 @@ neu aufklappen.
 - **Alle im Ordner verbinden**, neu verbinden oder trennen (gestaffelt, höchstens 4
   gleichzeitig).
 - **Sperre nach Leerlauf** (Vorgabe aus) und Sperren von Hand; nach dem Aufwachen aus dem
-  Standby werden abgebrochene Verbindungen sofort neu aufgebaut, Tunnel zuerst.
+  Standby werden abgebrochene Verbindungen sofort neu aufgebaut.
 - Jede Verbindung läuft in einem eigenen Prozess: Absturz oder Hänger einer Sitzung betrifft
   die anderen nicht.
 
@@ -332,10 +237,10 @@ remotejoe trennt Zugangsdaten und Struktur:
 
 1. **Zugangsdaten** sind ganz normale Einträge in der KDBX (Titel, Benutzer, Kennwort,
    Anhänge). Man pflegt sie wie gewohnt, auch mit KeePassXC.
-2. **Struktur und Einstellungen** (Ordner, Ziele, Protokolloptionen, Tunnel, Aufgaben) stehen
+2. **Struktur und Einstellungen** (Ordner, Ziele, Protokolloptionen, Aufgaben) stehen
    im **Index**. Der Index liegt verschlüsselt in derselben KDBX-Datei (als interne
    Zusatzdaten, KeePassXC lässt ihn unverändert) und verweist per UUID auf die Einträge.
-3. **Vererbung:** Ein Zugangsdatensatz, ein Tunnel oder der PowerShell-Transport, der an einem
+3. **Vererbung:** Ein Zugangsdatensatz oder der PowerShell-Transport, der an einem
    Ordner hinterlegt ist, gilt für alle Ziele darunter, bis ein Unterordner oder das Ziel etwas
    anderes festlegt. Zugangsdatensätze haben Namen (`default`, `root`, …); ein Ziel kann einen
    bestimmten Namen verlangen. Benutzername und Domäne lassen sich je Ordner überschreiben,
@@ -369,9 +274,10 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
    Neue Schlüsseldatenbank anlegen …** (Datei, Hauptkennwort mit Wiederholung, auf Wunsch eine Schlüsseldatei).
    Der Pfad wird gemerkt.
 2. Struktur anlegen: im Baum **Hinzufügen** (Kontextmenü, Menü „Bearbeiten“ oder Strg+N):
-   Ordner, RDP, SSH, VNC, Web, Proxmox, Hyper-V, PowerShell, Aufgabe, Makro oder aus einer
+   Ordner, RDP, SSH, VNC, Web, Proxmox, Hyper-V, PowerShell, Telnet, Konsole (seriell), Dateitransfer, Aufgabe,
+   Makro oder aus einer
    Vorlage. Das neue Objekt öffnet seinen **Eigenschaften-Tab** (später über F4, Alt+Eingabe oder das Kontextmenü „Eigenschaften“; der Doppelklick auf ein Ziel verbindet):
-   Allgemein, Verbindung, Zugangsdaten, Tunnel, Aufgaben und Makros, Zwischenablage,
+   Allgemein, Verbindung, Zugangsdaten, Aufgaben und Makros, Zwischenablage,
    Organisation, Übergeordneter Ordner; **Speichern** im Tab.
    Oder **Datei → Importieren …** (exportierte Dateien anderer Verbindungsmanager oder remotejoe-Export) mit Vorschau.
 3. Zugangsdaten je Ordner oder Ziel: keine, vom übergeordneten Ordner, **Anmeldung**, Benutzername und
@@ -385,8 +291,7 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
    Ordner oder an eine andere Stelle verschieben: Ziehen und Ablegen, Alt+↑/↓ oder Strg+Umschalt+M.
 4. Verbinden: Eingabetaste auf einem Ziel oder Kontextmenü **Verbinden**; für einen Ordner
    **Alle im Ordner verbinden**. Fehlt ein Eintrag oder kommen mehrere in Frage, fragt das
-   Programm nach. Tunnel werden im Hintergrund aufgebaut (Fortschritt und „Abbrechen“ in der
-   Statuszeile).
+   Programm nach.
 5. **Bearbeiten → Hinzufügen → Mehrere Ziele …** öffnet einen Tab: Hosts einfügen (ein Host
    pro Zeile, `#` für Kommentare), Vorschau prüfen, Strg+Eingabe legt an; Zeilen mit Fehlern
    bleiben im Feld stehen.
@@ -443,7 +348,7 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
     gespeichert. Die einzelnen Einträge im Menü Extras öffnen den Reiter gleich beim passenden Bereich.
     Unter **Sicherheit** stehen Sperre nach Leerlauf, Löschen kopierter Kennwörter und **Bei Schlüsselfehlern
     trotzdem fortfahren** (Vorgabe aus): Unbekannte oder geänderte Host-Schlüssel und Zertifikate – bei Sitzungen,
-    Tunneln, Hintergrundabfragen, Proxmox und „Zugangsdaten prüfen“ – werden dann ohne Rückfrage angenommen, nur für
+    Hintergrundabfragen, Proxmox und „Zugangsdaten prüfen“ – werden dann ohne Rückfrage angenommen, nur für
     diese eine Verbindung; gespeichert wird nichts, und jeder Fall erscheint rot in der Fußzeile. Ein geänderter
     Schlüssel kann auf einen fremden Server dazwischen hindeuten – die Zugangsdaten gehen dann trotzdem hinaus.
 
