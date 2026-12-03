@@ -2,7 +2,6 @@
 #include "rjtextedit.h"
 
 #include "cards.h"
-#include "diag.h"
 
 #include "remotejoe-ui/src/bridge.cxxqt.h"
 
@@ -68,12 +67,9 @@ ReportTab::ReportTab(RjBackend* backend, QWidget* parent)
 	m_title->setPlaceholderText(T("report.title.ph"));
 	m_text = new RjPlainTextEdit(card);
 	m_text->setPlaceholderText(T("report.text.ph"));
-	m_diag = new QCheckBox(T("report.diag"), card);
-	m_diag->setChecked(true);
 	form->addRow(T("report.kind"), m_kind);
 	form->addRow(T("report.title"), m_title);
 	form->addRow(T("report.text"), m_text);
-	form->addRow(QString(), m_diag);
 	fin->addLayout(form, 1);
 	fin->addWidget(rjui::section(T("report.preview"), card));
 	m_preview = new RjPlainTextEdit(card);
@@ -86,7 +82,6 @@ ReportTab::ReportTab(RjBackend* backend, QWidget* parent)
 	connect(m_kind, &QComboBox::currentIndexChanged, this, &ReportTab::preview);
 	connect(m_title, &QLineEdit::textChanged, this, &ReportTab::preview);
 	connect(m_text, &QPlainTextEdit::textChanged, this, &ReportTab::preview);
-	connect(m_diag, &QCheckBox::toggled, this, &ReportTab::preview);
 	preview();
 }
 
@@ -98,8 +93,6 @@ QJsonObject ReportTab::build() const
 		             { QStringLiteral("text"), m_text->toPlainText() },
 		             { QStringLiteral("version"), m_backend->appVersion() },
 		             { QStringLiteral("os"), QSysInfo::prettyProductName() + QStringLiteral(" (") + QSysInfo::currentCpuArchitecture() + QStringLiteral(")") } };
-	if (m_diag->isChecked())
-		cmd.insert(QStringLiteral("diag"), QJsonArray::fromStringList(rjdiag::recent(15)));
 	return QJsonDocument::fromJson(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).toUtf8()).object();
 }
 

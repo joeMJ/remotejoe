@@ -63,7 +63,7 @@ pub fn write(dir: &Path, base: &str, files: &[(&str, &[u8])]) -> io::Result<Path
         let res = (|| {
             let mut f = File::create(&tmp)?;
             f.write_all(data)?;
-            f.sync_all()?;
+            #[cfg(not(target_os = "macos"))] f.sync_all()?; #[cfg(target_os = "macos")] crate::fsutil::sync_file(&f)?;
             fs::rename(&tmp, &path)
         })();
         if let Err(e) = res {
@@ -140,6 +140,17 @@ pub fn prune(dir: &Path, stem: &str, today: &str, r: Retention) -> io::Result<Ve
 
 #[cfg(test)]
 mod tests {
+    /// Scheitert das Ablegen einer Datei der Sicherung (Umbenennen auf einen Ordner), bleibt keine temporäre Datei.
+    #[test]
+    fn failed_write_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("demo.kdbx")).unwrap();
+        std::fs::write(dir.path().join("demo.kdbx").join("x"), b"x").unwrap();
+        assert!(super::write(dir.path(), "demo", &[("kdbx", b"daten")]).is_err());
+        let reste = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".tmp")).count();
+        assert_eq!(reste, 0);
+    }
+
     use super::*;
 
     const R: Retention = Retention { keep_last: 10, keep_days: 7, keep_update: 3 };

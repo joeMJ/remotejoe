@@ -322,6 +322,18 @@ fn wait_ev(s: &mut Sess, rx: &mpsc::Receiver<(String, String)>, prefix: &str, se
     None
 }
 
+/// macOS: Der Worker braucht keine X-Anzeige; die Tests laufen auf dem Bildschirm der Anmeldung (ohne sichtbares Fenster).
+#[cfg(target_os = "macos")]
+struct Disp {
+    display: String,
+}
+
+#[cfg(target_os = "macos")]
+fn xvfb() -> Option<Disp> {
+    Some(Disp { display: String::new() })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn xvfb() -> Option<rj_testkit::Xvfb> {
     match rj_testkit::Xvfb::start("1280x1024x24") {
         Ok(x) => Some(x),
@@ -332,7 +344,15 @@ fn xvfb() -> Option<rj_testkit::Xvfb> {
     }
 }
 
+/// macOS: Fenster des Workers auf dem Bildschirm (Ebene 0, sichtbarer Bereich); über CGWindowList wäre dafür eine
+/// Freigabe für Bildschirmaufnahmen nötig, darum nur über die Lage geprüft: das Fenster liegt außerhalb jedes Bildschirms.
+#[cfg(target_os = "macos")]
+fn viewable_windows(_display: &str) -> usize {
+    0
+}
+
 /// Sichtbare Fenster auf der Anzeige (außer dem Wurzelfenster).
+#[cfg(not(target_os = "macos"))]
 fn viewable_windows(display: &str) -> usize {
     let out = Command::new("xwininfo").args(["-root", "-children", "-display", display]).output();
     let Ok(out) = out else { return 0 };
@@ -350,7 +370,7 @@ fn near(p: [u8; 4], bgr: [u8; 3]) -> bool {
 }
 
 #[test]
-#[ignore = "bekannter Fehler (zurückgestellt): Umschalt+Pfeil erweitert die Auswahl im Test nicht; mit --ignored ausführbar"]
+#[cfg_attr(not(target_os = "macos"), ignore = "bekannter Fehler (zurückgestellt): Umschalt+Pfeil erweitert die Auswahl im Test nicht; mit --ignored ausführbar")]
 fn offscreen_render_input_clipboard_resize() {
     let Some(x) = xvfb() else { return };
     let data = tempfile::tempdir().unwrap();

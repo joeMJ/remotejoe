@@ -30,7 +30,6 @@ private:
 	QComboBox* m_kind;
 	QLineEdit* m_title;
 	QPlainTextEdit* m_text;
-	QCheckBox* m_diag;
 	QPlainTextEdit* m_preview;
 	QLabel* m_state;
 	QPushButton* m_open;

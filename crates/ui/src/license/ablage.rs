@@ -237,7 +237,7 @@ pub fn ordner_for(platform: &str) -> Result<&'static str, String> {
     match platform {
         "windows-x86_64" => Ok("windows"),
         "linux-x86_64-ubuntu2404" => Ok("ubuntu2404"),
-        "linux-x86_64" => Ok("ubuntu2604"),
+        "linux-x86_64" => Ok("ubuntu2604"), #[cfg(target_os = "macos")] "macos-aarch64" => Ok("macos"),
         other => Err(format!("Für diese Plattform ({other}) gibt es keine Pakete bei der Update-Quelle.")),
     }
 }
@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(paket(&v, "windows-x86_64").unwrap(), ("windows", "remotejoe-0.1.50-windows-x86_64.msi".into()));
         assert_eq!(paket(&v, "linux-x86_64-ubuntu2404").unwrap().0, "ubuntu2404");
         assert_eq!(paket(&v, "linux-x86_64").unwrap(), ("ubuntu2604", "remotejoe-0.1.50-linux-x86_64.tar.zst".into()));
-        assert!(paket(&v, "macos-aarch64").is_err());
+        assert_eq!(paket(&v, "macos-aarch64").is_err(), !cfg!(target_os = "macos"), "macOS-Ordner nur im macOS-Bau");
         assert!(parse_dirents(b"{}").is_err());
     }
 
@@ -375,5 +375,17 @@ mod tests {
         let (name, data) = laden_geprueft(&s, &v, "linux-x86_64", &key, Limits::default(), None, None).unwrap();
         eprintln!("neueste Version {v}: {name}, {} Bytes, Signatur und Prüfsumme in Ordnung, {} Verbindung(en)", data.len(), s.verbindungen());
         assert!(Sitzung::anmelden(&link, "falsch", None).is_err(), "falsches Kennwort muss scheitern");
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn macos_folder_and_package_name() {
+        let v = Version::parse("0.1.81").unwrap();
+        assert_eq!(rj_update::platform(), "macos-aarch64");
+        assert_eq!(paket(&v, "macos-aarch64").unwrap(), ("macos", "remotejoe-0.1.81-macos-aarch64.tar.zst".into()));
     }
 }

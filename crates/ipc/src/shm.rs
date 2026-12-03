@@ -32,7 +32,7 @@ fn size_of(width: u32, height: u32) -> io::Result<usize> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Bildgröße unzulässig"))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod imp {
     use super::*;
     use std::fs::File;
@@ -331,9 +331,183 @@ impl FrameBufferReader {
     }
 }
 
+/// macOS: POSIX-Shared-Memory (`shm_open`, sofort `shm_unlink`, also ohne Namen
+/// im System). Versiegeln wie unter Linux gibt es nicht; dafür lässt macOS die
+/// Größe eines shm-Objekts nur ein einziges Mal setzen. Jedes weitere
+/// `ftruncate` – auch durch einen Worker, der den Deskriptor geerbt oder per
+/// `SCM_RIGHTS` erhalten hat – scheitert mit EINVAL, ein SIGBUS im Hauptprozess
+/// durch Verkürzen ist damit ausgeschlossen. Weil das kein dokumentiertes
+/// Versprechen ist, prüft jeder neue Puffer es selbst (Verkleinern muss
+/// scheitern, sonst kein Puffer). Der Lesende nimmt nur shm-Objekte an (in
+/// `fstat` ohne Dateityp-Bits, also keine Datei, Pipe oder Socket) mit
+/// ausreichender Größe. Weil macOS die Größe auf Speicherseiten rundet, steht
+/// die genaue Größe wie unter Windows als Nachsatz am Ende des Objekts.
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use memmap2::{Mmap, MmapMut};
+
+    pub struct Writer {
+        pub fd: OwnedFd,
+        pub map: Pixels,
+    }
+
+    /// Neues, namenloses shm-Objekt (Name nur bis zum `shm_unlink`).
+    fn anonymous() -> io::Result<OwnedFd> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        for _ in 0..16 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            // Kurz halten: macOS erlaubt höchstens 31 Zeichen.
+            let name = std::ffi::CString::new(format!("/rj.{}.{n}", std::process::id())).expect("ohne Nullbyte");
+            // SAFETY: shm_open mit nullterminiertem Namen; O_EXCL verhindert fremde Objekte.
+            let raw = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600 as libc::c_uint) };
+            if raw < 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() == Some(libc::EEXIST) {
+                    continue;
+                }
+                return Err(e);
+            }
+            // SAFETY: Name entfernen, das Objekt lebt über den Deskriptor weiter.
+            unsafe { libc::shm_unlink(name.as_ptr()) };
+            // SAFETY: frischer Deskriptor, gehört ab hier `fd`.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            // SAFETY: fcntl auf den eigenen Deskriptor; nicht an Kindprozesse vererben.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(fd);
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "kein freier Name für den Bildpuffer"))
+    }
+
+    /// Am Ende des (auf Seiten gerundeten) Objekts steht die Größe des Bildpuffers
+    /// (u64), wie unter Windows; die Bildpunkte beginnen bei Versatz 0.
+    const TRAILER: usize = std::mem::size_of::<u64>();
+    /// Obergrenze für fremde Objekte (größter Bildpuffer plus Nachsatz und Rundung).
+    const MAX_OBJECT: u64 = (1 << 30) + (1 << 20);
+
+    /// Abbildung, die nach außen nur die Bildpunkte zeigt (ohne Nachsatz).
+    pub struct Pixels {
+        map: MmapMut,
+        len: usize,
+    }
+
+    impl std::ops::Deref for Pixels {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &self.map[..self.len]
+        }
+    }
+
+    impl std::ops::DerefMut for Pixels {
+        fn deref_mut(&mut self) -> &mut [u8] {
+            &mut self.map[..self.len]
+        }
+    }
+
+    pub fn create(size: usize) -> io::Result<Writer> {
+        let size = size.max(1);
+        let total = size + TRAILER;
+        let fd = anonymous()?;
+        // SAFETY: ftruncate auf den eigenen Deskriptor (erstes und einziges Setzen der Größe).
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), total as libc::off_t) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Selbstprüfung: Die Größe muss jetzt fest sein. Gelingt das Verkleinern,
+        // schützt das System den Hauptprozess nicht – dann keinen Puffer anlegen.
+        // SAFETY: ftruncate auf den eigenen Deskriptor.
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), (total - 1) as libc::off_t) } == 0 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "geteilter Speicher lässt sich verkleinern; Bildpuffer abgelehnt"));
+        }
+        let file = File::from(fd);
+        // macOS rundet auf ganze Speicherseiten auf.
+        let len = file.metadata()?.len() as usize;
+        if len < total {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "geteilter Speicher kleiner als gesetzt"));
+        }
+        // SAFETY: Der Speicher gehört diesem Prozess, seine Größe ist fest.
+        let mut map = unsafe { memmap2::MmapOptions::new().len(len).map_mut(&file)? };
+        map[len - TRAILER..].copy_from_slice(&(size as u64).to_le_bytes());
+        Ok(Writer { fd: file.into(), map: Pixels { map, len: size } })
+    }
+
+    pub fn duplicate(fd: &OwnedFd) -> io::Result<OwnedFd> {
+        fd.try_clone()
+    }
+
+    /// Prüft einen fremden Deskriptor: ein shm-Objekt (keine Datei, Pipe oder
+    /// Socket) mit Nachsatz, Bildpuffer mindestens `need` Bytes groß.
+    pub fn validate(fd: &OwnedFd, need: usize) -> io::Result<()> {
+        open(fd.try_clone()?, need).map(|_| ())
+    }
+
+    pub struct Reader {
+        pub map: Mmap,
+    }
+
+    pub fn open(fd: OwnedFd, need: usize) -> io::Result<Reader> {
+        let need = need.max(1);
+        // SAFETY: fstat auf einen gültigen Deskriptor in eine eigene Struktur.
+        let st = unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::fstat(fd.as_raw_fd(), &mut st) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            st
+        };
+        if st.st_mode & libc::S_IFMT != 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Bildpuffer ist kein geteilter Speicher"));
+        }
+        if st.st_size < (need + TRAILER) as i64 || st.st_size as u64 > MAX_OBJECT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Bildpuffer zu klein"));
+        }
+        let total = st.st_size as usize;
+        let file = File::from(fd);
+        // SAFETY: nur lesende Abbildung des ganzen shm-Objekts; seine Größe ist fest.
+        // Der Inhalt kann sich während des Lesens ändern (Teilbild, unkritisch).
+        let map = unsafe { memmap2::MmapOptions::new().len(total).map(&file)? };
+        let mut t = [0u8; TRAILER];
+        t.copy_from_slice(&map[total - TRAILER..]);
+        let size = u64::from_le_bytes(t);
+        if size < need as u64 || size > (total - TRAILER) as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Bildpuffer zu klein"));
+        }
+        Ok(Reader { map })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shm_size_is_fixed_and_foreign_descriptors_are_rejected() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+        let w = FrameBufferWriter::create(64, 64).unwrap();
+        let r = FrameBufferReader::open(w.share_handle().unwrap(), 64, 64).unwrap();
+        // Verkleinern und Vergrößern (wie ein bösartiger Worker) scheitern.
+        for len in [0, 64 * 64 * 4 - 1, 64 * 64 * 4, 64 * 64 * 8] {
+            // SAFETY: ftruncate auf einen Deskriptor des Puffers.
+            let rc = unsafe { libc::ftruncate(w.share_handle().unwrap().as_raw_fd(), len) };
+            assert_eq!(rc, -1, "ftruncate({len}) muss scheitern");
+        }
+        // Lesen danach funktioniert (kein SIGBUS).
+        assert_eq!(r.pixels().len(), 64 * 64 * 4);
+        assert_eq!(r.pixels()[64 * 64 * 4 - 1], 0);
+        // Gewöhnliche Datei und Pipe werden abgelehnt.
+        let f = tempfile::tempfile().unwrap();
+        f.set_len(64 * 64 * 4).unwrap();
+        let e = FrameBufferReader::open(OwnedFd::from(f), 64, 64).err().unwrap();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        let (p, _q) = std::io::pipe().unwrap();
+        assert!(FrameBufferReader::open(OwnedFd::from(p), 1, 1).is_err());
+    }
 
     #[test]
     fn writer_and_reader_share_memory() {

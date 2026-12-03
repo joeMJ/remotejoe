@@ -170,7 +170,10 @@ void MassInventoryTab::refresh()
 			it->setText(c, cells.at(c));
 			it->setToolTip(c, cells.at(c));
 		}
-		it->setForeground(3, color.isValid() ? QBrush(color) : QBrush());
+		if (color.isValid())
+			it->setForeground(3, color);
+		else
+			it->setData(3, Qt::ForegroundRole, QVariant()); // Farbe des Schemas (ein leerer QBrush wäre schwarz)
 	}
 	const int done = r.value(QStringLiteral("done")).toInt();
 	const int total = r.value(QStringLiteral("total")).toInt();

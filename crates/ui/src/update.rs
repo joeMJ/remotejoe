@@ -44,8 +44,8 @@ pub struct UpdateState {
 
 /// Windows: Das Programm ersetzt sich nicht selbst. Als MSI installiert lädt „Nach Updates suchen“ die MSI,
 /// prüft sie und installiert sie nach dem Beenden; sonst (Entwicklungsstand) nennt es die neue Version und
-/// öffnet die Release-Seite.
-const PAGE_ONLY: bool = cfg!(windows);
+/// öffnet die Release-Seite. macOS: nur Hinweis und Release-Seite (Ersetzen bräche die Signatur der .app).
+const PAGE_ONLY: bool = cfg!(windows) || cfg!(target_os = "macos");
 
 /// Die einzige Quelle: die öffentlichen Veröffentlichungen von remotejoe auf GitHub.
 

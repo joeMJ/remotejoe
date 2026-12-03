@@ -112,12 +112,12 @@ pub fn handbuch_pfad() -> Option<std::path::PathBuf> {
             }
         }
     }
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf(); #[cfg(target_os = "macos")] let dir = dir.join("../Resources");
     [dir.join("share").join("doc").join("remotejoe.pdf"), dir.join("remotejoe.pdf")].into_iter().find(|p| p.is_file())
 }
 
 /// Dateiname der Bibliothek einer Erweiterung auf dieser Plattform.
-pub fn library_name(id: &str) -> String {
+#[cfg(not(target_os = "macos"))] pub fn library_name(id: &str) -> String {
     if cfg!(windows) { format!("rj_{id}_plugin.dll") } else { format!("librj_{id}_plugin.so") }
 }
 
@@ -872,4 +872,10 @@ mod lib_tests {
         assert!(!leer.path().join(START_MARK).exists());
     }
 
+}
+
+/// Dateiname der Bibliothek einer Erweiterung auf macOS (Rust baut `cdylib` dort als `.dylib`).
+#[cfg(target_os = "macos")]
+pub fn library_name(id: &str) -> String {
+    format!("librj_{id}_plugin.dylib")
 }

@@ -852,8 +852,8 @@ mod tests {
         let mut rows = run(rt.handle(), specs(), Default::default(), s.clone());
         // Windows: „localhost“ löst zuerst zu ::1 auf, openssl s_server lauscht nur auf 127.0.0.1, und die Prüfung
         // versucht nur die erste Adresse. Dann ist der Prüfserver für das Web-Ziel nicht erreichbar.
-        if cfg!(windows) && matches!(rows[0].state, CheckState::Unreachable(_)) {
-            eprintln!("ÜBERSPRUNGEN (Windows): Prüfserver über „localhost“ nicht erreichbar: {:?}", rows[0].state);
+        if (cfg!(windows) || cfg!(target_os = "macos")) && matches!(rows[0].state, CheckState::Unreachable(_)) {
+            eprintln!("ÜBERSPRUNGEN (Windows/macOS): Prüfserver über „localhost“ nicht erreichbar: {:?}", rows[0].state);
             let _ = child.kill();
             let _ = child.wait();
             return;

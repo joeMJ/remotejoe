@@ -4,7 +4,7 @@
 
 # remotejoe
 
-> **Schlanker, sehr schneller und robuster Verbindungsmanager für Tausende von Zielen – unter Ubuntu und Windows.**
+> **Schlanker, sehr schneller und robuster Verbindungsmanager für Tausende von Zielen – unter Ubuntu, Windows und macOS.**
 > RDP, SSH, Telnet, serielle Konsole, VNC, Web, Dateitransfer (SFTP, FTP, FTPS), PowerShell, Proxmox VE und Hyper-V in einem Fenster, Zugangsdaten in einer KeePass-Schlüsseldatenbank.
 
 <p align="center">
@@ -14,6 +14,9 @@
   <a href="docs/INSTALLATION.md#installation-windows"><img src="docs/knoepfe/windows.svg" alt="Auf Windows installieren" width="260"></a>
   &nbsp;
   <a href="docs/INSTALLATION.md#installation-linux-ubuntu"><img src="docs/knoepfe/ubuntu.svg" alt="Auf Ubuntu installieren" width="260"></a>
+</p>
+<p align="center">
+  <a href="docs/INSTALLATION.md#installation-macos">Auf macOS installieren (erste Fassung, Apple-Chip)</a>
 </p>
 
 Das [Handbuch](docs/handbuch/de_remotejoe.pdf) erklärt die Bedienung Schritt für Schritt.
@@ -34,7 +37,7 @@ remotejoe bündelt alle Fernzugänge in einem schlanken, schnellen Programm:
 - [`docs/UPDATE.md`](docs/UPDATE.md) – Updates: Quelle einstellen, Pakete packen, signieren und veröffentlichen
 - [`docs/ARCHITEKTUR.md`](docs/ARCHITEKTUR.md) – Aufbau: Bausteine, Prozessmodell, Zusammenspiel der Prozesse, Oberfläche
 - [`docs/DATENMODELL.md`](docs/DATENMODELL.md) – Datenmodell: Index, Verweise auf Zugangsdaten, Vererbung, Ablage in der KDBX
-- [`docs/INSTALLATION.md`](docs/INSTALLATION.md) – Installation unter Ubuntu und Windows, Zertifikat des Herausgebers
+- [`docs/INSTALLATION.md`](docs/INSTALLATION.md) – Installation unter Ubuntu, Windows und macOS, Zertifikat des Herausgebers
 - [`docs/BAUEN.md`](docs/BAUEN.md) – remotejoe unter Ubuntu und Windows bauen
 - [`docs/DATENSCHUTZ.md`](docs/DATENSCHUTZ.md) – Datenschutz und Netzwerkzugriffe
 - [`docs/MCP.md`](docs/MCP.md) – Claude-Anbindung (MCP): remotejoe als Werkzeug für Claude Desktop
@@ -48,7 +51,7 @@ remotejoe bündelt alle Fernzugänge in einem schlanken, schnellen Programm:
 > [!WARNING]
 > * **Keine Unterstützung zugesagt:** Pull Requests werden nicht bearbeitet, Feature-Wünsche nicht zugesagt. Fehler und Wünsche können als [Issue](https://github.com/joeMJ/remotejoe/issues) gemeldet werden – es kann aber dauern, bis ein Issue bearbeitet wird.
 > * **Keine Garantie, Haftung:** Das Programm wird unentgeltlich als Privatprojekt „wie besehen“ bereitgestellt. Es besteht kein Anspruch auf Verfügbarkeit, Fehlerfreiheit, Aktualisierungen oder Support. Für Schäden aus der Nutzung hafte ich nur bei Vorsatz, grober Fahrlässigkeit sowie bei Verletzung von Leben, Körper oder Gesundheit; im Übrigen nur nach den gesetzlichen Vorschriften.
-> * **Eigene Umgebung:** Entwickelt und getestet nur auf meinen eigenen Ubuntu-Rechnern (zuletzt 26.04). Auf anderen Systemen kann es fehlschlagen. Die Windows-Fassung ist neu (Windows 10 und 11).
+> * **Eigene Umgebung:** Entwickelt und getestet nur auf meinen eigenen Ubuntu-Rechnern (zuletzt 26.04). Auf anderen Systemen kann es fehlschlagen. Die Windows-Fassung ist neu (Windows 10 und 11), die macOS-Fassung eine erste Fassung.
 > * **Zugangsdaten & Netzwerk:** Das Programm läuft mit den Rechten deines Benutzerkontos, öffnet Verbindungen zu den Zielen, die du einträgst, und verwaltet Zugangsdaten in einer KeePass-Datei (KDBX). Für die Update-Prüfung ruft es die Veröffentlichungen dieses Repositorys auf GitHub ab. **Lies den Code, bevor du ihn installierst.**
 > * **Keine Updates zugesichert:** Es kann jederzeit ohne Ankündigung Änderungen, Brüche oder die Löschung des Repos geben.
 >
@@ -76,6 +79,7 @@ remotejoe bündelt alle Fernzugänge in einem schlanken, schnellen Programm:
 | :--- | :--- | :--- |
 | **Linux (Ubuntu 24.04 / 26.04)** | Aktiv | Rust + Qt 6, eigener Prozess je Sitzung; Installation im Benutzerkonto ([Installation](docs/INSTALLATION.md#installation-linux-ubuntu)); Pakete für 26.04 und für 24.04 (eigenes Paket mit Qt 6.4) |
 | **Windows 10/11** | Aktiv, benötigt Hilfe von Euch beim Testen | MSI pro Benutzer ohne Administratorrechte ([Installation](docs/INSTALLATION.md#installation-windows)); Web-Ziele im Tab über WebView2 |
+| **macOS (Apple-Chip, 27.2 oder neuer)** | Erste Fassung | `.dmg`, ad hoc signiert, nicht von Apple beglaubigt ([Installation](docs/INSTALLATION.md#installation-macos)); Updates werden nur angezeigt, nicht eingespielt |
 
 ---
 
@@ -92,6 +96,9 @@ Die vollständige Anleitung steht in [`docs/INSTALLATION.md`](docs/INSTALLATION.
 
 - **Windows 10/11:** MSI pro Benutzer ohne Administratorrechte –
   [Installation (Windows)](docs/INSTALLATION.md#installation-windows).
+
+- **macOS (Apple-Chip):** `.dmg`, nicht von Apple beglaubigt, erster Start mit einem Handgriff –
+  [Installation (macOS)](docs/INSTALLATION.md#installation-macos).
 
 > [!WARNING]
 > **Windows: mit Fehlern rechnen (Expect Issues).** Ich teste selbst hauptsächlich unter Ubuntu; die Windows-Fassung

@@ -486,11 +486,9 @@ impl App {
                 self.plugin_events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::TreeChanged);
                 Ok(Value::Null)
             }
-            // Zeile einer Erweiterung ins Diagnoseprotokoll (nur wenn es an ist). Ab 0.1.76.
-            "diag" => {
-                crate::diag::line(&format!("[erw] {}", a["text"].as_str().unwrap_or_default()));
-                Ok(Value::Null)
-            }
+            // Ab 0.1.76 angeboten, seit 0.1.82 ohne Wirkung: Es gibt kein Diagnoseprotokoll mehr. Die Operation bleibt,
+            // damit ältere Erweiterungen keinen Fehler bekommen.
+            "diag" => Ok(Value::Null),
             // Nur Darstellung: `source` (Kennung der Erweiterung) meldet, welche Ziele unter welchem Ziel stehen
             // (`parents`: Kind → Eltern); ersetzt die frühere Meldung derselben Quelle. Ab 0.1.75.
             "tree_display_parents" => {

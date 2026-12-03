@@ -765,9 +765,6 @@ impl App {
                 "admin_keys_timeout_mins": self.config.connection.admin_keys_timeout_mins,
                 "admin_keys_layouts": crate::adminkeys::NAMES.iter().map(|(k, n)| json!({ "klid": k, "name": n, "available": crate::adminkeys::Layout::find(crate::adminkeys::builtin(), k).is_some() })).collect::<Vec<_>>(),
                 "backup": self.backup_settings_json(),
-                "diag": self.config.features.diag,
-                "diag_env": std::env::var_os("RJ_DIAG").is_some(),
-                "diag_dir": crate::diag::dir(),
                 });
                 // Einstellungen der Module.
                 if let Some(m) = v.as_object_mut() {
@@ -786,10 +783,6 @@ impl App {
                 if let Some(a) = c.get("accept_key_errors").and_then(Value::as_bool) {
                     self.config.security.accept_key_errors = a;
                     crate::keyerrors::set(a);
-                }
-                if let Some(d) = c.get("diag").and_then(Value::as_bool) {
-                    self.config.features.diag = d;
-                    crate::diag::apply(d);
                 }
                 // Cipher-Suites: Stufe 2 nur zusammen mit Stufe 1.
                 if let Some(a) = c.get("ssh_legacy_ciphers").and_then(Value::as_bool) {
@@ -2120,11 +2113,8 @@ impl App {
         let kind = str_of(c, "kind").unwrap_or("bug");
         let title = clean(str_of(c, "title").unwrap_or_default().trim());
         let text = clean(str_of(c, "text").unwrap_or_default().trim());
-        let mut body = format!("### Beschreibung\n\n{text}\n\n### Umgebung\n\n- remotejoe {}\n- {}\n", str_of(c, "version").unwrap_or("?"), clean(str_of(c, "os").unwrap_or("?")));
-        let diag: Vec<String> = c.get("diag").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(clean).collect()).unwrap_or_default();
-        if !diag.is_empty() {
-            body.push_str(&format!("\n### Diagnose (letzte Einträge, bereinigt)\n\n```\n{}\n```\n", diag.join("\n")));
-        }
+        let body = format!("### Beschreibung\n\n{text}\n\n### Umgebung\n\n- remotejoe {}\n- {}\n", str_of(c, "version").unwrap_or("?"), clean(str_of(c, "os").unwrap_or("?")));
+        // Ein mitgeschicktes „diag“ (ältere Oberflächen) wird nicht übernommen: Es gibt kein Diagnoseprotokoll mehr.
         let (url, cut) = crate::report::issue_url(&title, &body, if kind == "wish" { "enhancement" } else { "bug" });
         json!({ "url": url, "cut": cut, "title": title, "body": body })
     }

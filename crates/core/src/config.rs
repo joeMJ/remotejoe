@@ -116,7 +116,7 @@ pub struct FeatureSettings {
     pub mcp_folders: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_logins: std::collections::BTreeMap<String, Vec<String>>,
-    /// Diagnoseprotokoll schreiben (Einstellungen; zusätzlich mit `RJ_DIAG=1`), Vorgabe aus.
+    /// Seit 0.1.82 ohne Wirkung (Diagnoseprotokoll entfernt); bleibt nur, damit alte Einstellungsdateien lesbar sind.
     pub diag: bool,
     /// Einstellungen von Erweiterungen (Schlüssel → Wert), unverändert durchgereicht.
     #[serde(flatten)]

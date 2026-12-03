@@ -116,7 +116,7 @@ pub fn generate_key_file(path: &Path) -> std::io::Result<()> {
     }
     let mut f = opts.open(path)?;
     f.write_all(hex.as_bytes())?;
-    f.sync_all()
+    #[cfg(not(target_os = "macos"))] let r = f.sync_all(); #[cfg(target_os = "macos")] let r = rj_core::fsutil::sync_file(&f); r
 }
 
 /// Schlüsselableitung für neue Dateien.

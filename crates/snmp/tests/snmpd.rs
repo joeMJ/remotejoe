@@ -28,7 +28,7 @@ fn values_throughput_v3_and_timeout() {
     let s1 = sample(&mut c).unwrap();
     eprintln!("CPU {:?} %, Speicher {:?} %, Schnittstellen {:?}", s1.cpu_percent, s1.mem_percent, s1.interfaces.values().map(|i| &i.name).collect::<Vec<_>>());
     assert!(s1.mem_percent.is_some_and(|m| m > 0.0 && m <= 100.0), "Speicher aus hrStorage");
-    let lo = *s1.interfaces.iter().find(|(_, i)| i.name == "lo").map(|(k, _)| k).expect("Schnittstelle lo");
+    let lo = *s1.interfaces.iter().find(|(_, i)| i.name == "lo" || i.name == "lo0").map(|(k, _)| k).expect("Schnittstelle lo");
 
     // Durchsatz: Verkehr auf lo erzeugen, zweite Abfrage.
     let t1 = Instant::now();

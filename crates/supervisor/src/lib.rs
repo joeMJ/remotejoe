@@ -648,7 +648,7 @@ pub fn resident_bytes(pid: u32) -> Option<u64> {
     win::working_set(pid)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn resident_bytes(_pid: u32) -> Option<u64> {
     None
 }
@@ -777,5 +777,27 @@ mod tests {
         let secs: Vec<u64> = (0..9).map(|a| p.delay(a).as_secs()).collect();
         assert_eq!(secs, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!(p.delay(200), Duration::from_secs(60));
+    }
+}
+
+/// Belegter Arbeitsspeicher eines Prozesses in Bytes (macOS: `proc_pidinfo`, residenter Speicher).
+/// Die harte Grenze über `RLIMIT_AS` setzt macOS nicht durch; die Prüfung hier ist die eigentliche.
+#[cfg(target_os = "macos")]
+pub fn resident_bytes(pid: u32) -> Option<u64> {
+    // SAFETY: Nullwerte sind für die Struktur gültig; proc_pidinfo schreibt höchstens `size` Bytes.
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: Ausgabepuffer mit passender Größe.
+    let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTASKINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
+    (n == size).then_some(info.pti_resident_size)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    #[test]
+    fn resident_bytes_of_own_process() {
+        let rss = super::resident_bytes(std::process::id()).expect("eigener Prozess");
+        assert!(rss > 1024 * 1024, "{rss}");
+        assert_eq!(super::resident_bytes(u32::MAX), None);
     }
 }

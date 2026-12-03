@@ -1,3 +1,12 @@
+## 0.1.82 – Zugangsdaten kopieren, sichtbare Statusmeldungen, erste Fassung für macOS
+
+- Anmeldeobjekte: Rechtsklick → „Benutzernamen kopieren“ und „Kennwort kopieren“, wie bei Zielen. Die beiden Einträge sind rot hinterlegt; das Kennwort gilt in der Zwischenablage als geheim und wird nach der eingestellten Frist wieder gelöscht.
+- Statusleiste: Kurzmeldungen wie „Zu Favoriten“, „Gespeichert“ oder „Speichern fehlgeschlagen“ erscheinen jetzt im Hinweisfeld unten; bisher waren sie nicht zu sehen. Fehlermeldungen stehen rot.
+- Dunkles Farbschema: In „Zugangsdaten prüfen“ und „Inventar für alle abfragen“ war die Schrift einer Spalte schwarz auf dunkel; jetzt in der Farbe des Schemas.
+- Speichern: Scheitert das Schreiben von Einstellungen, Schlüsseldatenbank oder Sicherung, bleibt keine Zwischendatei (`.…tmpNNNN`) mehr neben der Datei liegen; die vorhandene Datei bleibt unverändert.
+- Diagnoseprotokoll entfernt
+- macOS: erste Fassung für Macs mit Apple-Chip (macOS 27.2 oder neuer) als `remotejoe-0.1.82-macos-aarch64.dmg`. Nur ad hoc signiert, nicht von Apple beglaubigt; der erste Start braucht einen Handgriff, siehe [Installation (macOS)](docs/INSTALLATION.md#installation-macos). Updates werden auf dem Mac nur angezeigt, nicht eingespielt.
+
 ## 0.1.81 – Dateitransfer (SFTP, FTP, FTPS)
 
 - Neuer Zieltyp „Dateitransfer“ für SFTP, FTP und FTPS (explizit über TLS). Die Karte zeigt links die lokalen und rechts die entfernten Verzeichnisse mit Baum und Dateiliste (Größe, Typ, Änderungszeit, Berechtigungen, Besitzer), darunter das Protokoll aller Befehle und die Warteschlange.

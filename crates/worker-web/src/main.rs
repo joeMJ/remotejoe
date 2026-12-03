@@ -21,8 +21,16 @@ fn main() {
     webview2::run();
 }
 
+/// macOS: WKWebView in einem Fenster ohne Bildschirmplatz, Bild im geteilten Speicher (siehe `macos.rs`).
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+fn main() {
+    macos::run();
+}
+
 /// Andere Systeme: noch nicht umgesetzt; der Worker meldet das, statt ein eigenes Fenster zu öffnen.
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() {
     use std::time::Duration;
 

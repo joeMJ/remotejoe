@@ -127,6 +127,11 @@ void BrandStrip::applyVersionColor()
 	QPalette p = m_ver->palette();
 	p.setColor(QPalette::WindowText, qApp->palette().color(QPalette::PlaceholderText));
 	m_ver->setPalette(p);
+#ifdef Q_OS_MACOS
+	// macOS: Im Platzsparmodus trägt die Leiste ein eigenes Stylesheet; die Palettenfarbe kam dort nicht an
+	// (Angabe im dunklen Schema dunkel auf dunkel). Farbe darum direkt am Text.
+	m_ver->setStyleSheet(QStringLiteral("color: %1;").arg(qApp->palette().color(QPalette::PlaceholderText).name()));
+#endif
 }
 
 void BrandStrip::changeEvent(QEvent* e)
@@ -202,6 +207,12 @@ WindowControls::WindowControls(QWidget* window, QWidget* parent)
 	connect(close, &QToolButton::clicked, m_window, &QWidget::close);
 	setStyleSheet(QStringLiteral("QToolButton#titleClose:hover { background: #c42b1c; }"));
 	updateState();
+#ifdef Q_OS_MACOS
+	// macOS: Schließen, Minimieren und Zoomen über die Ampelknöpfe der Titelzeile des Systems.
+	m_min->hide();
+	m_max->hide();
+	m_close->hide();
+#endif
 }
 
 void WindowControls::paintBurgerIcon()

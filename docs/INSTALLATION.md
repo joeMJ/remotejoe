@@ -2,6 +2,7 @@
 
 - [Linux (Ubuntu)](#installation-linux-ubuntu)
 - [Windows](#installation-windows) – mit [Zertifikat des Herausgebers](#zertifikat-des-herausgebers)
+- [macOS](#installation-macos) – Apple-Chip, nicht von Apple beglaubigt
 
 ## Installation (Linux, Ubuntu)
 
@@ -208,3 +209,79 @@ heruntergeladenen Dateien kann trotzdem erscheinen; sie hängt nicht am Zertifik
     Write-Host ''
 }
 ```
+
+## Installation (macOS)
+
+**Voraussetzungen:** Mac mit Apple-Chip (M1 oder neuer) und macOS 27.2 oder neuer. Keine Administratorrechte nötig.
+Für PowerShell- und Hyper-V-Ziele zusätzlich PowerShell 7 (siehe unten).
+
+> [!IMPORTANT]
+> **Die Mac-Fassung ist nicht von Apple beglaubigt.** Sie ist nur ad hoc signiert, ohne Zertifikat eines
+> Apple-Entwicklerkontos. macOS blockiert deshalb den ersten Start einer aus dem Internet geladenen Fassung („Apple
+> konnte nicht überprüfen, ob ‚remotejoe‘ frei von Schadsoftware ist“). Du entscheidest selbst, ob du dem Programm
+> vertraust. Prüfe dazu die Prüfsumme, die Quelle und den Quelltext.
+
+### 1. Herunterladen und prüfen
+
+Aus der Veröffentlichung auf GitHub `remotejoe-<Version>-macos-aarch64.dmg` und die zugehörige `.sha256` laden, dann im
+Terminal im Download-Ordner:
+
+```bash
+shasum -a 256 -c remotejoe-*-macos-aarch64.dmg.sha256
+```
+
+Erwartet wird `OK`.
+
+### 2. Installieren
+
+1. Die `.dmg` öffnen und `remotejoe.app` in den Ordner **Programme** ziehen.
+2. Die `.dmg` auswerfen.
+
+### 3. Ersten Start freigeben
+
+Weil die App aus dem Internet stammt, trägt sie die Markierung „Quarantäne“. Zwei Wege führen zum Start:
+
+**Weg A – mit dem Terminal (empfohlen, ein Befehl):**
+
+```bash
+xattr -dr com.apple.quarantine /Applications/remotejoe.app
+```
+
+Der Befehl entfernt nur die Quarantäne-Markierung dieser App. Danach startet remotejoe normal per Doppelklick.
+
+**Weg B – über die Systemeinstellungen:**
+
+1. `remotejoe.app` einmal per Doppelklick öffnen; macOS meldet, dass die App nicht geöffnet wurde. **Fertig** wählen.
+2. **Systemeinstellungen → Datenschutz & Sicherheit**, unten bei „remotejoe wurde blockiert“ **Dennoch öffnen** wählen
+   und mit dem Kennwort bzw. Touch ID bestätigen.
+
+### 4. Beim ersten Start
+
+- **Lokales Netzwerk:** macOS fragt, ob remotejoe Geräte im lokalen Netzwerk finden und sich mit ihnen verbinden darf.
+  **Erlauben** wählen, sonst erreicht remotejoe keine Ziele im eigenen Netz.
+- **Schlüsselbund:** Merkst du dir das Hauptkennwort im Schlüsselbund (optional, Vorgabe aus), fragt macOS einmal nach
+  dem Zugriff.
+- Danach wie unter Linux und Windows: Schlüsseldatenbank anlegen oder öffnen, siehe Handbuch.
+
+### PowerShell 7 (optional)
+
+Für PowerShell-Sitzungen und Hyper-V-Ziele braucht remotejoe ein lokal installiertes PowerShell 7, z. B. über
+[Homebrew](https://brew.sh):
+
+```bash
+brew install powershell
+```
+
+Unter macOS geht PowerShell-Remoting nur über **SSH** (wie unter Linux), siehe [`POWERSHELL-REMOTING.md`](POWERSHELL-REMOTING.md).
+
+### Aktualisieren
+
+Unter macOS spielt remotejoe keine Updates selbst ein. Ein Austausch bräche die Signatur der App. **Hilfe → Nach
+Updates suchen …** zeigt eine neue Fassung an und öffnet die Veröffentlichung. Zum Aktualisieren die neue `.dmg` laden
+und die Schritte 1 bis 3 wiederholen; die alte `remotejoe.app` dabei ersetzen. Einstellungen und Schlüsseldatenbank
+bleiben erhalten.
+
+### Deinstallieren
+
+`remotejoe.app` aus **Programme** in den Papierkorb legen. Dein Ordner `~/remotejoe` (Einstellungen, Daten) und deine
+Schlüsseldatenbank bleiben erhalten; lösche sie bei Bedarf von Hand.

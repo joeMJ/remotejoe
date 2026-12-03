@@ -175,7 +175,10 @@ void CredCheckTab::refresh()
 			it->setText(c, cells.at(c));
 			it->setToolTip(c, cells.at(c));
 		}
-		it->setForeground(5, color.isValid() ? QBrush(color) : QBrush());
+		if (color.isValid())
+			it->setForeground(5, color);
+		else
+			it->setData(5, Qt::ForegroundRole, QVariant()); // Farbe des Schemas (ein leerer QBrush wäre schwarz)
 	}
 	for (int c = 0; c < 6; ++c)
 		m_list->resizeColumnToContents(c);

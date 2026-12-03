@@ -73,3 +73,6 @@ remotejoe-worker-ssh = { path = "../worker-ssh", features = ["test-hooks"] }
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+# macOS: Schlüsselbund des Systems (Security.framework).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }

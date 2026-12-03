@@ -132,11 +132,22 @@ fn main() {
 }
 
 /// Unversiegelter anonymer Speicher (für den Test „unsealed“).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn tempfile_in_memory() -> std::fs::File {
     use std::os::fd::FromRawFd;
     // SAFETY: memfd_create mit festem Namen; der Deskriptor gehört der Datei.
     let f = unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"unversiegelt".as_ptr(), libc::MFD_CLOEXEC)) };
+    f.set_len(64 * 64 * 4).expect("Größe");
+    f
+}
+
+/// macOS: Ein Puffer, den der Hauptprozess ablehnen muss – eine gewöhnliche, gleich
+/// wieder gelöschte Datei (kein shm-Objekt, ließe sich verkürzen).
+#[cfg(target_os = "macos")]
+fn tempfile_in_memory() -> std::fs::File {
+    let path = std::env::temp_dir().join(format!("rj-test-worker-{}", std::process::id()));
+    let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("Datei");
+    let _ = std::fs::remove_file(&path);
     f.set_len(64 * 64 * 4).expect("Größe");
     f
 }

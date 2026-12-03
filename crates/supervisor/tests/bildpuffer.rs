@@ -1,7 +1,7 @@
 //! Bildpuffer eines bösartigen Workers: Verkürzen nach der Übergabe
 //! scheitert, unversiegelter Speicher wird abgelehnt.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::time::{Duration, Instant};
 

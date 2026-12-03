@@ -148,7 +148,6 @@ impl App {
         let config_path = rj_core::config::default_config_path();
         let config = config_path.as_deref().map(Config::load).and_then(Result::ok).unwrap_or_default();
         crate::keyerrors::set(config.security.accept_key_errors);
-        crate::diag::apply(config.features.diag);
         rj_ssh::client::set_legacy_allowed(config.security.ssh_legacy_level());
         let reconnect = Reconnect { auto: config.connection.auto_reconnect, max: Duration::from_secs(config.connection.reconnect_max_secs as u64) };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("Laufzeit");
@@ -806,7 +805,7 @@ impl App {
         }
         let mut f = opts.open(&path).map_err(|e| format!("Datei: {e}"))?;
         f.write_all(&bytes).map_err(|e| format!("Datei: {e}"))?;
-        f.sync_all().ok();
+        #[cfg(not(target_os = "macos"))] f.sync_all().ok(); #[cfg(target_os = "macos")] rj_core::fsutil::sync_file(&f).ok();
         Ok(json!({ "ok": true, "path": path, "targets": stats.0, "folders": stats.1, "without_credentials": stats.2, "passwords": passwords, "zip": zip }))
     }
 
@@ -815,10 +814,27 @@ impl App {
     pub fn credential_copy_json(&self, id: &str, kind: &str) -> String {
         let err = |m: &str| json!({ "error": m }).to_string();
         let Ok(uuid) = Uuid::parse_str(id) else { return err("Ungültiges Ziel") };
-        let Some(t) = self.target(uuid) else { return err("Das ist kein Verbindungsziel") };
         if self.vault.is_none() {
             return err("Die Schlüsseldatenbank ist gesperrt");
         }
+        // Anmeldeobjekt im Baum: Benutzername bzw. Kennwort seines Eintrags (ohne Domäne, wie bei Zielen).
+        if let Some(l) = self.index.login(uuid) {
+            let Some(vault) = self.vault.as_ref() else { return err("Die Schlüsseldatenbank ist gesperrt") };
+            let c = match vault.resolve(&l.entry) {
+                Ok(c) => c,
+                Err(e) => return err(&e.to_string()),
+            };
+            let text = match kind {
+                "user" => c.split_domain().1.to_string(),
+                "password" => String::from_utf8_lossy(c.data.password.as_bytes()).into_owned(),
+                _ => return err("Unbekannte Angabe"),
+            };
+            if text.is_empty() {
+                return err(if kind == "user" { "Kein Benutzername hinterlegt" } else { "Kein Kennwort hinterlegt" });
+            }
+            return json!({ "text": text, "clear_secs": self.config.security.clipboard_clear_secs }).to_string();
+        }
+        let Some(t) = self.target(uuid) else { return err("Das ist kein Verbindungsziel") };
         let r = match resolve_credential(&self.index, uuid) {
             Ok(CredentialResolution::Found(r)) => r,
             Ok(CredentialResolution::Ambiguous(_)) => return err("Mehrere Zugangsdaten kommen in Frage. Bitte im Ziel einen Datensatz festlegen."),
@@ -872,9 +888,7 @@ impl App {
 
     pub fn tree_json(&mut self, filter: &str) -> String {
         // Angaben der Erweiterungen einmal vor dem Aufbau (je Erweiterung ein Aufruf, nicht je Ordner).
-        let t0 = std::time::Instant::now();
         let marks = crate::plugins::tree_marks(self);
-        let marks_ms = t0.elapsed().as_millis();
         let lights = |id: Uuid| self.lights.get(&id).copied();
         let mut nodes = match self.view.as_str() {
             "" => tree::tree(&self.index, filter, &lights, &marks),
@@ -896,10 +910,6 @@ impl App {
             tree::nest(&mut nodes, &parents);
         }
         let json = serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".into());
-        // Jeder Aufbau eine Zeile (selten, und der Vergleich mit früheren Protokollen braucht auch die schnellen).
-        if crate::diag::on() {
-            crate::diag::line(&format!("[kern] Baumaufbau {} Knoten, Erweiterungen {marks_ms} ms, gesamt {} ms", tree::count(&nodes), t0.elapsed().as_millis()));
-        }
         json
     }
 

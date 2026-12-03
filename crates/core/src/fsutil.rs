@@ -119,6 +119,16 @@ pub fn atomic_write_with_backup(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Wie [`atomic_write_with_backup`], aber der Aufrufer hält die Sperre bereits.
 pub fn atomic_write_locked(path: &Path, data: &[u8]) -> io::Result<()> {
+    atomic_write_with(path, |f| {
+        f.write_all(data)?;
+        #[cfg(not(target_os = "macos"))] f.sync_all()?; #[cfg(target_os = "macos")] sync_file(f)?;
+        Ok(())
+    })
+}
+
+/// Kern von [`atomic_write_locked`]: `write` füllt die temporäre Datei. Scheitert Anlegen, Schreiben, Sync oder
+/// Umbenennen, wird die temporäre Datei entfernt; es bleibt nichts liegen.
+fn atomic_write_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let patience = std::time::Duration::from_secs(3);
     if path.exists() {
         retry_while(|| fs::copy(path, backup_path(path)), is_sharing_violation, patience)?;
@@ -129,10 +139,10 @@ pub fn atomic_write_locked(path: &Path, data: &[u8]) -> io::Result<()> {
     tmp_name.push(file_name);
     tmp_name.push(format!(".tmp{}", std::process::id()));
     let tmp = dir.join(tmp_name);
-    {
-        let mut f = retry_while(|| File::create(&tmp), is_sharing_violation, patience)?;
-        f.write_all(data)?;
-        f.sync_all()?;
+    let written = retry_while(|| File::create(&tmp), is_sharing_violation, patience).and_then(|mut f| write(&mut f));
+    if let Err(e) = written {
+        let _ = retry_while(|| fs::remove_file(&tmp), is_sharing_violation, patience);
+        return Err(e);
     }
     // Ein Virenscanner oder Indexdienst hält die frisch geschriebene Datei oft kurz offen (Windows, Fehler 32).
     if let Err(e) = retry_while(|| fs::rename(&tmp, path), is_sharing_violation, patience) {
@@ -220,5 +230,67 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(fs::read_to_string(&p).unwrap().lines().count(), 20);
+    }
+
+    /// Fehler beim Schreiben bzw. beim Umbenennen: keine temporäre Datei bleibt zurück, das Ziel bleibt unverändert.
+    #[test]
+    fn failed_write_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ziel.txt");
+        atomic_write_with_backup(&p, b"alt").unwrap();
+        let e = atomic_write_with(&p, |f| {
+            f.write_all(b"halb")?;
+            Err(io::Error::other("Schreibfehler (simuliert)"))
+        });
+        assert!(e.is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"alt");
+        let reste = |d: &Path| fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".tmp")).count();
+        assert_eq!(reste(dir.path()), 0, "Schreibfehler");
+        // Umbenennen scheitert: Ziel ist ein Ordner.
+        let q = dir.path().join("ordner");
+        fs::create_dir(&q).unwrap();
+        fs::write(q.join("x"), b"x").unwrap();
+        assert!(atomic_write_locked(&q, b"neu").is_err());
+        assert_eq!(reste(dir.path()), 0, "Umbenennen");
+    }
+}
+
+/// Datei auf den Datenträger schreiben (macOS). `sync_all` ist dort `F_FULLFSYNC`; Netzlaufwerke (SMB) kennen das
+/// nicht (ENOTSUP), dann wäre jedes Speichern dorthin gescheitert. Rückfall auf `fsync`, das sie unterstützen.
+#[cfg(target_os = "macos")]
+pub fn sync_file(f: &File) -> io::Result<()> {
+    match f.sync_all() {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP) | Some(libc::EINVAL)) => {
+            use std::os::fd::AsRawFd;
+            // SAFETY: fsync auf einen gültigen, offenen Deskriptor.
+            if unsafe { libc::fsync(f.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+        r => r,
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_sync_tests {
+    #[test]
+    fn sync_file_on_local_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = std::fs::File::create(dir.path().join("a")).unwrap();
+        super::sync_file(&f).unwrap();
+    }
+
+    /// Auf einem SMB-Laufwerk (Pfad in RJ_SMB_PROBE_DIR) atomar schreiben; ohne die Variable übersprungen.
+    #[test]
+    fn atomic_write_on_smb_share() {
+        let Some(dir) = std::env::var_os("RJ_SMB_PROBE_DIR") else { return };
+        let p = std::path::Path::new(&dir).join(format!("rj-smb-probe-{}.txt", std::process::id()));
+        super::atomic_write_with_backup(&p, b"eins").unwrap();
+        super::atomic_write_with_backup(&p, b"zwei").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"zwei");
+        let _ = std::fs::remove_file(super::backup_path(&p));
+        let _ = std::fs::remove_file(&p);
     }
 }

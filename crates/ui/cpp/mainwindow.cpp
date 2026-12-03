@@ -1242,14 +1242,18 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	setWindowTitle(QStringLiteral("%1 V %2").arg(m_backend->appEdition(), version));
 	resize(1280, 800);
 	// Eigene Titelleiste (links Logo, Name, Version): gleiches Aussehen unter Ubuntu und Windows.
+#ifndef Q_OS_MACOS
 	setWindowFlag(Qt::FramelessWindowHint, true);
+#endif
+	// macOS: normales Fenster mit Titelzeile des Systems. Ziehen, Größe an allen Rändern, Doppelklick (nach
+	// Systemeinstellung), Ampelknöpfe, Vollbild und Wechsel auf andere Bildschirme macht macOS selbst.
 	setMouseTracking(true);
 	// Runde Fensterecken (Darstellung, Vorgabe an): Windows 11 rundet über DWM (WinFrame), Linux zeichnet selbst
 	// (durchsichtiger Rand, Ecken der Fensterteile ausgespart). Umschalten wirkt nach einem Neustart.
 	{
 		const bool round = parseObject(m_backend->uiPrefsJson()).value(QStringLiteral("round_corners")).toBool(true);
 		setProperty("rjRoundCorners", round);
-#ifndef Q_OS_WIN
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
 		if (round)
 		{
 			setAttribute(Qt::WA_TranslucentBackground);
@@ -1263,6 +1267,10 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 		setContentsMargins(0, 0, 0, 0);
 	else
 		setContentsMargins(kResizeBorder, kResizeBorder, kResizeBorder, kResizeBorder);
+#ifdef Q_OS_MACOS
+	// Rahmen und Ecken zeichnet macOS; kein eigener Greifrand.
+	setContentsMargins(0, 0, 0, 0);
+#endif
 #ifdef Q_OS_WIN
 	// Windows: nativer Größenrahmen (Zeiger, Ziehen, Aero Snap); der Innenrand folgt Rahmenbreite und Zustand.
 	new WinFrame(this, [this](int m) { setContentsMargins(m, m, m, m); });
@@ -1779,6 +1787,9 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	m_noticeLabel->setObjectName(QStringLiteral("statusNotice"));
 	m_noticeLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	statusBar()->insertPermanentWidget(1, m_noticeLabel, 1);
+	// Kurzmeldungen (showMessage, z. B. „Gespeichert“, „Speichern fehlgeschlagen“) erscheinen im Hinweisfeld: Der
+	// eigentliche Meldebereich der Statusleiste hat neben den dauerhaften Elementen keine Breite.
+	connect(statusBar(), &QStatusBar::messageChanged, this, [this] { updateNotice(); });
 	setTreeVisible(true);
 	// Leerlauf: Eingaben überall im Programm zählen.
 	m_activityClock.start();
@@ -2362,6 +2373,66 @@ void MainWindow::buildMenus()
 		auto* d = new AboutDialog(m_backend, m_backend->appVersion(), this);
 		d->open();
 	});
+#ifdef Q_OS_MACOS
+	// macOS-Gewohnheit: Über, Einstellungen (⌘,) und Beenden im Programm-Menü (Qt verschiebt sie nach ihrer Rolle;
+	// Beenden steht damit nur einmal da), Terminal-Schrift mit ⌘+/⌘−/⌘0, ein Fenster-Menü. Tastenabfang für die
+	// Sitzung (Windows-Taste, Alt+Tab, Menütaste) gibt es unter macOS nicht: Eintrag ausgeblendet.
+	auto byText = [this](QMenu* m, const char* key) -> QAction* {
+		for (QAction* a : m->actions())
+			if (a->text() == T(m_backend, key))
+				return a;
+		return nullptr;
+	};
+	if (QAction* a = byText(help, "menu.help.about"))
+		a->setMenuRole(QAction::AboutRole);
+	if (QAction* a = byText(extras, "menu.extras.settings"))
+	{
+		a->setMenuRole(QAction::PreferencesRole);
+		a->setShortcut(QKeySequence::Preferences);
+	}
+	if (QAction* a = byText(file, "menu.file.quit"))
+		a->setMenuRole(QAction::QuitRole);
+	if (QAction* a = byText(extras, "menu.extras.keycapture"))
+		a->setVisible(false);
+	if (QAction* a = byText(view, "menu.view.term.bigger"))
+		a->setShortcuts({ QKeySequence(QStringLiteral("Ctrl++")), QKeySequence(QStringLiteral("Ctrl+=")) });
+	if (QAction* a = byText(view, "menu.view.term.smaller"))
+		a->setShortcut(QKeySequence(QStringLiteral("Ctrl+-")));
+	if (QAction* a = byText(view, "menu.view.term.default"))
+		a->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
+	// Fenster-Menü: feste Einträge (macOS zeigt leere Menüs nicht an), die Fensterliste beim Öffnen neu.
+	QMenu* windowMenu = m_menuBar->addMenu(QStringLiteral("Fenster"));
+	auto activeWindow = [this] { return QApplication::activeWindow() ? QApplication::activeWindow() : static_cast<QWidget*>(this); };
+	windowMenu->addAction(QStringLiteral("Im Dock ablegen"), QKeySequence(QStringLiteral("Ctrl+M")), this, [activeWindow] { activeWindow()->showMinimized(); });
+	windowMenu->addAction(QStringLiteral("Zoomen"), this, [activeWindow] {
+		QWidget* w = activeWindow();
+		w->isMaximized() ? w->showNormal() : w->showMaximized();
+	});
+	windowMenu->addSeparator();
+	auto* windowList = new QActionGroup(windowMenu);
+	connect(windowMenu, &QMenu::aboutToShow, this, [windowMenu, windowList, activeWindow] {
+		for (QAction* a : windowList->actions())
+		{
+			windowMenu->removeAction(a);
+			delete a;
+		}
+		QWidget* active = activeWindow();
+		for (QWidget* w : QApplication::topLevelWidgets())
+		{
+			if (!w->isWindow() || !w->isVisible() || w->windowTitle().isEmpty() || (w->windowFlags() & Qt::Popup) == Qt::Popup)
+				continue;
+			QAction* a = new QAction(w->windowTitle(), windowList);
+			a->setCheckable(true);
+			a->setChecked(w == active);
+			QObject::connect(a, &QAction::triggered, w, [w] {
+				w->showNormal();
+				w->raise();
+				w->activateWindow();
+			});
+			windowMenu->addAction(a);
+		}
+	});
+#endif
 }
 
 QWidget* MainWindow::aboutForScreenshot()
@@ -2599,6 +2670,18 @@ void MainWindow::applyTheme(bool dark)
 		reloadTree();
 	if (m_tabs)
 		rebuildTabs();
+#ifdef Q_OS_MACOS
+	// Titelzeile und Systemdialoge von macOS im Schema von remotejoe (dunkles Schema → dunkle Titelzeile);
+	// „System“ folgt dem Erscheinungsbild von macOS.
+	if (system)
+		qApp->styleHints()->unsetColorScheme();
+	else
+		qApp->styleHints()->setColorScheme(c("window").lightness() < 128 ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+	// Versionsangabe neben dem Logo: Farbe erst jetzt aus der fertigen Palette (unter macOS kam die Änderung der
+	// Palette dort nicht an, die Angabe blieb im dunklen Schema dunkel auf dunkel).
+	if (m_titleBar && m_titleBar->brand())
+		m_titleBar->brand()->applyVersionColor();
+#endif
 }
 
 void MainWindow::reloadTree()
@@ -3565,6 +3648,16 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 		const QString id = i.data(RoleId).toString();
 		QMenu lm(this);
 		lm.addAction(T(m_backend, "login.edit"), this, [this, id] { openLogin(id, QString()); });
+		lm.addSeparator();
+		{
+			// Zugangsdaten in die Zwischenablage wie bei Zielen (rot hinterlegt, Kennwort als geheim, Frist).
+			const QString user = T(m_backend, "ctx.copy.user"), password = T(m_backend, "ctx.copy.password");
+			lm.addAction(faIcon(QStringLiteral("user")), user, this, [this, id] { copyCredential(id, QStringLiteral("user")); });
+			lm.addAction(faIcon(QStringLiteral("key")), password, this, [this, id] { copyCredential(id, QStringLiteral("password")); });
+			auto* red = new RedMenuItemStyle({ user, password });
+			red->setParent(&lm);
+			lm.setStyle(red);
+		}
 		lm.addSeparator();
 		lm.addAction(T(m_backend, "ctx.up") + QStringLiteral("\tAlt+Up"), this, [this] { reorderSelected(-1); });
 		lm.addAction(T(m_backend, "ctx.down") + QStringLiteral("\tAlt+Down"), this, [this] { reorderSelected(1); });
@@ -5217,8 +5310,8 @@ void MainWindow::updateEdgeCursor(const QPoint& global)
 	// Runde Ecken: Zeiger und Ziehen übernehmen die Greifzonen (RoundCorners).
 	if (m_round)
 		return;
-#ifdef Q_OS_WIN
-	// Windows: Zeiger an den Rändern stellt das System (WM_NCHITTEST, siehe WinFrame).
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+	// Windows: Zeiger an den Rändern stellt das System (WM_NCHITTEST, siehe WinFrame). macOS: Systemrahmen.
 	Q_UNUSED(global);
 	return;
 #endif
@@ -5298,7 +5391,15 @@ void MainWindow::restoreWindowState()
 {
 	const QJsonObject s = parseObject(m_backend->windowStateJson());
 	if (!s.value(QStringLiteral("saved")).toBool())
+	{
+#ifdef Q_OS_MACOS
+		// macOS legt ein Fenster ohne Rahmen ohne gespeicherte Lage oben links ab (Linux und Windows mitteln es):
+		// beim ersten Start mittig auf den Hauptbildschirm.
+		if (QScreen* sc = QGuiApplication::primaryScreen())
+			move(sc->availableGeometry().center() - QPoint(width() / 2, height() / 2));
+#endif
 		return;
+	}
 	const int w = s.value(QStringLiteral("width")).toInt();
 	const int h = s.value(QStringLiteral("height")).toInt();
 	if (w < 400 || h < 300)
@@ -5574,6 +5675,12 @@ void MainWindow::updateNotice()
 	{
 		parts.prepend(m_keyWarning);
 		severe = true;
+	}
+	// Kurzmeldung der Statusleiste vorne (solange sie gilt); Fehlermeldungen rot.
+	if (const QString msg = statusBar()->currentMessage(); !msg.isEmpty())
+	{
+		parts.prepend(msg);
+		severe = severe || msg.contains(QStringLiteral("fehlgeschlagen")) || msg.contains(QStringLiteral("Fehler"));
 	}
 	const QString text = parts.join(QStringLiteral("   |   "));
 	m_noticeLabel->setProperty("severe", severe);

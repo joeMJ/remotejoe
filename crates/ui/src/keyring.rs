@@ -1,6 +1,6 @@
 //! Hauptkennwort der Schlüsseldatenbank im Schlüsselbund des Systems (nur auf ausdrücklichen Wunsch).
 //!
-//! Linux: Secret Service (GNOME-Schlüsselbund, KWallet) über D-Bus; Windows: Anmeldeinformationsverwaltung.
+//! Linux: Secret Service (GNOME-Schlüsselbund, KWallet) über D-Bus; Windows: Anmeldeinformationsverwaltung; macOS: Schlüsselbund.
 //! Je Datenbank ein Eintrag unter dem Dienst `remotejoe`; der Wert ist JSON mit Kennwort und Pfad der
 //! Schlüsseldatei. Wer das Benutzerkonto entsperrt hat, kommt damit an die Datenbank: darum Standard aus,
 //! Eintrag jederzeit entfernbar, und nur beim Programmstart wird damit entsperrt (nie nach dem Sperren).
@@ -30,7 +30,7 @@ pub fn account(path: &str) -> String {
     format!("tresor:{}", p.display())
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod imp {
     use super::*;
 
@@ -86,7 +86,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod imp {
     use super::*;
     const NA: &str = "Auf diesem System gibt es keinen unterstützten Schlüsselbund";

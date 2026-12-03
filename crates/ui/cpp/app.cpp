@@ -1,6 +1,5 @@
 #include "app.h"
 
-#include "diag.h"
 
 #include "editor.h"
 #include "mainwindow.h"
@@ -590,10 +589,6 @@ protected:
 			if (o == m_popup)
 			{
 				m_armed = false;
-				const qint64 ms = m_shown.isValid() ? m_shown.elapsed() : -1;
-				rjdiag::log(QStringLiteral("[liste] versteckt nach %1 ms, Eingabe seither %2").arg(ms).arg(m_userInput ? 1 : 0));
-				if (ms >= 0 && ms < 150 && !m_userInput)
-					rjdiag::incident(QStringLiteral("Auswahlliste nach %1 ms ohne Eingabe geschlossen").arg(ms));
 			}
 			break;
 		case QEvent::MouseButtonPress:
@@ -610,7 +605,6 @@ protected:
 				const QPoint g = static_cast<QMouseEvent*>(e)->globalPosition().toPoint();
 				if (combo && combo->rect().contains(combo->mapFromGlobal(g)))
 				{
-					rjdiag::log(QStringLiteral("[liste] erstes Loslassen über dem Feld verworfen"));
 					return true;
 				}
 			}
@@ -637,7 +631,6 @@ std::int32_t rjRunApplication()
 	static char name[] = "remotejoe";
 	static char* argv[] = { name, nullptr };
 	QApplication app(argc, argv);
-	rjdiag::init(app);
 	app.installEventFilter(new ComboReleaseGuard(&app));
 	QApplication::setApplicationName(QStringLiteral("remotejoe"));
 	QGuiApplication::setDesktopFileName(QStringLiteral("remotejoe"));
@@ -651,7 +644,13 @@ std::int32_t rjRunApplication()
 	// Deutsche Texte für Qt-Standarddialoge („Ja“/„Nein“ statt „Yes“/„No“): aus der Qt-Installation bzw. unter
 	// Windows aus dem Ordner „translations“ neben dem Programm (windeployqt --translations de legt qt_de.qm dort ab).
 	static QTranslator qtDe;
+#ifdef Q_OS_MACOS
+	// macOS: aus der .app (Contents/Resources/translations, legt scripts/build-macos.sh ab); auch das Programm-Menü
+	// („Ausblenden“, „Beenden“) kommt von dort.
+	const QStringList dirs{ QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources/translations"), QLibraryInfo::path(QLibraryInfo::TranslationsPath) };
+#else
 	const QStringList dirs{ QLibraryInfo::path(QLibraryInfo::TranslationsPath), QCoreApplication::applicationDirPath() + QStringLiteral("/translations") };
+#endif
 	bool translated = false;
 	for (const QString& dir : dirs)
 		for (const QString& qm : { QStringLiteral("qtbase_de"), QStringLiteral("qt_de") })
@@ -679,7 +678,6 @@ std::int32_t rjRunApplication()
 	RjBackend backend;
 	backend.init(demo);
 	MainWindow w(&backend);
-	rjdiag::attachShortcut(&w);
 	w.applyTheme(qEnvironmentVariable("REMOTEJOE_THEME") == QLatin1String("dark"));
 	// --fenster-zuruecksetzen: gespeicherte Größe und Lage ignorieren (Standardgröße, Mitte des Bildschirms).
 	if (!demo && !qEnvironmentVariableIsSet("RJ_RESET_WINDOW") && !args.contains(QStringLiteral("--fenster-zuruecksetzen")))
