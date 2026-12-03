@@ -32,6 +32,7 @@ fn protocol(kind: &str) -> Option<Protocol> {
         "Proxmox" => Protocol::Proxmox,
         "Telnet" => Protocol::Telnet,
         "Serial" | "SerialPort" => Protocol::Serial,
+        k if crate::files_kind(k).is_some() => Protocol::Files,
         _ => return None,
     })
 }
@@ -132,7 +133,7 @@ fn connection(doc: &mut SourceDocument, seen: &mut HashSet<String>, f: &Fields, 
         port,
         credential: cred(""),
         credential_ref: (f.get)("CredentialConnectionID"),
-        options: None,
+        options: crate::source_options(p, &kind),
     });
 }
 

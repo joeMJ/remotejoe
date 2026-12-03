@@ -55,6 +55,10 @@ pub fn required_program(index: &Index) -> Option<String> {
                     if t.protocol == crate::model::Protocol::Serial || t.ways.iter().any(|w| w.protocol == crate::model::Protocol::Serial) {
                         raise(best, "0.1.77");
                     }
+                    // 0.1.81: Zieltyp bzw. Zugangsweg Dateitransfer.
+                    if t.protocol == crate::model::Protocol::Files || t.ways.iter().any(|w| w.protocol == crate::model::Protocol::Files) {
+                        raise(best, "0.1.81");
+                    }
                 }
             }
         }

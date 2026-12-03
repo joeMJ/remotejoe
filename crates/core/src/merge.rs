@@ -77,6 +77,7 @@ pub fn default_keep(index: &Index, members: &[Uuid]) -> Option<Uuid> {
         Protocol::Rdp => 2,
         Protocol::Vnc => 3,
         Protocol::Web => 4,
+        Protocol::Files => 5,
     };
     members.iter().filter_map(|id| target(index, *id)).min_by_key(|t| rank(t.protocol)).map(|t| t.id)
 }

@@ -180,6 +180,7 @@ private:
 	bool m_closeAfter = false;
 	void build();
 	QWidget* pageGeneral();
+	void buildFilesOptions(QFormLayout* f, QWidget* w);
 	QWidget* pageConnection();
 	QWidget* pageCredentials();
 	QWidget* pageTunnel();

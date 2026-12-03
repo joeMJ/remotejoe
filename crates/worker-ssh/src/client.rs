@@ -457,6 +457,10 @@ impl SshConnection {
     }
 
     /// SFTP-Sitzung über das Subsystem `sftp` der bestehenden Verbindung (keine Shell).
+    pub(crate) async fn sftp_open(&self) -> Result<russh_sftp::client::SftpSession, SshError> {
+        self.sftp_session().await
+    }
+
     async fn sftp_session(&self) -> Result<russh_sftp::client::SftpSession, SshError> {
         let ch = self.handle.channel_open_session().await?;
         ch.request_subsystem(true, "sftp").await.map_err(|e| SshError::Sftp(format!("Subsystem nicht verfügbar: {e}")))?;

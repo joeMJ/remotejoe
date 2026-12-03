@@ -310,6 +310,8 @@ pub fn worker_program(p: Protocol) -> Option<&'static str> {
         // Proxmox: die Weboberfläche des Hosts; Gäste haben eigene Konsolen.
         Protocol::Web | Protocol::Proxmox => Some("rj-worker-web"),
         Protocol::Psrp => Some("rj-worker-psrp"),
+        // Dateitransfer: eigene Karte im Hauptprogramm, kein Worker.
+        Protocol::Files => None,
     }
 }
 

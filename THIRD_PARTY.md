@@ -50,7 +50,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | bit-vec | 0.8.0 | Apache-2.0 OR MIT |
 | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
-| blake2 | 0.10.6 | MIT OR Apache-2.0 |
 | blake2 | 0.11.0 | MIT OR Apache-2.0 |
 | blake2b_simd | 1.0.5 | MIT |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
@@ -61,7 +60,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | block2 | 0.6.2 | MIT |
 | blocking | 1.7.0 | Apache-2.0 OR MIT |
 | blowfish | 0.10.0 | MIT OR Apache-2.0 |
-| boringtun | 0.7.1 | BSD-3-Clause |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 |
 | byteorder | 1.5.0 | Unlicense OR MIT |
 | bytes | 1.12.1 | MIT |
@@ -95,9 +93,10 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | constant_time_eq | 0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | constant_time_eq | 0.6.1 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | convert_case | 0.6.0 | MIT |
-| cookie | 0.18.2 | MIT OR Apache-2.0 |
+| cookie | 0.18.3 | MIT OR Apache-2.0 |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
+| core_detect | 1.0.0 | MIT/Apache-2.0 |
 | cpubits | 0.1.1 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
@@ -114,8 +113,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | ctr | 0.10.1 | MIT OR Apache-2.0 |
 | ctutils | 0.4.8 | Apache-2.0 OR MIT |
 | cursor-icon | 1.2.0 | MIT OR Apache-2.0 OR Zlib |
-| curve25519-dalek | 4.1.3 | BSD-3-Clause |
-| curve25519-dalek | 5.0.0 | BSD-3-Clause |
+| curve25519-dalek | 5.1.0 | BSD-3-Clause |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 |
 | cxx | 1.0.205 | MIT OR Apache-2.0 |
 | cxx-build | 1.0.205 | MIT OR Apache-2.0 |
@@ -127,12 +125,10 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | cxx-qt-macro | 0.10.0 | MIT OR Apache-2.0 |
 | cxxbridge-flags | 1.0.205 | MIT OR Apache-2.0 |
 | cxxbridge-macro | 1.0.205 | MIT OR Apache-2.0 |
+| dashmap | 6.2.1 | MIT |
 | data-encoding | 2.11.1 | MIT |
 | dbus | 0.9.12 | Apache-2.0/MIT |
 | dbus-secret-service | 4.1.0 | MIT OR Apache-2.0 |
-| defmt | 1.2.0 | MIT OR Apache-2.0 |
-| defmt-macros | 1.2.0 | MIT OR Apache-2.0 |
-| defmt-parser | 1.1.0 | MIT OR Apache-2.0 |
 | delegate | 0.13.5 | MIT OR Apache-2.0 |
 | der | 0.8.2 | Apache-2.0 OR MIT |
 | deranged | 0.5.9 | MIT OR Apache-2.0 |
@@ -160,6 +156,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | embed-resource | 3.0.12 | MIT |
 | embedded-io | 0.4.0 | MIT OR Apache-2.0 |
 | embedded-io | 0.6.1 | MIT OR Apache-2.0 |
+| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | endi | 1.1.1 | MIT |
 | enum_dispatch | 0.3.13 | MIT OR Apache-2.0 |
 | enumflags2 | 0.7.12 | MIT OR Apache-2.0 |
@@ -170,14 +167,13 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | ff | 0.14.0 | MIT/Apache-2.0 |
-| fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause |
 | fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause |
 | field-offset | 0.3.6 | MIT OR Apache-2.0 |
 | filetime | 0.2.29 | MIT/Apache-2.0 |
 | find-msvc-tools | 0.1.14 | MIT OR Apache-2.0 |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 |
 | foldhash | 0.2.0 | Zlib |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | fs_extra | 1.3.0 | MIT |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 |
@@ -207,16 +203,16 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | glib-macros | 0.18.5 | MIT |
 | glib-sys | 0.18.1 | MIT |
 | glob | 0.3.4 | MIT OR Apache-2.0 |
+| gloo-timers | 0.4.1 | MIT OR Apache-2.0 |
 | gobject-sys | 0.18.0 | MIT |
 | group | 0.14.0 | MIT/Apache-2.0 |
 | gtk | 0.18.2 | MIT |
 | gtk-sys | 0.18.2 | MIT |
 | gtk3-macros | 0.18.2 | MIT |
 | hash32 | 0.2.1 | MIT OR Apache-2.0 |
-| hash32 | 0.3.1 | MIT OR Apache-2.0 |
+| hashbrown | 0.14.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
 | heapless | 0.7.17 | MIT OR Apache-2.0 |
-| heapless | 0.9.4 | MIT OR Apache-2.0 |
 | heck | 0.4.1 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
@@ -246,23 +242,25 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | inout | 0.1.4 | MIT OR Apache-2.0 |
 | inout | 0.2.4 | MIT OR Apache-2.0 |
 | io-kit-sys | 0.4.1 | MIT / Apache-2.0 |
-| ip_network | 0.4.1 | BSD-2-Clause |
-| ip_network_table | 0.2.0 | BSD-2-Clause |
-| ip_network_table-deps-treebitmap | 0.5.0 | MIT |
 | itertools | 0.13.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
 | javascriptcore-rs | 1.1.2 | MIT |
 | javascriptcore-rs-sys | 1.1.1 | MIT |
+| jiff | 1.1.0 | Unlicense OR MIT |
+| jiff-core | 1.1.0 | Unlicense OR MIT |
+| jiff-static | 1.1.0 | Unlicense OR MIT |
 | jni | 0.21.1 | MIT/Apache-2.0 |
 | jni-sys | 0.3.1 | MIT OR Apache-2.0 |
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 |
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 |
-| js-sys | 0.3.106 | MIT OR Apache-2.0 |
+| js-sys | 0.3.107 | MIT OR Apache-2.0 |
 | keccak | 0.2.2 | Apache-2.0 OR MIT |
 | keepass | 0.15.2 | MIT |
 | kem | 0.3.0 | Apache-2.0 OR MIT |
 | keyring | 3.6.3 | MIT OR Apache-2.0 |
+| lazy-regex | 3.6.2 | MIT |
+| lazy-regex-proc_macros | 3.6.2 | MIT |
 | libc | 0.2.190 | MIT OR Apache-2.0 |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT |
 | libloading | 0.8.9 | ISC |
@@ -271,9 +269,8 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | litemap | 0.8.3 | Unicode-3.0 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
-| log | 0.4.34 | MIT OR Apache-2.0 |
+| log | 0.4.35 | MIT OR Apache-2.0 |
 | mach2 | 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 |
-| managed | 0.8.0 | 0BSD |
 | markup5ever | 0.39.0 | MIT OR Apache-2.0 |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |
 | md4 | 0.10.2 | MIT OR Apache-2.0 |
@@ -287,6 +284,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | miow | 0.6.1 | MIT OR Apache-2.0 |
 | ml-kem | 0.3.2 | Apache-2.0 OR MIT |
 | module-lattice | 0.2.3 | Apache-2.0 OR MIT |
+| multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | ndk | 0.9.0 | MIT OR Apache-2.0 |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
@@ -337,7 +335,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | phf_generator | 0.13.1 | MIT |
 | phf_macros | 0.13.1 | MIT |
 | phf_shared | 0.13.1 | MIT |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | piper | 0.2.5 | MIT OR Apache-2.0 |
 | pkcs1 | 0.8.0 | Apache-2.0 OR MIT |
 | pkcs5 | 0.8.1 | Apache-2.0 OR MIT |
@@ -348,6 +346,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT |
 | polyval | 0.7.3 | Apache-2.0 OR MIT |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
+| portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | postcard | 1.1.3 | MIT OR Apache-2.0 |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
@@ -386,6 +385,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | rsa | 0.10.0 | MIT OR Apache-2.0 |
 | russh | 0.65.2 | Apache-2.0 |
 | russh-cryptovec | 0.62.0 | Apache-2.0 |
+| russh-sftp | 4.0.0 | Apache-2.0 |
 | russh-util | 0.52.0 | Apache-2.0 |
 | rust-argon2 | 3.0.0 | MIT/Apache-2.0 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
@@ -413,6 +413,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | selectors | 0.38.0 | MPL-2.0 |
 | semver | 1.0.28 | MIT OR Apache-2.0 |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
+| serde_bytes | 0.11.19 | MIT OR Apache-2.0 |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_json | 1.0.154 | MIT OR Apache-2.0 |
@@ -434,10 +435,10 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
 | signature | 3.0.0 | Apache-2.0 OR MIT |
 | simd-adler32 | 0.3.10 | MIT |
+| simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | siphasher | 1.0.4 | MIT OR Apache-2.0 |
 | slab | 0.4.12 | MIT |
 | smallvec | 1.16.3 | MIT OR Apache-2.0 |
-| smoltcp | 0.14.0 | 0BSD |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 |
 | soup3 | 0.5.0 | MIT |
 | soup3-sys | 0.5.0 | MIT |
@@ -452,6 +453,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | string_cache | 0.9.0 | MIT OR Apache-2.0 |
 | string_cache_codegen | 0.6.1 | MIT OR Apache-2.0 |
 | subtle | 2.6.1 | BSD-3-Clause |
+| suppaftp | 13.1.0 | MIT OR Apache-2.0 |
 | syn | 1.0.109 | MIT OR Apache-2.0 |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.9 | MIT OR Apache-2.0 |
@@ -474,6 +476,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | tinystr | 0.8.4 | Unicode-3.0 |
 | tokio | 1.53.3 | MIT |
 | tokio-macros | 2.7.2 | MIT |
+| tokio-util | 0.7.20 | MIT |
 | toml | 0.8.2 | MIT OR Apache-2.0 |
 | toml | 1.1.8+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_datetime | 0.6.3 | MIT OR Apache-2.0 |
@@ -499,7 +502,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | universal-hash | 0.5.1 | MIT OR Apache-2.0 |
 | universal-hash | 0.6.1 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
-| url | 2.5.8 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT |
 | uuid | 1.28.0 | Apache-2.0 OR MIT |
 | version-compare | 0.2.1 | MIT |
@@ -510,11 +513,11 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | walkdir | 2.5.0 | Unlicense/MIT |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| wasm-bindgen | 0.2.129 | MIT OR Apache-2.0 |
-| wasm-bindgen-futures | 0.4.79 | MIT OR Apache-2.0 |
-| wasm-bindgen-macro | 0.2.129 | MIT OR Apache-2.0 |
-| wasm-bindgen-macro-support | 0.2.129 | MIT OR Apache-2.0 |
-| wasm-bindgen-shared | 0.2.129 | MIT OR Apache-2.0 |
+| wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 |
+| wasm-bindgen-futures | 0.4.80 | MIT OR Apache-2.0 |
+| wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 |
+| wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 |
+| wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 |
 | web_atoms | 0.2.6 | MIT OR Apache-2.0 |
 | webkit2gtk | 2.0.2 | MIT |
 | webkit2gtk-sys | 2.0.2 | MIT |
@@ -578,7 +581,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | wry | 0.57.0 | Apache-2.0 OR MIT |
 | x11 | 2.21.0 | MIT |
 | x11-dl | 2.21.0 | MIT |
-| x25519-dalek | 2.0.1 | BSD-3-Clause |
 | xdg-home | 1.3.0 | MIT |
 | yoke | 0.8.3 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |

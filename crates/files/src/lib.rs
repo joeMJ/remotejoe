@@ -13,6 +13,8 @@ use suppaftp::rustls;
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, ImplFtpStream, RustlsConnector, RustlsFtpStream};
 
+pub mod session;
+
 /// Eintrag einer Verzeichnisliste: Pfad relativ zum Startpfad, Name, Verzeichnis ja/nein, Größe in Bytes und
 /// Änderungszeit (Sekunden seit 1970), soweit der Server sie liefert. Gleiches Format wie beim SSH-Worker.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -66,6 +68,11 @@ pub enum FilesError {
     Protocol(String),
     #[error("Datei: {0}")]
     Io(#[from] std::io::Error),
+    /// Server lehnt `AUTH TLS` ab (Antwort des Servers).
+    #[error("TLS abgelehnt: {0}")]
+    TlsRefused(String),
+    #[error("abgebrochen")]
+    Cancelled,
 }
 
 type Result<T> = std::result::Result<T, FilesError>;
@@ -73,11 +80,11 @@ type Result<T> = std::result::Result<T, FilesError>;
 /// Prüft das Serverzertifikat nur über den angenommenen Fingerabdruck (SHA-256 des Zertifikats), wie der Kern
 /// bei HTTPS. Der vorgelegte Abdruck wird in `seen` abgelegt, damit der Aufrufer ihn zur Annahme anbieten kann.
 #[derive(Debug)]
-struct Pinned {
-    provider: Arc<rustls::crypto::CryptoProvider>,
-    accepted: Option<String>,
-    accept_once: bool,
-    seen: Arc<Mutex<Option<String>>>,
+pub(crate) struct Pinned {
+    pub(crate) provider: Arc<rustls::crypto::CryptoProvider>,
+    pub(crate) accepted: Option<String>,
+    pub(crate) accept_once: bool,
+    pub(crate) seen: Arc<Mutex<Option<String>>>,
 }
 
 impl rustls::client::danger::ServerCertVerifier for Pinned {

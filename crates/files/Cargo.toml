@@ -15,6 +15,7 @@ suppaftp = { version = "13", default-features = false, features = ["rustls-aws-l
 thiserror.workspace = true
 serde.workspace = true
 sha2.workspace = true
+encoding_rs = "0.8"
 
 [dev-dependencies]
 tempfile.workspace = true

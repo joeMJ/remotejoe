@@ -15,7 +15,7 @@ use crate::{ImportError, SourceCredential, SourceDocument, SourceItem};
 const KNOWN: &[&str] = &[
     "Type", "ID", "ParentID", "Name", "PositionNr", "URI", "Port", "CredentialUsername", "CredentialPassword", "CredentialDomain",
     "CredentialID", "CredentialMode", "UserName", "Password", "Domain", "Description", "Modified", "Created", "ModifiedBy",
-    "CreatedBy", "IsExpanded", "ColorFromParent", "Color",
+    "CreatedBy", "IsExpanded", "ColorFromParent", "Color", "FileTransferProtocol", "Protocol",
 ];
 
 fn protocol(kind: &str) -> Option<Protocol> {
@@ -26,6 +26,7 @@ fn protocol(kind: &str) -> Option<Protocol> {
         "RoyalWebConnection" => Protocol::Web,
         "RoyalPowerShellConnection" => Protocol::Psrp,
         "RoyalHyperVConnection" => Protocol::Hyperv,
+        "RoyalFileTransferConnection" => Protocol::Files,
         _ => return None,
     })
 }
@@ -71,7 +72,8 @@ fn build(doc: &mut SourceDocument, kind: &str, get: &dyn Fn(&str) -> Option<Stri
                     port: get("Port").and_then(|p| p.parse().ok()).filter(|p| *p != 0),
                     credential,
                     credential_ref: get("CredentialID"),
-                    options: None,
+                    // Dateitransfer: Protokoll aus der Angabe der Quelle (FTP/FTPS/SFTP), sonst SFTP.
+                    options: crate::source_options(p, &get("FileTransferProtocol").or_else(|| get("Protocol")).map(|x| format!("{x} filetransfer")).unwrap_or_else(|| "filetransfer".into())),
                 });
             }
             None => doc.skipped.push((name, format!("Objekttyp „{k}“ wird nicht unterstützt"))),

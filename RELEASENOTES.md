@@ -1,3 +1,16 @@
+## 0.1.81 – Dateitransfer (SFTP, FTP, FTPS)
+
+- Neuer Zieltyp „Dateitransfer“ für SFTP, FTP und FTPS (explizit über TLS). Die Karte zeigt links die lokalen und rechts die entfernten Verzeichnisse mit Baum und Dateiliste (Größe, Typ, Änderungszeit, Berechtigungen, Besitzer), darunter das Protokoll aller Befehle und die Warteschlange.
+- Übertragen per Doppelklick, Kontextmenü, Knopf „Übertragen“ oder Ziehen und Ablegen, auch aus dem Dateimanager; ganze Ordner samt Unterordnern. Die Warteschlange zeigt Fortschritt, Geschwindigkeit und Restzeit, kennt Prioritäten, Abbrechen und erneutes Versuchen und führt fehlgeschlagene und erfolgreiche Übertragungen getrennt. Sie arbeitet über mehrere Verbindungen gleichzeitig (einstellbar).
+- Gibt es die Zieldatei schon: Überschreiben, Überschreiben wenn neuer, wenn die Größe abweicht, Fortsetzen, Umbenennen oder Überspringen, auf Wunsch für die ganze Warteschlange. Abgebrochene Übertragungen lassen sich fortsetzen. Heruntergeladene Dateien erhalten die Änderungszeit vom Server.
+- Auf dem Server: Verzeichnis erstellen (und betreten), neue Datei, Umbenennen, Löschen, Dateiberechtigungen (auch rekursiv), URLs kopieren, Ansehen/Bearbeiten mit dem Standardprogramm und Rückladen nach dem Speichern.
+- Verzeichnisvergleich (Unterschiede farbig) und synchronisiertes Durchsuchen beider Seiten; Tastatur mit Enter, Rücktaste, F5, Entf und F2. Die Karte merkt sich je Ziel Verzeichnisse, Spalten, Teiler und eine offene Warteschlange.
+- Eigenschaften mit den Reitern Allgemein, Erweitert, Übertragungs-Einstellungen und Zeichensatz: Protokoll, Verschlüsselung, anonyme Anmeldung, Standardverzeichnisse, Übertragungsmodus Standard/Aktiv/Passiv, Begrenzung der Verbindungen, Zeichensatz der Dateinamen.
+- „Dateitransfer“ auch als weiterer Zugangsweg, z. B. an einem SSH-Ziel mit denselben Zugangsdaten. SFTP geht auch durch einen SSH-Tunnel. Unbekannte Server-Schlüssel und Zertifikate fragt die Sicherheitsabfrage ab, geänderte blockieren die Verbindung.
+- „Zugangsdaten prüfen“ und der Import aus anderen Verbindungsmanagern kennen den neuen Zieltyp.
+- Handbuch: neues Kapitel „Die Dateitransfer-Karte“.
+- Datenbestände mit einem Dateitransfer-Ziel verlangen 0.1.81 oder neuer. Erweiterungen bitte gemeinsam aktualisieren.
+
 ## 0.1.80 – Dateiübertragung für Erweiterungen, WireGuard-Tunnel entfernt
 
 - Erweiterungen können über ein Anmeldeobjekt Verzeichnisse eines Servers lesen sowie Dateien holen und ablegen, per SFTP (auch ohne Shell, nur SFTP-Subsystem), FTP und FTPS. FTPS-Zertifikate werden wie bei HTTPS über den angenommenen Fingerabdruck geprüft. Grundlage für Repositorys, aus denen Geräte Dateien selbst abholen; keine Änderung an Oberfläche oder Verhalten des Programms.

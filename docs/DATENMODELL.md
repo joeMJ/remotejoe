@@ -30,7 +30,7 @@ Knoten im Baum (`children`, Feld `kind`):
 - **Ordner** (`folder`): `id`, `name`, `settings`, `meta`, `children`. Die Reihenfolge der
   Kinder ist die Anzeigereihenfolge.
 - **Ziel** (`target`): `id`, `name`, `protocol` (`rdp`, `ssh`, `vnc`, `web`, `proxmox`,
-  `hyperv`, `psrp`), `host`, optional `port` (sonst Standardport des Protokolls), `options`
+  `hyperv`, `psrp`, `telnet`, `serial`, `files`), `host`, optional `port` (sonst Standardport des Protokolls), `options`
   (protokollabhängig, z. B. Zwischenablage-Richtung, Auflösung, Formular-Anmeldung),
   `credential` (Name des benötigten Zugangsdatensatzes, Standard `default`), `settings`, `meta`.
 - `options.auto_keys` (RDP und SSH, optional): Tastenfolge nach dem Verbinden mit `enabled`, `script`
@@ -40,6 +40,11 @@ Knoten im Baum (`children`, Feld `kind`):
   nur der Platzhalter.
 - `options.legacy_algorithms` am SSH-Ziel und je Tunnel-Stufe (`hops[].legacy_algorithms`): ältere SSH-Verfahren
   zusätzlich zulassen; die Option des Ziels gilt auch für die Stufen seines Tunnels.
+- `options` bei Dateitransfer (`files`, ab 0.1.81; auch an einem Zugangsweg): `scheme` (`sftp` oder `ftp`),
+  `encryption` (nur FTP: `tls_if_available`, `tls_required`, `plain`), `anonymous`, `local_dir`, `remote_dir`,
+  `transfer_mode` (`default`, `active`, `passive`), `limit_connections` und `max_connections`, `charset` (`auto`,
+  `utf8`, `custom`) und `charset_name`. Vorgabeport 22 (SFTP) bzw. 21 (FTP). Gemerktes der Karten (Verzeichnisse,
+  Spalten, offene Warteschlange) liegt nicht im Index, sondern in `daten/dateitransfer-karten.json`.
 - `meta` (beide, optional): `description`, `notes`, `fields` (eigene Felder Name → Wert),
   `tasks` und `macros` (zugeordnete Aufgaben und Makros per ID). Keine Geheimnisse.
 

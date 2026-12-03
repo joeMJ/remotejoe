@@ -34,6 +34,7 @@ anderen Sitzungen unberührt.
 | `proxmox` | Proxmox-VE-REST, Aktionen, Konsole über VNC-Websocket mit lokaler Brücke |
 | `tunnel` | SSH-Sprungserver-Ketten, System-Tunnel |
 | `tasks` | Makros, apt-Aktualisierung, Windows-Update-Skript, Patchday (parallel) |
+| `files` | FTP/FTPS (explizit über TLS): Verzeichnisse, Holen und Ablegen mit Fortsetzen, Rechte, Zeitstempel, Zeichensätze; Zertifikat über den angenommenen Fingerabdruck |
 | `importer` | Import exportierter Dateien anderer Verbindungsmanager (Planen, dann Anwenden) |
 | `update` | Update-Funktion: SemVer, Abruf von Veröffentlichungen (Gitea, GitHub), HTTPS mit Systemzertifikaten, Ed25519-Signatur und SHA-256, sicheres Entpacken, Installation mit `.alt`-Sicherung |
 | `snmp` | SNMP v2c/v3, Zähler mit Überlauf, Verlauf, Ampel |
@@ -46,7 +47,8 @@ anderen Sitzungen unberührt.
   (`rj_supervisor::Supervisor::spawn`). Die Worker liegen neben dem Hauptprogramm.
 - Zuordnung Protokoll → Worker: RDP und Hyper-V-Host → `rj-worker-rdp`, SSH →
   `rj-worker-ssh`, VNC → `rj-worker-vnc`, Web und Proxmox-Weboberfläche → `rj-worker-web`,
-  PowerShell → `rj-worker-psrp`. Konsolen von Proxmox-Gästen laufen im VNC-Worker über eine
+  PowerShell → `rj-worker-psrp`. Dateitransfer läuft ohne Worker im Hauptprozess (Karte mit eigenen Fäden je
+  Verbindung: SFTP über den SSH-Baustein, FTP/FTPS über `files`). Konsolen von Proxmox-Gästen laufen im VNC-Worker über eine
   lokale Brücke, Konsolen von Hyper-V-Gästen im RDP-Worker.
 - Ablauf einer Sitzung: Worker starten → `Hello` (Prozessnummer, Art, Protokollversion) →
   `Connect` (Host, Port, Größe, Optionen als JSON, Zeitlimits) → `Credentials` →

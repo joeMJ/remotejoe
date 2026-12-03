@@ -59,6 +59,8 @@ pub struct CheckState {
 struct Work {
     row: usize,
     spec: JobSpec,
+    /// Dateitransfer: Protokoll und Einstellungen des Ziels bzw. Wegs.
+    files: Option<rj_core::FilesOptions>,
 }
 
 /// Prüfungen mit denselben Zugangsdaten, nacheinander.
@@ -246,8 +248,13 @@ fn check_vnc(spec: &JobSpec) -> Outcome {
     }
 }
 
-fn check_one(spec: &JobSpec, known: &rj_ssh::known_hosts::KnownHosts, worker_dir: &std::path::Path) -> Outcome {
+fn check_files(spec: &JobSpec, opts: rj_core::FilesOptions, known: rj_ssh::known_hosts::KnownHosts) -> Outcome {
+    crate::files::check_login(spec, opts, known)
+}
+
+fn check_one(spec: &JobSpec, files: Option<&rj_core::FilesOptions>, known: &rj_ssh::known_hosts::KnownHosts, worker_dir: &std::path::Path) -> Outcome {
     match spec.protocol {
+        Protocol::Files => check_files(spec, files.cloned().unwrap_or_default(), known.clone()),
         Protocol::Ssh => check_ssh(spec, known.clone()),
         Protocol::Rdp => check_rdp(spec, worker_dir),
         Protocol::Psrp | Protocol::Hyperv => check_ps(spec),
@@ -279,7 +286,7 @@ fn run(groups: Vec<Group>, rows: Arc<Mutex<Vec<CheckRow>>>, done: Arc<AtomicUsiz
                     set("nicht geprüft", format!("Dieselben Zugangsdaten wurden bei {first} abgelehnt – kein weiterer Versuch (Kontosperre)"));
                 } else {
                     set("läuft", String::new());
-                    let (state, detail) = check_one(&w.spec, &known, &worker_dir);
+                    let (state, detail) = check_one(&w.spec, w.files.as_ref(), &known, &worker_dir);
                     if stops_group(state) {
                         let name = rows.lock().unwrap_or_else(|e| e.into_inner())[w.row].name.clone();
                         stopped = Some(format!("„{name}“"));
@@ -407,7 +414,11 @@ impl App {
                             transport: rj_core::inherit::resolve_psrp_transport(&self.index, id).ok().flatten(),
                             legacy: self.target_legacy_of(id),
                         };
-                        let work = Work { row: rows.len(), spec };
+                        let files = match &view.options {
+                            rj_core::ProtocolOptions::Files(o) => Some(o.clone()),
+                            _ => None,
+                        };
+                        let work = Work { row: rows.len(), spec, files };
                         match groups.iter_mut().find(|g| g.0 == key) {
                             Some(g) => g.1.items.push(work),
                             None => groups.push((key, Group { items: vec![work] })),
@@ -485,7 +496,7 @@ mod tests {
             CheckRow { target: Uuid::new_v4(), name: "b".into(), path: String::new(), way: "Hauptweg".into(), protocol: "Web", user: "u".into(), origin: "Ziel".into(), state: "wartet", detail: String::new() },
         ]));
         let spec = |host: &str| JobSpec { protocol: Protocol::Web, host: host.into(), port: 443, credentials: CredentialPayload { username: "u".into(), domain: None, password: rj_ipc::SecretBytes(b"p".to_vec()), private_key: None }, transport: None, legacy: false };
-        let groups = vec![Group { items: vec![Work { row: 0, spec: spec("192.0.2.1") }, Work { row: 1, spec: spec("192.0.2.2") }] }];
+        let groups = vec![Group { items: vec![Work { row: 0, spec: spec("192.0.2.1"), files: None }, Work { row: 1, spec: spec("192.0.2.2"), files: None }] }];
         let done = Arc::new(AtomicUsize::new(0));
         let d = tempfile::tempdir().unwrap();
         run(groups, rows.clone(), done.clone(), rj_ssh::known_hosts::KnownHosts::new(d.path().join("kh")), d.path().to_path_buf(), Arc::new(AtomicBool::new(false)));

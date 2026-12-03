@@ -17,6 +17,7 @@
 #include "orphantab.h"
 #include "credmergetab.h"
 #include "credchecktab.h"
+#include "filestab.h"
 #include "mcpserver.h"
 #include "mcplogtab.h"
 #include "appearance.h"
@@ -145,7 +146,7 @@ QString protocolName(const QString& p)
 		                                           { QStringLiteral("vnc"), QStringLiteral("VNC") },     { QStringLiteral("web"), QStringLiteral("Web") },
 		                                           { QStringLiteral("psrp"), QStringLiteral("PowerShell") }, { QStringLiteral("proxmox"), QStringLiteral("Proxmox") },
 		                                           { QStringLiteral("hyperv"), QStringLiteral("Hyper-V") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") },
-		                                           { QStringLiteral("serial"), QStringLiteral("Konsole") } };
+		                                           { QStringLiteral("serial"), QStringLiteral("Konsole") }, { QStringLiteral("files"), QStringLiteral("Dateitransfer") } };
 	return names.value(p, p.toUpper());
 }
 
@@ -196,6 +197,7 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 		{ "ssh", "terminal", "#1b6e20" },
 		{ "telnet", "keyboard", "#1b6e20" },
 		{ "serial", "plug", "#1b6e20" },
+		{ "files", "arrow-right-arrow-left", "#00838f" },
 		{ "vnc", "desktop", "#7a3e9d" },
 		{ "web", "globe", "#8a5300" },
 		{ "psrp", "code", "#005f73" },
@@ -1825,6 +1827,27 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 			st->deleteLater();
 			return;
 		}
+		if (auto* ft = qobject_cast<FilesTab*>(m_tabs->widget(i)))
+		{
+			// Laufende oder wartende Übertragungen: erst nachfragen; offene Einträge merkt sich die Karte.
+			if (ft->busy() > 0)
+			{
+				m_tabs->setCurrentIndex(i);
+				QPointer<FilesTab> guard(ft);
+				ft->askClose([this, guard] {
+					if (!guard)
+						return;
+					guard->finish();
+					closeToolTab(guard);
+					updateConnInfo();
+				});
+				return;
+			}
+			ft->finish();
+			closeToolTab(ft);
+			updateConnInfo();
+			return;
+		}
 		if (auto* tt = qobject_cast<ToolTab*>(m_tabs->widget(i)))
 		{
 			closeToolTab(tt);
@@ -3043,6 +3066,16 @@ void MainWindow::handleConnectResult(const QString& id, const QString& json)
 		// Tunnel oder Konsole wird im Hintergrund aufgebaut.
 		m_jobTargets.insert(qulonglong(r.value(QStringLiteral("pending")).toInteger()), id);
 		updateJobs();
+		return;
+	}
+	if (r.contains(QStringLiteral("files")))
+	{
+		// Dateitransfer: eigene Karte im Hauptprogramm (Verbindung und Warteschlange laufen im Kern).
+		auto* t = new FilesTab(m_backend, quint64(r.value(QStringLiteral("files")).toInteger()), r.value(QStringLiteral("key")).toString(), r.value(QStringLiteral("title")).toString(), m_tabs);
+		connect(t, &FilesTab::connInfoChanged, this, [this] { updateConnInfo(); });
+		addToolTab(t, r.value(QStringLiteral("title")).toString());
+		m_tabs->setTabIcon(m_tabs->indexOf(t), protocolIcon(QStringLiteral("files"), QString(), false));
+		updateConnInfo();
 		return;
 	}
 	if (r.contains(QStringLiteral("certificate")))
@@ -4382,7 +4415,11 @@ void MainWindow::openSettings(const QString& section)
 void MainWindow::updateConnInfo()
 {
 	const auto s = currentSession();
-	const QJsonObject i = s ? parseObject(m_backend->sessionInfo(s)) : QJsonObject();
+	QJsonObject i = s ? parseObject(m_backend->sessionInfo(s)) : QJsonObject();
+	// Dateitransfer-Karte vorn: dieselben Angaben wie bei einer Sitzung.
+	if (i.isEmpty())
+		if (auto* ft = qobject_cast<FilesTab*>(m_tabs->currentWidget()))
+			i = ft->connInfo();
 	if (i.isEmpty())
 	{
 		m_connInfo->hide();
@@ -4398,7 +4435,7 @@ void MainWindow::updateConnInfo()
 	}
 	const QString proto = i.value(QStringLiteral("protocol")).toString();
 	m_ciProtoIcon->setPixmap(protocolIcon(proto, QString(), false).pixmap(22, 22));
-	m_ciProto->setText(protocolName(proto));
+	m_ciProto->setText(i.contains(QStringLiteral("label")) ? i.value(QStringLiteral("label")).toString() : protocolName(proto));
 	const int port = i.value(QStringLiteral("port")).toInt();
 	const QString host = i.value(QStringLiteral("host")).toString();
 	m_ciTarget->setText(port > 0 ? QStringLiteral("%1:%2").arg(host).arg(port) : host);
@@ -4736,6 +4773,11 @@ void MainWindow::handleEvents(const QString& json)
 					byModule = h(kind, e.value(QStringLiteral("target")).toString(), r) || byModule;
 				if (byModule)
 				{
+				}
+				else if (kind == QLatin1String("files_opened"))
+				{
+					m_jobTargets.remove(qulonglong(e.value(QStringLiteral("job")).toInteger()));
+					handleConnectResult(e.value(QStringLiteral("target")).toString(), e.value(QStringLiteral("json")).toString());
 				}
 				else if (kind.startsWith(QLatin1String("update_")))
 				{
@@ -5659,7 +5701,7 @@ void MainWindow::buildAddMenu(QMenu* menu, const QString& parentId)
 {
 	const char* kinds[][2] = { { "folder", "add.folder" }, { "rdp", "add.rdp" },         { "ssh", "add.ssh" },     { "vnc", "add.vnc" },
 		                       { "web", "add.web" },       { "proxmox", "add.proxmox" }, { "hyperv", "add.hyperv" }, { "psrp", "add.psrp" },
-		                       { "telnet", "add.telnet" }, { "serial", "add.serial" }, { "macro", "add.macro" } };
+		                       { "telnet", "add.telnet" }, { "serial", "add.serial" }, { "files", "add.files" }, { "macro", "add.macro" } };
 	auto run = [this, parentId](QJsonObject cmd) {
 		if (!parentId.isEmpty())
 			cmd.insert(QStringLiteral("parent"), parentId);
@@ -5778,7 +5820,7 @@ void MainWindow::openFolderOverview(const QModelIndex& folder, bool activate)
 			                                          { QStringLiteral("vnc"), QStringLiteral("VNC") },        { QStringLiteral("web"), QStringLiteral("Web") },
 			                                          { QStringLiteral("proxmox"), QStringLiteral("Proxmox") }, { QStringLiteral("hyperv"), QStringLiteral("Hyper-V") },
 			                                          { QStringLiteral("psrp"), QStringLiteral("PowerShell") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") },
-			                                          { QStringLiteral("serial"), QStringLiteral("Konsole") },
+			                                          { QStringLiteral("serial"), QStringLiteral("Konsole") }, { QStringLiteral("files"), QStringLiteral("Dateitransfer") },
 			                                          { QStringLiteral("task"), QStringLiteral("Aufgabe") },   { QStringLiteral("multi"), QStringLiteral("Mehrere Wege") } };
 		for (RjPluginUi* p : rjPluginUis(m_backend))
 			if (const QString n = p->kindName(kind); !n.isEmpty())

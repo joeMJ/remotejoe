@@ -14,6 +14,7 @@ pub mod certcheck;
 pub mod credcheck;
 pub mod diag;
 pub mod editor;
+pub mod files;
 pub mod hyper;
 pub mod icons;
 pub mod idle;

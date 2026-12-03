@@ -120,6 +120,7 @@ fn protocol_from(kind: &str) -> Option<Protocol> {
         "psrp" => Protocol::Psrp,
         "telnet" => Protocol::Telnet,
         "serial" => Protocol::Serial,
+        "files" => Protocol::Files,
         _ => return None,
     })
 }
@@ -163,6 +164,20 @@ pub fn validate_connection(protocol: Protocol, host: &str, port: Option<&Value>,
                 }
                 Err(x) => {
                     e.insert("baud".into(), format!("Konsole: {x}"));
+                }
+            }
+        }
+        if protocol == Protocol::Files {
+            match serde_json::from_value::<rj_core::FilesOptions>(o.clone()) {
+                Ok(f) => {
+                    if let Err(m) = f.validate() {
+                        e.insert("files".into(), m);
+                    } else if f.charset == rj_core::FilesCharset::Custom && rj_files::session::charset_name(&f.charset_name).is_none() {
+                        e.insert("files".into(), format!("Unbekannter Zeichensatz „{}“ (Beispiele: ISO-8859-15, windows-1252, Shift_JIS)", f.charset_name.trim()));
+                    }
+                }
+                Err(x) => {
+                    e.insert("files".into(), format!("Dateitransfer: {x}"));
                 }
             }
         }
@@ -239,6 +254,11 @@ fn options_from(protocol: Protocol, v: &Value) -> Result<ProtocolOptions, String
             o.validate()?;
             return Ok(ProtocolOptions::Serial(o));
         }
+        Protocol::Files => {
+            let o: rj_core::FilesOptions = serde_json::from_value(v.clone()).map_err(|e| format!("Optionen: ungültiger Wert ({e})"))?;
+            o.validate()?;
+            return Ok(ProtocolOptions::Files(o));
+        }
     };
     r.map_err(|e| format!("Optionen: ungültiger Wert ({e})"))
 }
@@ -250,6 +270,7 @@ fn options_value(o: &ProtocolOptions) -> Value {
         ProtocolOptions::Vnc(x) => serde_json::to_value(x).unwrap_or_default(),
         ProtocolOptions::Web(x) => serde_json::to_value(x).unwrap_or_default(),
         ProtocolOptions::Serial(x) => serde_json::to_value(x).unwrap_or_default(),
+        ProtocolOptions::Files(x) => serde_json::to_value(x).unwrap_or_default(),
         ProtocolOptions::None => json!({}),
     }
 }
@@ -325,7 +346,10 @@ impl App {
                 v["default_url"] = json!(rj_core::weburl::default_url(&t.host, t.effective_port()));
             }
             v["port"] = json!(t.port);
-            v["default_port"] = json!(t.protocol.default_port());
+            v["default_port"] = json!(match &t.options {
+                ProtocolOptions::Files(o) => o.default_port(),
+                _ => t.protocol.default_port(),
+            });
             v["options"] = options_value(&t.options);
             if t.protocol == Protocol::Serial {
                 v["serial_ports"] = json!(rj_ssh::serial::ports().into_iter().map(|(n, i)| json!({ "name": n, "info": i })).collect::<Vec<_>>());
@@ -521,6 +545,21 @@ impl App {
         if str_of(&c, "op") == Some("set_view") {
             self.view = str_of(&c, "view").unwrap_or_default().to_string();
             return ok(json!({ "ok": true }));
+        }
+        // Dateitransfer-Karten (auch bei schreibgeschütztem Index: sie ändern ihn nicht).
+        if let Some(op) = str_of(&c, "op").filter(|o| o.starts_with("ft_")) {
+            return match op {
+                "ft_state_get" => ok(crate::files::state_get(str_of(&c, "key").unwrap_or_default())),
+                "ft_state_set" => match crate::files::state_set(str_of(&c, "key").unwrap_or_default(), c.get("state").cloned().unwrap_or(Value::Null)) {
+                    Ok(()) => ok(json!({ "ok": true })),
+                    Err(e) => err(e),
+                },
+                "ft_busy" => ok(json!({ "busy": c.get("card").and_then(Value::as_u64).map(|id| self.files.busy(id)).unwrap_or(0) })),
+                _ => match self.files.op(&c) {
+                    Ok(v) => ok(v),
+                    Err(e) => err(e),
+                },
+            };
         }
         if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("patchday") | Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
             return err("Der Index ist schreibgeschützt (neuere Programmversion)");
@@ -3463,6 +3502,7 @@ fn ways_from(v: &Value, t: &rj_core::Target, index: &Index) -> Result<(Vec<rj_co
             Some("psrp") => Protocol::Psrp,
             Some("telnet") => Protocol::Telnet,
             Some("serial") => Protocol::Serial,
+            Some("files") => Protocol::Files,
             _ => return Err(format!("Weg {nr}: Protokoll fehlt oder wird nicht unterstützt")),
         };
         let host = w.get("host").and_then(Value::as_str).unwrap_or_default().trim().to_string();

@@ -132,12 +132,19 @@ pub struct App {
     pub(crate) connect_size: (u32, u32),
     /// Gewählte Ansicht im Baum: leer = alles, `favorites` oder UUID einer Ansicht.
     pub view: String,
+    /// Offene Dateitransfer-Karten (Verbindungen, Warteschlangen).
+    pub(crate) files: crate::files::FilesCards,
 }
 
 impl App {
     pub fn new(demo: bool) -> Self {
         crate::modules::set_demo(demo);
         crate::plugins::configure(demo);
+        // Arbeitskopien von „Ansehen/Bearbeiten“ (Dateitransfer) aus dem letzten Lauf: offene Bearbeitungen gibt es
+        // nach einem Neustart nicht mehr (eine Instanz je Benutzer).
+        if !demo {
+            crate::files::clean_view_dir();
+        }
         let config_path = rj_core::config::default_config_path();
         let config = config_path.as_deref().map(Config::load).and_then(Result::ok).unwrap_or_default();
         crate::keyerrors::set(config.security.accept_key_errors);
@@ -207,6 +214,7 @@ impl App {
             index_gen: 0,
             demo,
             workspace: Workspace::default(),
+            files: Default::default(),
             unlocking: None,
             keyring_result: Default::default(),
             keyring_note: None,
@@ -528,6 +536,8 @@ impl App {
         self.cli.clear();
         self.cfgstores.clear();
         crate::plugins::wipe();
+        // Dateitransfer-Karten halten Zugangsdaten für das Neuverbinden: Verbindungen beenden.
+        self.files.close_all();
         self.stagger = None;
         if let Some(c) = &self.patch_creds {
             c.wipe_on_lock();
@@ -1008,6 +1018,7 @@ impl App {
                 }
                 v
             }
+            ProtocolOptions::Files(o) => serde_json::to_value(o).unwrap_or_default(),
             ProtocolOptions::None => json!({}),
         };
         if v.get("clipboard_limit").is_none() {
@@ -1193,6 +1204,7 @@ impl App {
             t.port = Some(port);
             t.name = format!("{} – {ip}", t.name);
         }
+        let anonymous = matches!(&t.options, ProtocolOptions::Files(o) if o.anonymous && o.scheme == rj_core::FilesScheme::Ftp);
         let resolved = match (way_cred, credential) {
             // Eigene Zugangsdaten des Wegs (eigener KDBX-Eintrag) gehen vor.
             _ if way_own.is_some() => way_own.map(|(name, reference)| ResolvedCredential { name, reference, origin: rj_core::inherit::Origin::Target, overrides: Default::default() }),
@@ -1218,7 +1230,8 @@ impl App {
                 }
                 // Zusätzlicher Weg „wie das Ziel“, das Ziel hat aber keine: ohne Zugangsdaten verbinden (Anmeldung von Hand).
                 // Serielle Konsole: Zugangsdaten sind freiwillig (nur für Tastenfolgen); die Anmeldung läuft am Gerät.
-                Ok(CredentialResolution::NotFound { .. }) if way_cred.is_some() || t.protocol.is_local_port() => None,
+                // Anonymes FTP: keine Zugangsdaten nötig.
+                Ok(CredentialResolution::NotFound { .. }) if way_cred.is_some() || t.protocol.is_local_port() || anonymous => None,
                 Ok(CredentialResolution::NotFound { name }) => {
                     return json!({ "error": format!("Kein Zugangsdatensatz „{name}“ am Ziel oder in einem Elternordner") }).to_string();
                 }
@@ -1258,6 +1271,13 @@ impl App {
             (width.clamp(200, 8192), height.clamp(200, 8192))
         };
         let (ep_host, ep_port) = Self::endpoint_of(&t);
+        if t.protocol == Protocol::Files {
+            let key = match way {
+                Some(w) => format!("{target}#{w}"),
+                None => target.to_string(),
+            };
+            return self.open_files(target, key, &t, payload, ep_host, ep_port);
+        }
         // Serielle Konsole: eine Schnittstelle nur einmal gleichzeitig (auch über verschiedene Ziele hinweg).
         if t.protocol == Protocol::Serial {
             if let Some(other) = self.sessions.serial_in_use(&ep_host) {
@@ -1332,6 +1352,63 @@ impl App {
         }
         let s = self.open_session(spec, None);
         json!({ "session": s }).to_string()
+    }
+
+    /// Dateitransfer-Karte öffnen (Zieltyp oder Zugangsweg „Dateitransfer“). Mit Tunnel nur bei SFTP: FTP braucht
+    /// weitere Datenverbindungen, die ein Tunnel nicht mitnimmt. Ergebnis `{"files":n,"title":…}` bzw. `{"pending":job}`.
+    fn open_files(&mut self, target: Uuid, key: String, t: &Target, payload: CredentialPayload, host: String, port: u16) -> String {
+        let opts = match &t.options {
+            ProtocolOptions::Files(o) => o.clone(),
+            _ => rj_core::FilesOptions::default(),
+        };
+        let title = rj_core::charset::mark_visible(&t.name, false).into_owned();
+        let ep = crate::files::conn::Endpoint {
+            host: host.clone(),
+            port,
+            user: payload.username.clone(),
+            password: std::sync::Arc::new(zeroize::Zeroizing::new(payload.password.0.clone())),
+            key: payload.private_key.as_ref().map(|k| std::sync::Arc::new(zeroize::Zeroizing::new(k.0.clone()))),
+            legacy: self.target_legacy(target),
+            connect_timeout: Duration::from_secs(self.config.connection.connect_timeout_secs as u64),
+            keepalive: Duration::from_secs(self.config.connection.keepalive_secs as u64),
+            opts,
+        };
+        let Some(def) = rj_tunnel::plan(&self.index, target).cloned() else {
+            let card = self.files.open(target, key.clone(), title.clone(), ep, self.known_hosts.clone());
+            return json!({ "files": card, "title": title, "key": key }).to_string();
+        };
+        if ep.opts.scheme == rj_core::FilesScheme::Ftp {
+            return json!({ "error": format!("FTP über den Tunnel „{}“ geht nicht: FTP öffnet für jede Übertragung eine weitere Verbindung, die der Tunnel nicht mitnimmt. Bitte SFTP verwenden oder am Ziel „Kein Tunnel“ wählen.", def.name) }).to_string();
+        }
+        let tspec = match self.tunnel_spec(&def, target) {
+            Ok(s) => s,
+            Err(e) => return json!({ "error": format!("Tunnel „{}“: {e}", def.name) }).to_string(),
+        };
+        let tunnels = self.tunnels.clone();
+        let job = self.jobs.spawn_cancellable(format!("Tunnel „{}“ für {}", def.name, title), move |job, cancel| {
+            let r = tunnels.lock().unwrap_or_else(|e| e.into_inner()).acquire_cancellable(def.id, &tspec, &host, port, &cancel);
+            Box::new(move |app: &mut App, cancelled| match r {
+                Ok(tep) => {
+                    if cancelled {
+                        app.release_tunnel(def.id, host, port);
+                        return Vec::new();
+                    }
+                    let mut ep = ep;
+                    ep.host = tep.host;
+                    ep.port = tep.port;
+                    let card = app.files.open(target, key.clone(), title.clone(), ep, app.known_hosts.clone());
+                    let json = json!({ "files": card, "title": title, "key": key }).to_string();
+                    vec![UiEvent::JobResult { job, kind: "files_opened".into(), target: target.to_string(), json }]
+                }
+                Err(e) => {
+                    if cancelled {
+                        return Vec::new();
+                    }
+                    vec![UiEvent::JobFailed { job, error: format!("Tunnel „{}“: {e}", def.name), hostkey: None }]
+                }
+            })
+        });
+        json!({ "pending": job }).to_string()
     }
 
     /// Öffnet eine Sitzung samt Tab; `tunnel` merkt die Tunnelnutzung.

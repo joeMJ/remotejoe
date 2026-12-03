@@ -19,7 +19,7 @@
 
 namespace
 {
-const char* const kProtocols[] = { "web", "ssh", "rdp", "vnc", "psrp", "telnet", "serial" };
+const char* const kProtocols[] = { "web", "ssh", "rdp", "vnc", "psrp", "telnet", "serial", "files" };
 
 QString protocolLabel(const QString& p)
 {
@@ -31,6 +31,8 @@ QString protocolLabel(const QString& p)
 		return QStringLiteral("Telnet");
 	if (p == QLatin1String("serial"))
 		return QStringLiteral("Konsole (seriell)");
+	if (p == QLatin1String("files"))
+		return QStringLiteral("Dateitransfer");
 	return p.toUpper();
 }
 } // namespace
@@ -255,6 +257,21 @@ void WaysEditor::buildOptions(Row& r, const QJsonObject& o)
 		text("password_selector", "edit.opt.password_selector", false);
 		text("submit_selector", "edit.opt.submit_selector", false);
 		check("ignore_certificate", "edit.opt.ignore_certificate");
+	}
+	else if (p == QLatin1String("files"))
+	{
+		// Dateitransfer als weiterer Weg (z. B. an einem SSH-Ziel): Vorgabe SFTP mit Server, Port und Anmeldeobjekt
+		// des Ziels; eigene Standardverzeichnisse, Übertragungsmodus, Verbindungszahl und Zeichensatz.
+		combo("scheme", "edit.files.protocol", { { "sftp", "edit.files.scheme.sftp" }, { "ftp", "edit.files.scheme.ftp" } }, "sftp");
+		combo("encryption", "edit.files.encryption", { { "tls_if_available", "edit.files.enc.tls_if_available" }, { "tls_required", "edit.files.enc.tls_required" }, { "plain", "edit.files.enc.plain" } }, "tls_if_available");
+		check("anonymous", "edit.files.anonymous");
+		text("local_dir", "edit.files.local_dir", false);
+		text("remote_dir", "edit.files.remote_dir", false);
+		combo("transfer_mode", "edit.files.transfer_mode", { { "default", "edit.files.mode.default" }, { "active", "edit.files.mode.active" }, { "passive", "edit.files.mode.passive" } }, "default");
+		check("limit_connections", "edit.files.limit");
+		text("max_connections", "edit.files.max", true);
+		combo("charset", "edit.files.charset.mode", { { "auto", "edit.files.charset.auto" }, { "utf8", "edit.files.charset.utf8" }, { "custom", "edit.files.charset.custom" } }, "auto");
+		text("charset_name", "edit.files.charset.name", false);
 	}
 	if (f->rowCount() == 0)
 		f->addRow(new QLabel(T("ways.options.none"), r.optBox));

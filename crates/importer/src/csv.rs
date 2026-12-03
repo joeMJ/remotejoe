@@ -104,6 +104,8 @@ fn protocol(kind: &str) -> Option<Protocol> {
         Protocol::Telnet
     } else if k.starts_with("seriell") || k.starts_with("serial") || k.starts_with("konsole") {
         Protocol::Serial
+    } else if crate::files_kind(&k).is_some() || k.starts_with("dateitransfer") {
+        Protocol::Files
     } else {
         return None;
     })
@@ -177,7 +179,7 @@ pub fn read_csv(text: &str) -> Result<SourceDocument, ImportError> {
         };
         let parent = ensure_path(&mut doc, &mut seen, &get("group"), &mut order);
         order += 1;
-        doc.items.push(SourceItem::Connection { id, parent, name, order, protocol: p, host, port: get("port").parse().ok(), credential, credential_ref: None, options: None });
+        doc.items.push(SourceItem::Connection { id, parent, name, order, protocol: p, host, port: get("port").parse().ok(), credential, credential_ref: None, options: crate::source_options(p, &kind) });
     }
     if passwords > 0 {
         doc.warnings.push(format!(

@@ -197,6 +197,9 @@ pub enum Protocol {
     /// Terminal über eine serielle Schnittstelle (Konsolenkabel); `host` ist der Name der Schnittstelle
     /// (`COM3`, `/dev/ttyUSB0`), es gibt keinen Port. Ziele dieses Typs verlangen 0.1.77.
     Serial,
+    /// Dateitransfer über SFTP, FTP oder FTPS (Karte mit lokalem und entferntem Verzeichnis, Warteschlange);
+    /// Optionen in [`FilesOptions`]. Ziele dieses Typs verlangen 0.1.81.
+    Files,
 }
 
 impl Protocol {
@@ -212,6 +215,7 @@ impl Protocol {
             Protocol::Psrp => "PowerShell",
             Protocol::Telnet => "Telnet",
             Protocol::Serial => "Konsole (seriell)",
+            Protocol::Files => "Dateitransfer",
         }
     }
 
@@ -226,6 +230,8 @@ impl Protocol {
             Protocol::Telnet => 23,
             // Keine Netzadresse: der Wert ist bedeutungslos und wird nirgends gezeigt.
             Protocol::Serial => 0,
+            // SFTP; FTP und FTPS: 21 (siehe `Target::effective_port`).
+            Protocol::Files => 22,
         }
     }
 
@@ -240,6 +246,7 @@ impl Protocol {
             Protocol::Psrp => "psrp",
             Protocol::Telnet => "telnet",
             Protocol::Serial => "serial",
+            Protocol::Files => "files",
         }
     }
 
@@ -386,7 +393,10 @@ impl Target {
     }
 
     pub fn effective_port(&self) -> u16 {
-        self.port.unwrap_or_else(|| self.protocol.default_port())
+        self.port.unwrap_or_else(|| match (&self.protocol, &self.options) {
+            (Protocol::Files, ProtocolOptions::Files(o)) => o.default_port(),
+            _ => self.protocol.default_port(),
+        })
     }
 
     pub fn credential_name(&self) -> &str {
@@ -405,6 +415,7 @@ pub enum ProtocolOptions {
     Vnc(VncOptions),
     Web(WebOptions),
     Serial(SerialOptions),
+    Files(FilesOptions),
 }
 
 impl ProtocolOptions {
@@ -575,6 +586,149 @@ impl SerialOptions {
     pub fn summary(&self) -> String {
         let p = match self.parity.as_str() { "even" => 'E', "odd" => 'O', _ => 'N' };
         format!("{} {}{p}{}", self.baud, self.data_bits, self.stop_bits)
+    }
+}
+
+/// Protokoll eines Dateitransfer-Ziels (Reiter Allgemein, Feld „Protokoll“).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilesScheme {
+    /// SFTP - SSH File Transfer Protocol.
+    #[default]
+    Sftp,
+    /// FTP - File Transfer Protocol (Verschlüsselung siehe [`FtpEncryption`]).
+    Ftp,
+}
+
+/// Verschlüsselung bei FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FtpEncryption {
+    /// „Wenn verfügbar, explizites FTP über TLS verwenden“.
+    #[default]
+    TlsIfAvailable,
+    /// „Explizites FTP über TLS erfordern“.
+    TlsRequired,
+    /// „Nur einfaches FTP verwenden (unsicher)“.
+    Plain,
+}
+
+/// Übertragungsmodus bei FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferMode {
+    /// Passiv, bei Fehlschlag der Datenverbindung einmal aktiv.
+    #[default]
+    Default,
+    Active,
+    Passive,
+}
+
+/// Zeichensatz der Dateinamen (nur FTP; SFTP ist immer UTF-8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilesCharset {
+    /// „Automatische Erkennung“: UTF-8, wenn der Server es meldet.
+    #[default]
+    Auto,
+    /// „UTF-8 erzwingen“.
+    Utf8,
+    /// „Benutzerdefinierten Zeichensatz verwenden“ (Name in `charset_name`).
+    Custom,
+}
+
+/// Einstellungen eines Dateitransfer-Ziels bzw. -Zugangswegs. Server, Port und Anmeldeobjekt kommen wie bei allen
+/// Zielen aus dem Ziel; die Einträge der Warteschlange sind reine Daten (Grundlage späterer Makro-Schritte).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesOptions {
+    pub scheme: FilesScheme,
+    #[serde(skip_serializing_if = "is_default")]
+    pub encryption: FtpEncryption,
+    /// Anmeldung ohne Anmeldeobjekt (FTP: Benutzer `anonymous`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub anonymous: bool,
+    /// „Lokales Standard-Verzeichnis“.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub local_dir: String,
+    /// „Standard-Verzeichnis auf Server“.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_dir: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub transfer_mode: TransferMode,
+    /// „Anzahl gleichzeitiger Verbindungen begrenzen“; sonst gilt [`FilesOptions::UNLIMITED`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub limit_connections: bool,
+    pub max_connections: u32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub charset: FilesCharset,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub charset_name: String,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl Default for FilesOptions {
+    fn default() -> Self {
+        FilesOptions {
+            scheme: FilesScheme::Sftp,
+            encryption: FtpEncryption::TlsIfAvailable,
+            anonymous: false,
+            local_dir: String::new(),
+            remote_dir: String::new(),
+            transfer_mode: TransferMode::Default,
+            limit_connections: false,
+            max_connections: 1,
+            charset: FilesCharset::Auto,
+            charset_name: String::new(),
+        }
+    }
+}
+
+impl FilesOptions {
+    /// Gleichzeitige Übertragungen ohne Begrenzung.
+    pub const UNLIMITED: u32 = 2;
+
+    pub fn default_port(&self) -> u16 {
+        match self.scheme {
+            FilesScheme::Sftp => 22,
+            FilesScheme::Ftp => 21,
+        }
+    }
+
+    /// Gleichzeitige Übertragungen der Warteschlange (mindestens 1, höchstens 10).
+    pub fn connections(&self) -> u32 {
+        if self.limit_connections {
+            self.max_connections.clamp(1, 10)
+        } else {
+            Self::UNLIMITED
+        }
+    }
+
+    /// Kurzname für Anzeigen: `SFTP`, `FTP`, `FTPS` (TLS erforderlich) oder `FTP(S)` (TLS, wenn verfügbar).
+    pub fn scheme_label(&self) -> &'static str {
+        match (self.scheme, self.encryption) {
+            (FilesScheme::Sftp, _) => "SFTP",
+            (FilesScheme::Ftp, FtpEncryption::Plain) => "FTP",
+            (FilesScheme::Ftp, FtpEncryption::TlsRequired) => "FTPS",
+            (FilesScheme::Ftp, FtpEncryption::TlsIfAvailable) => "FTP(S)",
+        }
+    }
+
+    /// Prüft die Werte; Fehlertext für die Oberfläche.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.limit_connections && !(1..=10).contains(&self.max_connections) {
+            return Err("Anzahl gleichzeitiger Verbindungen: 1 bis 10".into());
+        }
+        if self.charset == FilesCharset::Custom && self.charset_name.trim().is_empty() {
+            return Err("Bitte einen Zeichensatz angeben (z. B. ISO-8859-15)".into());
+        }
+        if self.anonymous && self.scheme == FilesScheme::Sftp {
+            return Err("Anonyme Anmeldung gibt es nur bei FTP".into());
+        }
+        Ok(())
     }
 }
 

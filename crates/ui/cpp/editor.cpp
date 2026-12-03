@@ -41,6 +41,7 @@ RjHostBackend* PropertiesTab::hostBackend() const
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QCompleter>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QTabWidget>
 #include <QtWidgets/QFontComboBox>
 #include <QtWidgets/QDoubleSpinBox>
 #include <QtWidgets/QSpinBox>
@@ -698,13 +699,15 @@ void PropertiesTab::build()
 	{
 		page(QStringLiteral("organisation"), "edit.cat.organisation", &PropertiesTab::pageOrganisation);
 		page(QStringLiteral("parent"), "edit.cat.parent", &PropertiesTab::pageParent);
-		addAreaHeader(protocolGlyph(proto), proto.toUpper() + QStringLiteral("  (") + rjText(m_backend, "edit.mainway") + QStringLiteral(")"));
+		addAreaHeader(protocolGlyph(proto), (proto == QLatin1String("files") ? QStringLiteral("Dateitransfer") : proto.toUpper()) + QStringLiteral("  (") + rjText(m_backend, "edit.mainway") + QStringLiteral(")"));
 	}
 	page(QStringLiteral("connection"), "edit.cat.connection", &PropertiesTab::pageConnection);
 	page(QStringLiteral("credentials"), "edit.cat.credentials", &PropertiesTab::pageCredentials);
 	// Bereich „Tunnel“ vorerst abgeschaltet: Tunnel lassen sich noch nicht anlegen (pageTunnel bleibt für später).
 	page(QStringLiteral("tasks"), "edit.cat.tasks", &PropertiesTab::pageTasks);
-	page(QStringLiteral("clipboard"), "edit.cat.clipboard", &PropertiesTab::pageClipboard);
+	// Dateitransfer hat keine Zwischenablage (Dateien gehen über die Karte selbst).
+	if (proto != QLatin1String("files"))
+		page(QStringLiteral("clipboard"), "edit.cat.clipboard", &PropertiesTab::pageClipboard);
 	if (target && proto == QLatin1String("rdp"))
 		page(QStringLiteral("shares"), "edit.cat.shares", &PropertiesTab::pageShares);
 	if (target)
@@ -841,7 +844,8 @@ QWidget* PropertiesTab::pageGeneral()
 	}
 	if (m_data.value(QStringLiteral("kind")).toString() == QLatin1String("target"))
 	{
-		f->addRow(rjText(m_backend, "edit.protocol") + QLatin1Char(':'), new QLabel(m_data.value(QStringLiteral("protocol")).toString().toUpper(), w));
+		const QString protoKey = m_data.value(QStringLiteral("protocol")).toString();
+		f->addRow(rjText(m_backend, "edit.protocol") + QLatin1Char(':'), new QLabel(protoKey == QLatin1String("files") ? QStringLiteral("Dateitransfer") : protoKey.toUpper(), w));
 		const QJsonObject p = parse(m_backend->propertiesJson(m_id));
 		f->addRow(rjText(m_backend, "edit.path") + QLatin1Char(':'), new QLabel(p.value(QStringLiteral("path")).toString(), w));
 		if (p.contains(QStringLiteral("snmp")))
@@ -857,6 +861,138 @@ QWidget* PropertiesTab::pageGeneral()
 		}
 	}
 	return w;
+}
+
+/// Dateitransfer: vier Unterreiter mit dem Wortlaut der Vorlage (Allgemein, Erweitert, Übertragungs-Einstellungen,
+/// Zeichensatz). Server und Port wandern aus der Seite in den Reiter „Allgemein“; Benutzer und Passwort sind das
+/// Anmeldeobjekt des Ziels.
+void PropertiesTab::buildFilesOptions(QFormLayout* f, QWidget* w)
+{
+	const QJsonObject o = m_data.value(QStringLiteral("options")).toObject();
+	auto* tabs = new QTabWidget(w);
+	tabs->setObjectName(QStringLiteral("filesTabs"));
+	auto page = [&](const char* title) {
+		auto* pw = new QWidget(tabs);
+		auto* pf = new QFormLayout(pw);
+		tabs->addTab(pw, rjText(m_backend, title));
+		return pf;
+	};
+	QFormLayout* general = page("edit.files.tab.general");
+	QFormLayout* advanced = page("edit.files.tab.advanced");
+	QFormLayout* transfer = page("edit.files.tab.transfer");
+	QFormLayout* charset = page("edit.files.tab.charset");
+	auto combo = [&](QFormLayout* into, const char* key, const char* label, const QList<QPair<const char*, const char*>>& items, const char* def) {
+		auto* cb = new QComboBox(w);
+		for (const auto& it : items)
+			cb->addItem(rjText(m_backend, it.second), QString::fromLatin1(it.first));
+		cb->setCurrentIndex(qMax(0, cb->findData(o.value(QString::fromLatin1(key)).toString(QString::fromLatin1(def)))));
+		track(cb, QStringLiteral("options"));
+		into->addRow(rjText(m_backend, label), cb);
+		m_opts.insert(QString::fromLatin1(key), cb);
+		return cb;
+	};
+	auto text = [&](QFormLayout* into, const char* key, const char* label, bool numeric, QWidget* extra = nullptr) {
+		const QJsonValue v = o.value(QString::fromLatin1(key));
+		auto* e = new QLineEdit(v.isDouble() ? QString::number(v.toInteger()) : v.toString(), w);
+		e->setProperty("numeric", numeric);
+		track(e, QStringLiteral("options"));
+		if (extra)
+		{
+			auto* row = new QWidget(w);
+			auto* h = new QHBoxLayout(row);
+			h->setContentsMargins(0, 0, 0, 0);
+			h->addWidget(e, 1);
+			h->addWidget(extra);
+			into->addRow(rjText(m_backend, label), row);
+		}
+		else
+			into->addRow(rjText(m_backend, label), e);
+		m_opts.insert(QString::fromLatin1(key), e);
+		return e;
+	};
+	auto check = [&](QFormLayout* into, const char* key, const char* label) {
+		auto* c = new QCheckBox(rjText(m_backend, label), w);
+		c->setChecked(o.value(QString::fromLatin1(key)).toBool());
+		track(c, QStringLiteral("options"));
+		into->addRow(QString(), c);
+		m_opts.insert(QString::fromLatin1(key), c);
+		return c;
+	};
+	auto hint = [&](QFormLayout* into, const char* key) {
+		auto* l = new QLabel(rjText(m_backend, key), w);
+		l->setWordWrap(true);
+		l->setObjectName(QStringLiteral("rjMuted"));
+		into->addRow(QString(), l);
+		return l;
+	};
+	// Allgemein: Protokoll, Server, Port, Verschlüsselung, Anonym.
+	QComboBox* scheme = combo(general, "scheme", "edit.files.protocol", { { "sftp", "edit.files.scheme.sftp" }, { "ftp", "edit.files.scheme.ftp" } }, "sftp");
+	auto move = [&](QWidget* field, const QString& label) {
+		if (!field)
+			return;
+		const QFormLayout::TakeRowResult r = f->takeRow(field);
+		QWidget* lw = r.labelItem ? r.labelItem->widget() : nullptr;
+		delete r.labelItem;
+		delete r.fieldItem;
+		if (lw)
+		{
+			if (auto* ql = qobject_cast<QLabel*>(lw); ql && !label.isEmpty())
+				ql->setText(label);
+			general->addRow(lw, field);
+		}
+		else
+			general->addRow(QString(), field);
+	};
+	move(m_host, rjText(m_backend, "edit.files.server"));
+	move(m_hostWarn, QString());
+	move(m_errors.value(QStringLiteral("host")), QString());
+	move(m_port, QString());
+	move(m_errors.value(QStringLiteral("port")), QString());
+	QComboBox* enc = combo(general, "encryption", "edit.files.encryption",
+	                       { { "tls_if_available", "edit.files.enc.tls_if_available" }, { "tls_required", "edit.files.enc.tls_required" }, { "plain", "edit.files.enc.plain" } }, "tls_if_available");
+	QCheckBox* anon = check(general, "anonymous", "edit.files.anonymous");
+	hint(general, "edit.files.login.hint");
+	m_errors.insert(QStringLiteral("files"), errorLabel(w));
+	general->addRow(QString(), m_errors.value(QStringLiteral("files")));
+	// Erweitert: Standardverzeichnisse.
+	auto* browse = new QPushButton(rjText(m_backend, "edit.files.browse"), w);
+	QLineEdit* localDir = text(advanced, "local_dir", "edit.files.local_dir", false, browse);
+	connect(browse, &QPushButton::clicked, this, [this, localDir] {
+		const QString d = QFileDialog::getExistingDirectory(this, rjText(m_backend, "edit.files.local_dir"), localDir->text().isEmpty() ? QDir::homePath() : localDir->text());
+		if (d.isEmpty())
+			return;
+		localDir->setText(QDir::toNativeSeparators(d));
+		markDirty(QStringLiteral("options"), localDir);
+	});
+	text(advanced, "remote_dir", "edit.files.remote_dir", false)->setPlaceholderText(QStringLiteral("/"));
+	// Übertragungs-Einstellungen.
+	QComboBox* mode = combo(transfer, "transfer_mode", "edit.files.transfer_mode", { { "default", "edit.files.mode.default" }, { "active", "edit.files.mode.active" }, { "passive", "edit.files.mode.passive" } }, "default");
+	hint(transfer, "edit.files.mode.hint");
+	QCheckBox* limit = check(transfer, "limit_connections", "edit.files.limit");
+	QLineEdit* max = text(transfer, "max_connections", "edit.files.max", true);
+	max->setMaximumWidth(70);
+	if (max->text().isEmpty())
+		max->setText(QStringLiteral("1"));
+	hint(transfer, "edit.files.limit.hint");
+	// Zeichensatz.
+	QComboBox* cs = combo(charset, "charset", "edit.files.charset.mode", { { "auto", "edit.files.charset.auto" }, { "utf8", "edit.files.charset.utf8" }, { "custom", "edit.files.charset.custom" } }, "auto");
+	QLineEdit* csName = text(charset, "charset_name", "edit.files.charset.name", false);
+	csName->setPlaceholderText(QStringLiteral("ISO-8859-15"));
+	hint(charset, "edit.files.charset.hint");
+	// Abhängigkeiten: FTP-Felder nur bei FTP, Port-Vorgabe je Protokoll, Verbindungszahl nur mit Begrenzung.
+	auto sync = [this, scheme, enc, anon, mode, cs, csName, limit, max] {
+		const bool ftp = scheme->currentData().toString() == QLatin1String("ftp");
+		for (QWidget* x : { static_cast<QWidget*>(enc), static_cast<QWidget*>(anon), static_cast<QWidget*>(mode), static_cast<QWidget*>(cs) })
+			x->setEnabled(ftp);
+		csName->setEnabled(ftp && cs->currentData().toString() == QLatin1String("custom"));
+		max->setEnabled(limit->isChecked());
+		m_port->setPlaceholderText(rjText(m_backend, "edit.port.default").arg(ftp ? 21 : 22));
+	};
+	for (QComboBox* c : { scheme, cs })
+		connect(c, &QComboBox::currentIndexChanged, this, sync);
+	connect(limit, &QCheckBox::toggled, this, sync);
+	sync();
+	f->addRow(tabs);
 }
 
 QWidget* PropertiesTab::pageConnection()
@@ -929,6 +1065,8 @@ QWidget* PropertiesTab::pageConnection()
 			for (QWidget* x : { static_cast<QWidget*>(m_port), static_cast<QWidget*>(m_errors.value(QStringLiteral("port"))) })
 				f->setRowVisible(x, false);
 		}
+		if (proto == QLatin1String("files"))
+			buildFilesOptions(f, w);
 		if (proto == QLatin1String("web"))
 		{
 			// Bei Web genügt die Adresse (URL); Host und Port werden daraus abgeleitet.
@@ -3482,7 +3620,7 @@ BulkAddTab::BulkAddTab(RjBackend* backend, const QString& parentId, QWidget* par
 	top->addLayout(f, 3);
 	m_kind = new QComboBox(left);
 	m_kind->setObjectName(QStringLiteral("bulkKind"));
-	for (const char* k : { "rdp", "ssh", "vnc", "web", "proxmox", "hyperv", "psrp", "telnet", "serial" })
+	for (const char* k : { "rdp", "ssh", "vnc", "web", "proxmox", "hyperv", "psrp", "telnet", "serial", "files" })
 		m_kind->addItem(rjText(backend, (QByteArray("add.") + k).constData()).remove(QLatin1Char('&')), QString::fromLatin1(k));
 	auto* kl = new QLabel(rjText(backend, "bulk.kind"), left);
 	kl->setBuddy(m_kind);
@@ -5085,7 +5223,7 @@ QString PropertiesTab::protocolGlyph(const QString& protocol)
 		{ QStringLiteral("vnc"), QStringLiteral("desktop") }, { QStringLiteral("web"), QStringLiteral("globe") },
 		{ QStringLiteral("psrp"), QStringLiteral("code") }, { QStringLiteral("proxmox"), QStringLiteral("cubes") },
 		{ QStringLiteral("hyperv"), QStringLiteral("layer-group") }, { QStringLiteral("telnet"), QStringLiteral("keyboard") },
-		{ QStringLiteral("serial"), QStringLiteral("plug") },
+		{ QStringLiteral("serial"), QStringLiteral("plug") }, { QStringLiteral("files"), QStringLiteral("arrow-right-arrow-left") },
 	};
 	return map.value(protocol, QStringLiteral("plug"));
 }

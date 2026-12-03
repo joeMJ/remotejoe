@@ -13,6 +13,29 @@ pub mod xml;
 
 use rj_core::{Protocol, Secret};
 
+/// Dateitransfer-Typen anderer Programme (FTP, FTPS, SFTP, SCP …): Optionen mit dem passenden
+/// Protokoll, sonst `None`. SCP-Verbindungen laufen bei uns über SFTP.
+pub(crate) fn files_kind(kind: &str) -> Option<rj_core::FilesOptions> {
+    let k = kind.trim().to_ascii_lowercase();
+    let mut o = rj_core::FilesOptions::default();
+    if k.contains("sftp") || k.contains("scp") {
+        o.scheme = rj_core::FilesScheme::Sftp;
+    } else if k.contains("ftps") {
+        o.scheme = rj_core::FilesScheme::Ftp;
+        o.encryption = rj_core::FtpEncryption::TlsRequired;
+    } else if k.contains("ftp") || k.contains("filetransfer") {
+        o.scheme = if k.contains("filetransfer") { rj_core::FilesScheme::Sftp } else { rj_core::FilesScheme::Ftp };
+    } else {
+        return None;
+    }
+    Some(o)
+}
+
+/// Optionen einer importierten Verbindung: bei Dateitransfer aus dem Typnamen der Quelle.
+pub(crate) fn source_options(p: Protocol, kind: &str) -> Option<rj_core::ProtocolOptions> {
+    (p == Protocol::Files).then(|| rj_core::ProtocolOptions::Files(files_kind(kind).unwrap_or_default()))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
     #[error("Datei: {0}")]

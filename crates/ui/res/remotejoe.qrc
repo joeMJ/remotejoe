@@ -48,6 +48,7 @@
     <file alias="file-circle-plus.svg">fa/file-circle-plus.svg</file>
     <file alias="file-export.svg">fa/file-export.svg</file>
     <file alias="file-import.svg">fa/file-import.svg</file>
+    <file alias="folder-plus.svg">fa/folder-plus.svg</file>
     <file alias="folder-tree.svg">fa/folder-tree.svg</file>
     <file alias="gear.svg">fa/gear.svg</file>
     <file alias="gift.svg">fa/gift.svg</file>
@@ -125,6 +126,7 @@
     <file alias="up-down-left-right.svg">fa/up-down-left-right.svg</file>
     <file alias="up-right-and-down-left-from-center.svg">fa/up-right-and-down-left-from-center.svg</file>
     <file alias="up-right-from-square.svg">fa/up-right-from-square.svg</file>
+    <file alias="upload.svg">fa/upload.svg</file>
     <file alias="user-check.svg">fa/user-check.svg</file>
     <file alias="user-gear.svg">fa/user-gear.svg</file>
     <file alias="user-group.svg">fa/user-group.svg</file>
