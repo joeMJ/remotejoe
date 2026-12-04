@@ -11,6 +11,9 @@
 #include <QtCore/QList>
 #include <QtGui/QIcon>
 #include <QtCore/QJsonObject>
+#include <QtCore/QEvent>
+#include <QtGui/QFocusEvent>
+#include <QtCore/QTimer>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QCompleter>
 #include <QtWidgets/QLineEdit>
@@ -26,12 +29,70 @@ class QVBoxLayout;
 
 namespace rjui
 {
+/// Hilfsfilter für [`searchable`]: Klick oder Fokus öffnet die Liste aller Einträge (Suchliste), Tippen filtert sie.
+class RjSearchComboFilter : public QObject
+{
+public:
+	explicit RjSearchComboFilter(QComboBox* c)
+	  : QObject(c)
+	  , m_c(c)
+	{
+	}
+	static void showAll(QComboBox* c)
+	{
+		if (QCompleter* k = c->completer())
+		{
+			k->setCompletionPrefix(QString());
+			k->complete();
+		}
+	}
+	bool eventFilter(QObject* o, QEvent* e) override
+	{
+		// Fokus per Maus oder Tab: Text markieren (Tippen ersetzt ihn); nur ein Mausklick öffnet die Suchliste, damit
+		// sie nicht beim Öffnen eines Fensters von selbst aufklappt.
+		if (o == m_c->lineEdit() && e->type() == QEvent::FocusIn)
+		{
+			const Qt::FocusReason why = static_cast<QFocusEvent*>(e)->reason();
+			if (why == Qt::MouseFocusReason || why == Qt::TabFocusReason || why == Qt::BacktabFocusReason)
+			{
+				QComboBox* c = m_c;
+				QTimer::singleShot(0, c, [c] { c->lineEdit()->selectAll(); });
+			}
+		}
+		if (o == m_c->lineEdit() && e->type() == QEvent::MouseButtonRelease)
+		{
+			QComboBox* c = m_c;
+			QTimer::singleShot(0, c, [c] {
+				c->lineEdit()->selectAll();
+				showAll(c);
+			});
+		}
+		// Klick auf den Pfeil: statt der normalen Liste die Suchliste (die gewöhnliche Liste filtert nicht).
+		if (o == m_c && e->type() == QEvent::MouseButtonPress)
+		{
+			m_c->lineEdit()->setFocus(Qt::MouseFocusReason);
+			m_c->lineEdit()->selectAll();
+			showAll(m_c);
+			return true;
+		}
+		return false;
+	}
+
+private:
+	QComboBox* m_c;
+};
+
 /// Auswahlliste mit Suche: Tippen filtert die Einträge nach Teilwörtern, ohne Groß- und Kleinschreibung; gewählt wird
 /// nur ein vorhandener Eintrag (unbekannter Text springt auf die Auswahl zurück).
 inline void searchable(QComboBox* c)
 {
 	c->setEditable(true);
 	c->setInsertPolicy(QComboBox::NoInsert);
+	c->lineEdit()->setPlaceholderText(QStringLiteral("Tippen zum Suchen"));
+	c->setToolTip(QStringLiteral("Tippen zum Suchen: zeigt nur Einträge, die das Getippte enthalten."));
+	auto* f = new RjSearchComboFilter(c);
+	c->installEventFilter(f);
+	c->lineEdit()->installEventFilter(f);
 	if (QCompleter* k = c->completer())
 	{
 		k->setFilterMode(Qt::MatchContains);

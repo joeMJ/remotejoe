@@ -1,8 +1,11 @@
+## 0.1.84 – Suche in den Auswahlfeldern verständlicher
+
+- Auswahl von Anmeldeobjekten: Ein Klick ins Feld zeigt die Liste aller Einträge; Tippen filtert sie nach Teilen des Namens. Im leeren Feld steht „Tippen zum Suchen“.
+
 ## 0.1.83 – Suche in der Anmeldeauswahl, Zertifikate für Erweiterungen
 
-- Anmeldeobjekte: Die Auswahl in den Eigenschaften eines Ziels und bei den Zugangswegen lässt sich durchsuchen – Tippen filtert die Liste nach Teilen des Namens. Die Freigaben für Claude (MCP) haben ein Suchfeld.
+- Anmeldeobjekte: Die Auswahl in den Eigenschaften eines Ziels und bei den Zugangswegen lässt sich durchsuchen – Tippen filtert die Liste nach Teilen des Namens.
 - Schlüssel und Zertifikate prüfen: neuer Schalter „Zugriffe der Erweiterungen mitprüfen“. Er übernimmt die HTTPS-Zertifikate auch für Erweiterungen, die sie getrennt vom Browser speichern; nach einem Umzug der Schlüsseldatenbank fragen sie dann nicht mehr einzeln nach.
-- Baum: eigenes Symbol für Funkstrecken, wenn eine Erweiterung sie als solche meldet.
 
 ## 0.1.82 – Zugangsdaten kopieren, sichtbare Statusmeldungen, erste Fassung für macOS
 
