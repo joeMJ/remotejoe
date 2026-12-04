@@ -161,7 +161,13 @@ fn pack_plugin(lib: &Path, manifest: &Path, platform: &str, out: &Path, opts: &[
     let (key_path, pub_path) = key_paths(&rest)?;
     let sk = signing_key(&key_path, &pub_path)?;
     let id = &m.id;
-    let lib_name = if platform.starts_with("windows") { format!("rj_{id}_plugin.dll") } else { format!("librj_{id}_plugin.so") };
+    let lib_name = if platform.starts_with("windows") {
+        format!("rj_{id}_plugin.dll")
+    } else if platform.starts_with("macos") {
+        format!("librj_{id}_plugin.dylib")
+    } else {
+        format!("librj_{id}_plugin.so")
+    };
     let data = fs::read(lib).map_err(|e| UpdateError::Url(format!("{}: {e}", lib.display())))?;
     let stage = tempfile::tempdir()?;
     fs::write(stage.path().join(&lib_name), &data)?;

@@ -11,6 +11,10 @@
 #include <QtCore/QList>
 #include <QtGui/QIcon>
 #include <QtCore/QJsonObject>
+#include <QtWidgets/QComboBox>
+#include <QtWidgets/QCompleter>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QListWidget>
 
 #include <functional>
 
@@ -22,6 +26,40 @@ class QVBoxLayout;
 
 namespace rjui
 {
+/// Auswahlliste mit Suche: Tippen filtert die Einträge nach Teilwörtern, ohne Groß- und Kleinschreibung; gewählt wird
+/// nur ein vorhandener Eintrag (unbekannter Text springt auf die Auswahl zurück).
+inline void searchable(QComboBox* c)
+{
+	c->setEditable(true);
+	c->setInsertPolicy(QComboBox::NoInsert);
+	if (QCompleter* k = c->completer())
+	{
+		k->setFilterMode(Qt::MatchContains);
+		k->setCaseSensitivity(Qt::CaseInsensitive);
+		k->setCompletionMode(QCompleter::PopupCompletion);
+	}
+	QObject::connect(c->lineEdit(), &QLineEdit::editingFinished, c, [c] {
+		const int i = c->findText(c->currentText(), Qt::MatchFixedString);
+		if (i >= 0)
+			c->setCurrentIndex(i);
+		else
+			c->setEditText(c->itemText(c->currentIndex()));
+	});
+}
+
+/// Suchfeld über einer Liste: blendet Einträge aus, deren Text das Gesuchte nicht enthält (Häkchen bleiben erhalten).
+inline QLineEdit* listFilter(QListWidget* list, const QString& placeholder, QWidget* parent)
+{
+	auto* e = new QLineEdit(parent);
+	e->setPlaceholderText(placeholder);
+	e->setClearButtonEnabled(true);
+	QObject::connect(e, &QLineEdit::textChanged, list, [list](const QString& s) {
+		for (int i = 0; i < list->count(); ++i)
+			list->item(i)->setHidden(!s.trimmed().isEmpty() && !list->item(i)->text().contains(s.trimmed(), Qt::CaseInsensitive));
+	});
+	return e;
+}
+
 /// Karte mit abgerundetem Rahmen; `inner` erhält das innere Layout.
 QFrame* card(QWidget* parent, QVBoxLayout** inner);
 /// Abschnittsüberschrift in Großbuchstaben, gedämpft.

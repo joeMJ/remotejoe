@@ -122,6 +122,7 @@ impl DeviceInfo {
             "ap" => "ap",
             "gateway" => "gateway",
             "router" => "router",
+            "radiolink" => "radiolink",
             _ => "device",
         }
     }

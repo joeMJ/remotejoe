@@ -1457,6 +1457,7 @@ QWidget* PropertiesTab::pageCredentials()
 			auto* row = new QHBoxLayout;
 			m_login = new QComboBox(m_loginBox);
 			m_login->setObjectName(QStringLiteral("loginCombo"));
+			rjui::searchable(m_login);
 			for (const QJsonValue& e : c.value(QStringLiteral("logins")).toArray())
 			{
 				const QJsonObject o = e.toObject();
@@ -4644,13 +4645,21 @@ CertCheckTab::CertCheckTab(RjBackend* backend, const QStringList& ids, QWidget* 
 	m_accept = new QPushButton(T("certcheck.accept"), this);
 	m_again = new QPushButton(T("certcheck.again"), this);
 	auto* close = new QPushButton(T("certcheck.close"), this);
+	m_ext = new QCheckBox(T("certcheck.extensions"), this);
+	m_ext->setObjectName(QStringLiteral("certcheckExtensions"));
+	m_ext->setToolTip(T("certcheck.extensions.tip"));
 	row->addWidget(m_accept);
 	row->addWidget(m_again);
+	row->addWidget(m_ext);
 	row->addStretch(1);
 	row->addWidget(close);
 	lay->addLayout(row);
 	connect(m_accept, &QPushButton::clicked, this, &CertCheckTab::acceptNew);
 	connect(m_again, &QPushButton::clicked, this, &CertCheckTab::start);
+	connect(m_ext, &QCheckBox::toggled, this, [this] {
+		if (m_again->isEnabled())
+			start();
+	});
 	connect(close, &QPushButton::clicked, this, &ToolTab::closeRequested);
 	start();
 }
@@ -4664,7 +4673,7 @@ void CertCheckTab::start()
 {
 	m_table->setRowCount(0);
 	m_accept->setEnabled(false);
-	const QJsonObject r = parse(edit({ { QStringLiteral("op"), QStringLiteral("cert_check_start") }, { QStringLiteral("ids"), QJsonArray::fromStringList(m_ids) } }));
+	const QJsonObject r = parse(edit({ { QStringLiteral("op"), QStringLiteral("cert_check_start") }, { QStringLiteral("ids"), QJsonArray::fromStringList(m_ids) }, { QStringLiteral("extensions"), m_ext && m_ext->isChecked() } }));
 	if (r.contains(QStringLiteral("error")))
 	{
 		m_state->setText(r.value(QStringLiteral("error")).toString());

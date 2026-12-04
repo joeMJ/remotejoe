@@ -41,6 +41,9 @@ pub struct ProbeSpec {
     /// Zusätzliche Prüfung (SSH auf Port 22 bei RDP- und PowerShell-Zielen, für „Inventar abfragen“):
     /// antwortet dort niemand, entfällt die Zeile.
     pub extra: bool,
+    /// HTTPS-Zertifikat für die Zugriffe der Erweiterungen (HTTPS-Tickets des Kerns, `https-zertifikate.json`)
+    /// statt für das Browserprofil.
+    pub ticket: bool,
 }
 
 /// Wo gespeichert und nachgesehen wird (im Betrieb der Datenordner; in Tests eigene Orte).
@@ -88,6 +91,8 @@ pub enum SaveData {
     Web { profile: PathBuf, host: String, der: Vec<u8> },
     /// Proxmox: `host:port → fp` in `proxmox-zertifikate.json`.
     Proxmox { key: String, fp: String },
+    /// Zugriffe der Erweiterungen: `host:port → fp` in `https-zertifikate.json`.
+    Ticket { key: String, fp: String },
 }
 
 #[derive(Debug, Clone)]
@@ -217,8 +222,9 @@ async fn probe_ssh(spec: ProbeSpec, known: Option<&KnownHosts>) -> CheckRow {
 }
 
 fn probe_blocking(spec: ProbeSpec, stores: &Stores, roots: Option<Arc<rustls::RootCertStore>>) -> CheckRow {
-    let kind = kind_of(spec.protocol);
+    let kind = if spec.ticket { "HTTPS-Zertifikat (Erweiterungen)" } else { kind_of(spec.protocol) };
     let r = match spec.protocol {
+        _ if spec.ticket => probe_ticket(&spec, stores),
         Protocol::Rdp => probe_rdp(&spec, stores),
         Protocol::Vnc => probe_vnc(&spec, stores),
         Protocol::Web => probe_web(&spec, stores, roots),
@@ -514,6 +520,25 @@ fn probe_proxmox(spec: &ProbeSpec, stores: &Stores) -> Probed {
     Ok((fp.clone(), state, SaveData::Proxmox { key, fp }))
 }
 
+fn ticket_known(stores: &Stores) -> BTreeMap<String, String> {
+    stores.file("https-zertifikate.json").and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// HTTPS-Zertifikat für die Zugriffe der Erweiterungen: Abdruck wie die HTTPS-Tickets (SHA-256 des Serverzertifikats),
+/// verglichen mit `https-zertifikate.json`. Anerkannte Zertifikate zählen hier nicht – die Tickets verlangen den Abdruck.
+fn probe_ticket(spec: &ProbeSpec, stores: &Stores) -> Probed {
+    let sock = connect(&spec.host, spec.port)?;
+    let (der, _) = tls_certificate(sock, &spec.host, None)?;
+    let fp = rj_proxmox::net::fingerprint(&der);
+    let key = format!("{}:{}", spec.host, spec.port);
+    let state = match ticket_known(stores).get(&key) {
+        Some(o) if *o == fp => CheckState::Known,
+        Some(o) => CheckState::Changed { previous: o.clone() },
+        None => CheckState::New,
+    };
+    Ok((fp.clone(), state, SaveData::Ticket { key, fp }))
+}
+
 // ---------------------------------------------------------------- Speichern
 
 /// Speichert alle neuen Zeilen. Gibt (gespeichert, Fehlermeldungen) zurück; gespeicherte Zeilen
@@ -533,6 +558,7 @@ pub fn accept_new_with_progress(rows: &mut [CheckRow], stores: &Stores, progress
     let mut vnc: Vec<(usize, (String, String))> = Vec::new();
     let mut web: BTreeMap<PathBuf, Vec<(usize, String, Vec<u8>)>> = BTreeMap::new();
     let mut prox: Vec<(usize, String, String)> = Vec::new();
+    let mut tickets: Vec<(usize, String, String)> = Vec::new();
     let mut done: Vec<(usize, Result<(), String>)> = Vec::new();
     for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.state == CheckState::New) {
         match &r.save {
@@ -545,6 +571,7 @@ pub fn accept_new_with_progress(rows: &mut [CheckRow], stores: &Stores, progress
             SaveData::Vnc { id, fp } => vnc.push((i, (id.clone(), fp.clone()))),
             SaveData::Web { profile, host, der } => web.entry(profile.clone()).or_default().push((i, host.clone(), der.clone())),
             SaveData::Proxmox { key, fp } => prox.push((i, key.clone(), fp.clone())),
+            SaveData::Ticket { key, fp } => tickets.push((i, key.clone(), fp.clone())),
         }
     }
     if !ssh.is_empty() {
@@ -586,6 +613,20 @@ pub fn accept_new_with_progress(rows: &mut [CheckRow], stores: &Stores, progress
         done.extend(prox.iter().map(|(i, ..)| (*i, res.clone())));
         tick(prox.len());
     }
+    if !tickets.is_empty() {
+        let res = match stores.file("https-zertifikate.json") {
+            Some(p) => {
+                let mut k = ticket_known(stores);
+                for (_, key, fp) in &tickets {
+                    k.insert(key.clone(), fp.clone());
+                }
+                save_file(&p, &serde_json::to_vec_pretty(&k).unwrap_or_default())
+            }
+            None => Err("kein Datenordner".into()),
+        };
+        done.extend(tickets.iter().map(|(i, ..)| (*i, res.clone())));
+        tick(tickets.len());
+    }
     let mut saved = 0;
     let mut errors = Vec::new();
     done.sort_by_key(|(i, _)| *i);
@@ -613,7 +654,7 @@ mod tests {
     use super::*;
 
     fn spec(protocol: Protocol, host: &str, port: u16) -> ProbeSpec {
-        ProbeSpec { target: Uuid::new_v4(), name: "t".into(), protocol, host: host.into(), port, legacy: false, options_json: String::new(), skip: None, extra: false }
+        ProbeSpec { target: Uuid::new_v4(), name: "t".into(), protocol, host: host.into(), port, legacy: false, options_json: String::new(), skip: None, extra: false, ticket: false }
     }
 
     fn stores(dir: &Path) -> Stores {
@@ -869,6 +910,39 @@ mod tests {
         assert_eq!(proxmox_known(&s).get(&format!("127.0.0.1:{port}")), Some(&fp));
         let rows = run(rt.handle(), specs(), Default::default(), s.clone());
         assert_eq!((rows[0].state.clone(), rows[1].state.clone()), (CheckState::Known, CheckState::Known));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Zugriffe der Erweiterungen: gleicher Abdruck wie die HTTPS-Tickets, gespeichert in `https-zertifikate.json`.
+    #[test]
+    fn extension_https_certificates_go_to_the_ticket_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((mut child, port, fp)) = tls_server(dir.path()) else {
+            eprintln!("ÜBERSPRUNGEN: openssl fehlt");
+            return;
+        };
+        let rt = rt();
+        let data = tempfile::tempdir().unwrap();
+        let s = stores(data.path());
+        let mut t = spec(Protocol::Web, "127.0.0.1", port);
+        t.ticket = true;
+        let mut rows = run(rt.handle(), vec![t.clone()], Default::default(), s.clone());
+        // Windows/macOS: openssl s_server antwortet dort im Testprozess nicht zuverlässig (wie beim Test oben); dann
+        // nichts prüfbar.
+        if (cfg!(windows) || cfg!(target_os = "macos")) && matches!(rows[0].state, CheckState::Unreachable(_)) {
+            eprintln!("ÜBERSPRUNGEN (Windows/macOS): Prüfserver nicht erreichbar: {:?}", rows[0].state);
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        assert_eq!(rows[0].kind, "HTTPS-Zertifikat (Erweiterungen)");
+        assert_eq!(rows[0].state, CheckState::New, "{:?}", rows[0].state);
+        assert_eq!(rows[0].fingerprint, fp);
+        assert_eq!(accept_new(&mut rows, &s).0, 1);
+        assert_eq!(ticket_known(&s).get(&format!("127.0.0.1:{port}")), Some(&fp));
+        let rows = run(rt.handle(), vec![t], Default::default(), s.clone());
+        assert_eq!(rows[0].state, CheckState::Known);
         let _ = child.kill();
         let _ = child.wait();
     }

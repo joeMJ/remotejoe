@@ -207,6 +207,7 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 		{ "controller", "wifi", "#00897b" },
 		{ "switch", "network-wired", "#00695c" },
 		{ "router", "route", "#00695c" },
+		{ "radiolink", "signal", "#00695c" },
 		{ "site", "building", "#6d4c41" },
 		{ "sitegroup", "city", "#6d4c41" },
 		{ "tplfolder", "r-clone", "#5c6bc0" },
@@ -325,6 +326,7 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 		                         : device == QLatin1String("switch")                                           ? QStringLiteral("switch")
 		                         : device == QLatin1String("controller")                                       ? QStringLiteral("controller")
 		                         : device == QLatin1String("router")                                           ? QStringLiteral("router")
+		                         : device == QLatin1String("radiolink")                                        ? QStringLiteral("radiolink")
 		                         : n.value(QStringLiteral("multi")).toBool()                                ? QStringLiteral("multi")
 		                                                                                                    : n.value(QStringLiteral("protocol")).toString();
 		item->setData(iconKind, RoleIconKind);

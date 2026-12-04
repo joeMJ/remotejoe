@@ -467,6 +467,8 @@ private:
 	QLabel* m_state;
 	QPushButton* m_accept;
 	QPushButton* m_again;
+	/// Zugriffe der Erweiterungen (HTTPS-Tickets) mitprüfen.
+	QCheckBox* m_ext = nullptr;
 	/// Fortschritt „n von x geprüft“ während der Prüfung.
 	QTimer* m_acceptProgress = nullptr;
 	QTimer* m_progress = nullptr;

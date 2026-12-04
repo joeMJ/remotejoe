@@ -438,6 +438,7 @@ QWidget* SettingsTab::pageMcp()
 	v->addWidget(hint(rjPluginText(m_backend, "settings.mcp.logins.hint"), w));
 	m_mcpLogins = new QListWidget(w);
 	m_mcpLogins->setMinimumHeight(100);
+	v->addWidget(rjui::listFilter(m_mcpLogins, T("settings.mcp.logins.search"), w));
 	v->addWidget(m_mcpLogins);
 	v->addWidget(rjui::section(T("settings.mcp.setup"), w));
 	m_mcpConfig = hint(QString(), w);

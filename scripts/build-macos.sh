@@ -219,11 +219,28 @@ LEAK_NEW="$(sed -n "s/^LEAK_NEW_RE='\(.*\)'\$/\1/p" "$PUB")"
 [ -n "$LEAK" ] && [ -n "$LEAK_NEW" ] || fehler "Leck-Muster in tools/publish-github.sh nicht gefunden"
 # grep muss \b als Wortgrenze verstehen, sonst greifen die Adressmuster nicht.
 printf 'ab cd\n' | grep -qE '\bcd\b' || fehler "grep versteht \\b nicht"
+# Gegenprobe: eine Adresse, die die Muster treffen, in UTF-16LE muss der Auszug finden, sonst prüft das Skript diese
+# Texte nicht. Die Adresse entsteht erst hier, damit sie nicht wörtlich in dieser Datei steht.
+printf 'Gegenprobe %s.%s' 10 1.2.3 | iconv -f UTF-8 -t UTF-16LE > "$STAGE/gegenprobe.bin"
+python3 - "$STAGE/gegenprobe.bin" <<'PY' | grep -qiE -- "$LEAK_NEW" || fehler "Gegenprobe gescheitert: UTF-16-Texte werden nicht erkannt"
+import re, sys
+data = open(sys.argv[1], "rb").read()
+for m in re.finditer(rb"(?:[\x20-\x7e]\x00){4,}", data):
+    print(m.group().decode("utf-16-le"))
+PY
 
 # Prüft eine Datei; gibt Treffer aus und liefert 1 bei Treffer. Bricht ab, wenn grep nicht arbeiten kann.
 pruefe_datei() {
     local f="$1" name="$2" t="$STAGE/pruef-strings.txt" rc hit=0 pat
     strings -a "$f" > "$t" 2>/dev/null || fehler "strings fehlgeschlagen: $name"
+    # Texte in UTF-16 (Qt legt Oberflächentexte so ab); Apples strings kennt dafür keine Option.
+    python3 - "$f" >> "$t" <<'PY' || fehler "UTF-16-Auszug fehlgeschlagen: $name"
+import re, sys
+data = open(sys.argv[1], "rb").read()
+for enc, pat in (("utf-16-le", rb"(?:[\x20-\x7e]\x00){4,}"), ("utf-16-be", rb"(?:\x00[\x20-\x7e]){4,}")):
+    for m in re.finditer(pat, data):
+        print(m.group().decode(enc))
+PY
     for pat in "${PATTERNS[@]}"; do
         [ -n "$pat" ] || continue
         rc=0; grep -qF -- "$pat" "$t" || rc=$?

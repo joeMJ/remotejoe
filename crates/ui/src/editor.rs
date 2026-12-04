@@ -2323,6 +2323,7 @@ impl App {
                     options_json: self.options_json(t),
                     skip: tunnel.then(|| "Verbindung über einen Tunnel – wird nicht direkt geprüft".to_string()),
                     extra: false,
+                    ticket: false,
                 });
             }
             // HTTPS-Dienste des Geräts: offen laut Dienstprüfung der Übersicht (443, 4343, 8443), bei einem erkannten
@@ -2359,6 +2360,7 @@ impl App {
                     options_json: self.options_json(&v),
                     skip: tunnel.then(|| "Verbindung über einen Tunnel – wird nicht direkt geprüft".to_string()),
                     extra: true,
+                    ticket: false,
                 });
             }
             // Zugangswege: jeder Weg wie ein eigenes Ziel (gleiches Browserprofil, Adresse und Port des Wegs).
@@ -2375,6 +2377,7 @@ impl App {
                         options_json: self.options_json(&v),
                         skip: tunnel.then(|| "Verbindung über einen Tunnel – wird nicht direkt geprüft".to_string()),
                         extra: false,
+                        ticket: false,
                     });
                 }
             }
@@ -2390,8 +2393,19 @@ impl App {
                     options_json: String::new(),
                     skip: None,
                     extra: true,
+                    ticket: false,
                 });
             }
+        }
+        // Zuschaltbar: dieselben HTTPS-Adressen auch für die Zugriffe der Erweiterungen (eigene Ablage der
+        // HTTPS-Tickets), damit sie nach einem Umzug der Schlüsseldatenbank nicht einzeln nachfragen.
+        if c.get("extensions").and_then(Value::as_bool) == Some(true) {
+            let extra: Vec<_> = specs
+                .iter()
+                .filter(|s| s.protocol == Protocol::Web && !s.ticket)
+                .map(|s| crate::certcheck::ProbeSpec { name: format!("{} – Erweiterungen", s.name), ticket: true, ..s.clone() })
+                .collect();
+            specs.extend(extra);
         }
         if specs.is_empty() {
             return Err("Keine prüfbaren Ziele in der Auswahl".into());

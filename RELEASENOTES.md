@@ -1,3 +1,9 @@
+## 0.1.83 – Suche in der Anmeldeauswahl, Zertifikate für Erweiterungen
+
+- Anmeldeobjekte: Die Auswahl in den Eigenschaften eines Ziels und bei den Zugangswegen lässt sich durchsuchen – Tippen filtert die Liste nach Teilen des Namens. Die Freigaben für Claude (MCP) haben ein Suchfeld.
+- Schlüssel und Zertifikate prüfen: neuer Schalter „Zugriffe der Erweiterungen mitprüfen“. Er übernimmt die HTTPS-Zertifikate auch für Erweiterungen, die sie getrennt vom Browser speichern; nach einem Umzug der Schlüsseldatenbank fragen sie dann nicht mehr einzeln nach.
+- Baum: eigenes Symbol für Funkstrecken, wenn eine Erweiterung sie als solche meldet.
+
 ## 0.1.82 – Zugangsdaten kopieren, sichtbare Statusmeldungen, erste Fassung für macOS
 
 - Anmeldeobjekte: Rechtsklick → „Benutzernamen kopieren“ und „Kennwort kopieren“, wie bei Zielen. Die beiden Einträge sind rot hinterlegt; das Kennwort gilt in der Zwischenablage als geheim und wird nach der eingestellten Frist wieder gelöscht.

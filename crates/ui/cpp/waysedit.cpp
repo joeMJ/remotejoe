@@ -14,6 +14,7 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
+#include "cards.h"
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QVBoxLayout>
 
@@ -125,6 +126,7 @@ void WaysEditor::addRow(const QJsonObject& w)
 	r.port->setPlaceholderText(T("ways.port.ph"));
 	r.port->setMaximumWidth(110);
 	r.credential = new QComboBox(box);
+	rjui::searchable(r.credential);
 	r.credential->addItem(T("ways.cred.target"), QStringLiteral("target"));
 	r.credential->addItem(T("ways.cred.own"), QStringLiteral("own"));
 	for (const QJsonValue& l : m_logins)
