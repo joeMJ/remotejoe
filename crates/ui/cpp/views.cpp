@@ -31,6 +31,7 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QWidgetAction>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
@@ -1653,33 +1654,77 @@ void SessionPane::setNotice(const QString& text, bool severe)
 
 void SessionPane::fillMacroMenu()
 {
+	// Gliederung: „Für dieses Ziel“, „Vom Ordner …“ (zugeordnet oder über Schlagwörter), darunter „Alle Makros“.
+	// Oben ein Suchfeld: filtert nach Name und Schlagwort.
 	QMenu* menu = m_macroRun->menu();
 	menu->clear();
 	const QJsonArray list = QJsonDocument::fromJson(m_backend->edit(QStringLiteral("{\"op\":\"session_macros\",\"session\":%1}").arg(m_session)).toUtf8()).array();
+	auto* searchAct = new QWidgetAction(menu);
+	auto* search = new QLineEdit(menu);
+	search->setPlaceholderText(m_backend->text(QStringLiteral("macro.search")));
+	search->setClearButtonEnabled(true);
+	searchAct->setDefaultWidget(search);
+	menu->addAction(searchAct);
+	QList<QPair<QAction*, QString>> filterable;
+	auto run = [this](const QString& id, const QString& name) {
+		const QJsonObject r = QJsonDocument::fromJson(m_backend->edit(QStringLiteral("{\"op\":\"run_macro\",\"session\":%1,\"macro\":\"%2\"}").arg(m_session).arg(id)).toUtf8()).object();
+		if (r.contains(QStringLiteral("error")))
+		{
+			setMacroResult(r.value(QStringLiteral("error")).toString(), false);
+			return;
+		}
+		m_macroState->setText(m_backend->text(QStringLiteral("macro.running")).arg(name));
+		m_macroState->show();
+		m_macroCancel->show();
+		m_macroRun->setEnabled(false);
+		if (m_terminal)
+			m_terminal->setFocus();
+	};
+	auto label = [this](const QJsonObject& m) {
+		QString t = m.value(QStringLiteral("name")).toString();
+		QStringList tags;
+		for (const QJsonValue& x : m.value(QStringLiteral("tags")).toArray())
+			tags << x.toString();
+		if (!tags.isEmpty())
+			t += QStringLiteral("   · ") + tags.join(QStringLiteral(", "));
+		return t;
+	};
+	auto addItem = [&](QMenu* into, const QJsonObject& m) {
+		const QString id = m.value(QStringLiteral("id")).toString(), name = m.value(QStringLiteral("name")).toString();
+		QAction* a = into->addAction(label(m), this, [run, id, name] { run(id, name); });
+		if (!m.value(QStringLiteral("origin")).toString().isEmpty())
+			a->setToolTip(m_backend->text(QStringLiteral("macro.run.from")).arg(m.value(QStringLiteral("origin")).toString()));
+		filterable << qMakePair(a, label(m).toLower());
+	};
+	int n = 0;
+	QString lastSection;
 	for (const QJsonValue& v : list)
 	{
 		const QJsonObject m = v.toObject();
-		const QString name = m.value(QStringLiteral("name")).toString();
-		const QString origin = m.value(QStringLiteral("origin")).toString();
-		const QString id = m.value(QStringLiteral("id")).toString();
-		const QString text = origin.isEmpty() ? name : m_backend->text(QStringLiteral("macro.run.origin")).arg(name, origin);
-		menu->addAction(text, this, [this, id, name] {
-			const QJsonObject r = QJsonDocument::fromJson(m_backend->edit(QStringLiteral("{\"op\":\"run_macro\",\"session\":%1,\"macro\":\"%2\"}").arg(m_session).arg(id)).toUtf8()).object();
-			if (r.contains(QStringLiteral("error")))
-			{
-				setMacroResult(r.value(QStringLiteral("error")).toString(), false);
-				return;
-			}
-			m_macroState->setText(m_backend->text(QStringLiteral("macro.running")).arg(name));
-			m_macroState->show();
-			m_macroCancel->show();
-			m_macroRun->setEnabled(false);
-			if (m_terminal)
-				m_terminal->setFocus();
-		});
+		const QString g = m.value(QStringLiteral("group")).toString();
+		if (g == QLatin1String("all"))
+			continue;
+		const QString section = g == QLatin1String("target") ? m_backend->text(QStringLiteral("macro.group.target")) : m_backend->text(QStringLiteral("macro.group.folder")).arg(m.value(QStringLiteral("origin")).toString());
+		if (section != lastSection)
+		{
+			menu->addSection(section);
+			lastSection = section;
+		}
+		addItem(menu, m);
+		++n;
 	}
-	if (list.isEmpty())
+	if (n == 0)
 		menu->addAction(m_backend->text(QStringLiteral("macro.run.none")))->setEnabled(false);
+	// Alle Makros (auch nicht zugeordnete) als Untermenü.
+	QMenu* all = menu->addMenu(m_backend->text(QStringLiteral("macro.group.all")).arg(list.size()));
+	for (const QJsonValue& v : list)
+		addItem(all, v.toObject());
+	connect(search, &QLineEdit::textChanged, menu, [filterable](const QString& t) {
+		const QString q = t.trimmed().toLower();
+		for (const auto& [a, text] : filterable)
+			a->setVisible(q.isEmpty() || text.contains(q));
+	});
+	QTimer::singleShot(0, search, [search] { search->setFocus(); });
 }
 
 void SessionPane::setMacroResult(const QString& text, bool ok)

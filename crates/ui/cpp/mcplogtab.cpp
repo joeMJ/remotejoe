@@ -1,3 +1,4 @@
+#include "rjcolumns.h"
 #include "mcplogtab.h"
 
 #include "cards.h"
@@ -80,4 +81,5 @@ void McpLogTab::refresh()
 			m_table->setItem(i, c, new QTableWidgetItem(cells.at(c)));
 	}
 	m_table->resizeColumnsToContents();
+	rjFitColumns(m_table);
 }

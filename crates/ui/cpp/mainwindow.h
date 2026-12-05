@@ -307,6 +307,8 @@ private:
 	void rebuildTabs();
 	QIcon sessionTabIcon(std::uint64_t session) const;
 	void refreshSessionTabIcons();
+	/// Symbol eines Ziels wie im Baum (für den Reiter der Übersicht); leer, wenn das Ziel nicht im Baum steht.
+	QIcon overviewTabIcon(const QString& id) const;
 	QWidget* buildTabContent(const QJsonObject& tab);
 	/// Alle markierten Ziele verbinden (bei nur einem: das aktuelle).
 	void connectSelected(const QString& credential = QString(), bool remember = false);

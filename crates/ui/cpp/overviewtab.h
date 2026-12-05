@@ -95,13 +95,7 @@ private:
 	QJsonArray m_inventory;
 	bool m_notesEditable = false;
 	QScrollArea* m_scroll;
-	QLabel* m_crumb;
-	QLabel* m_icon;
-	QLabel* m_title;
-	QLabel* m_sub;
-	QPushButton* m_connect;
-	class QHBoxLayout* m_ways = nullptr;
-	bool m_hasWays = false;
+	class RjHeadCard* m_head = nullptr;
 	QLabel* m_tileValue[4] = {};
 	QLabel* m_tileCap[4] = {};
 	/// Felder der vier Kacheln; bei Netzgeräten Laufzeit und Seriennummer statt vCPU und Speicher.

@@ -1,3 +1,14 @@
+## 0.1.86 – Makros mit Schlagwörtern, einheitliche Kopfkarten, automatische Symbole
+
+- Makros mit Schlagwörtern: Makros bekommen Schlagwörter (mit Vorschlägen beim Tippen) und die Angabe „Passt für“, getrennt nach Sitzungsart (SSH, Telnet, seriell) und Geräteart (Server, Switch, Netzwerkgerät).
+- Makros über Ordner: Ordner geben Makros über Schlagwörter an die enthaltenen Ziele weiter („Makros für enthaltene Ziele“); am Ziel lässt sich das abschalten.
+- „Makro ausführen“ hat ein Suchfeld und eine Gliederung: Für dieses Ziel, Vom Ordner, Alle Makros.
+- Einheitliche Kopfkarten in den Übersichten: Pfad darüber, Name links, Adresse rechts oben, Zugang und Port in der Unterzeile, kleine Knöpfe mit Symbol.
+- Automatische Symbole: Erweiterungen können Zielen ein Symbol aus dem Ordner der eigenen Symbole zuordnen, wenn dort eine passend benannte Datei liegt. Ein selbst gewähltes Symbol geht immer vor. Die Symbole erscheinen im Baum und in den Reitern von Sitzungen und Übersichten. remotejoe liefert keine Symboldateien mit.
+- Spalten mit Adressen, Namen, Versionen und Status werden nicht mehr abgeschnitten (Mindestbreite).
+- In schmalen Fenstern brechen Knopf- und Kachelzeilen um, statt die Seite zu verbreitern.
+- Handbuch: neue Abschnitte zu Makros, Kopfkarten und automatischen Symbolen.
+
 ## 0.1.85 – Eigene Symbole für Ziele und Ordner
 
 - Eigene Symbole: In den Eigenschaften lässt sich unter „Symbol“ für jedes Ziel und jeden Ordner ein eigenes Symbol wählen – 224 eingebaute Symbole aus Font Awesome Free (CC BY 4.0), mit Suche.

@@ -1015,6 +1015,56 @@ pub fn keep_core_settings_index(old: &Index, new: &mut Index) {
     let mut map = std::collections::HashMap::new();
     collect(&old.root, &mut map);
     apply(&mut new.root, &map);
+    keep_macro_fields(old, new);
+}
+
+/// Neuere Felder der Makros und ihrer Weitergabe beibehalten, wenn eine ältere Erweiterung den Bestand
+/// zurückschreibt (sie kennt Schlagwörter, „Passt für“ und die Ordnerweitergabe nicht).
+pub fn keep_macro_fields(old: &Index, new: &mut Index) {
+    for m in &mut new.macros {
+        if let Some(o) = old.macros.iter().find(|x| x.id == m.id) {
+            if m.tags.is_empty() && m.sessions.is_empty() && m.devices.is_empty() {
+                m.tags = o.tags.clone();
+                m.sessions = o.sessions.clone();
+                m.devices = o.devices.clone();
+            }
+        }
+    }
+    fn collect(f: &Folder, out: &mut std::collections::HashMap<Uuid, (Vec<String>, bool)>) {
+        out.insert(f.id, (f.meta.macro_tags.clone(), f.meta.macro_tags_off));
+        for n in &f.children {
+            match n {
+                Node::Folder(s) => collect(s, out),
+                Node::Target(t) => {
+                    out.insert(t.id, (t.meta.macro_tags.clone(), t.meta.macro_tags_off));
+                }
+            }
+        }
+    }
+    fn apply(f: &mut Folder, old: &std::collections::HashMap<Uuid, (Vec<String>, bool)>) {
+        if let Some((t, off)) = old.get(&f.id) {
+            if f.meta.macro_tags.is_empty() && !f.meta.macro_tags_off {
+                f.meta.macro_tags = t.clone();
+                f.meta.macro_tags_off = *off;
+            }
+        }
+        for n in &mut f.children {
+            match n {
+                Node::Folder(s) => apply(s, old),
+                Node::Target(t) => {
+                    if let Some((tags, off)) = old.get(&t.id) {
+                        if t.meta.macro_tags.is_empty() && !t.meta.macro_tags_off {
+                            t.meta.macro_tags = tags.clone();
+                            t.meta.macro_tags_off = *off;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut map = std::collections::HashMap::new();
+    collect(&old.root, &mut map);
+    apply(&mut new.root, &map);
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+#include "rjcolumns.h"
 #include "credmergetab.h"
 
 #include "cards.h"
@@ -127,6 +128,7 @@ void CredMergeTab::load()
 	m_list->expandAll();
 	for (int c = 0; c < 3; ++c)
 		m_list->resizeColumnToContents(c);
+	rjFitColumns(m_list);
 	m_merge->setEnabled(false);
 	m_state->setText(r.value(QStringLiteral("locked")).toBool() ? T("orphans.locked") : groups.isEmpty() ? T("credmerge.none") : T("credmerge.found").arg(groups.size()));
 }

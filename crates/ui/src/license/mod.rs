@@ -359,7 +359,7 @@ pub fn kennwort_setzen(neu: Option<&str>) -> Result<Value, String> {
 pub fn json() -> Value {
     let t = today();
     let fields = |l: &Lizenz| {
-        json!({ "module": known_ids(l).iter().map(|id| json!({ "id": id, "name": name_of(id), "lizenziert": hat_modul(l, id), "fehlt": crate::plugins::missing_dependencies(id) })).collect::<Vec<_>>(),
+        json!({ "module": known_ids(l).iter().map(|id| json!({ "id": id, "name": name_of(id), "lizenziert": hat_modul(l, id), "abgeschaltet": crate::plugins::module_switched_off(id), "fehlt": crate::plugins::missing_dependencies(id) })).collect::<Vec<_>>(),
                 "id": l.id, "unternehmen": l.unternehmen, "unbeschraenkt": unbeschraenkt(l), "name": l.name, "email": l.email, "url": l.url, "kennwort": !l.kennwort.is_empty(), "kennwort_eigen": eigenes_kennwort(&l.id).is_some(),
                 "ausgestellt": l.ausgestellt, "version_bis": l.version_bis, "wartung_bis": l.wartung_bis,
                 "wartung": wartung_aktiv(l, t) })
@@ -397,6 +397,8 @@ pub fn json() -> Value {
             }
         }
     }
+    // Erweiterungen haben sich trotz gültiger Signatur abgeschaltet (Lizenz gesperrt).
+    v["gesperrt"] = json!(!crate::plugins::switched_off().is_empty());
     v["alle_module"] = json!(crate::plugins::modules().into_iter().map(|m| json!({ "id": m.id, "name": m.name, "lizenziert": false })).collect::<Vec<_>>());
     v["vorfuehrung"] = json!(DEMO.load(Ordering::Relaxed));
     v["aus_kdbx"] = json!(AUS_KDBX.load(Ordering::Relaxed));

@@ -1,3 +1,4 @@
+#include "rjcolumns.h"
 #include "folderoverviewtab.h"
 
 #include "cards.h"
@@ -150,6 +151,7 @@ void FolderOverviewTab::showFolder(const QString& id, const QString& name, const
 		m_table->setItem(r, kAtColumn, new QTableWidgetItem(at > 0 ? QDateTime::fromSecsSinceEpoch(at).toString(QStringLiteral("dd.MM.yyyy HH:mm")) : QString()));
 	}
 	m_table->resizeColumnsToContents();
+	rjFitColumns(m_table);
 	applyFilter();
 }
 

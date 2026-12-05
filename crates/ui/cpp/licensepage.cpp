@@ -245,6 +245,8 @@ QString SettingsTab::pluginStateText(const QString& id, const QJsonObject& j, co
 		if (e.toObject().value(QStringLiteral("id")).toString() == id)
 			inst = e.toObject();
 	const QString version = inst.value(QStringLiteral("version")).toString();
+	if (mod.value(QStringLiteral("abgeschaltet")).toBool())
+		return T("settings.license.ext.switched_off").arg(version);
 	for (const QJsonValue& r : j.value(QStringLiteral("laufend")).toArray())
 		if (r.toString() == id)
 			return T("settings.license.ext.downloading").arg(j.value(QStringLiteral("quelle")).toString(m_pluginSource));
@@ -338,7 +340,10 @@ void SettingsTab::fillLicensePage()
 	const QString orange = dark ? QStringLiteral("#ff7800") : QStringLiteral("#a64800");
 	const QString grey = w->palette().color(QPalette::PlaceholderText).name();
 	const bool valid = st == QLatin1String("gueltig");
-	const QString col = valid ? green : (st == QLatin1String("abgelaufen") || st == QLatin1String("ungueltig")) ? orange : grey;
+	// Gesperrt: Signatur gültig, aber die Erweiterungen haben sich abgeschaltet (Sperre in den Erweiterungen).
+	const bool gesperrt = valid && j.value(QStringLiteral("gesperrt")).toBool();
+	const QString red = dark ? QStringLiteral("#ff6b6b") : QStringLiteral("#c62828");
+	const QString col = gesperrt ? red : valid ? green : (st == QLatin1String("abgelaufen") || st == QLatin1String("ungueltig")) ? orange : grey;
 	const QString wartungGrund = j.value(QStringLiteral("wartung_grund")).toString();
 	if (const QString q = l.value(QStringLiteral("url")).toString(); !q.isEmpty())
 		m_pluginSource = QUrl(q).host();
@@ -402,7 +407,7 @@ void SettingsTab::fillLicensePage()
 	auto* head = new QHBoxLayout;
 	auto* titles = new QVBoxLayout;
 	titles->setSpacing(2);
-	auto* state = new QLabel(valid ? T("settings.license.cert.valid") : st == QLatin1String("abgelaufen") ? T("settings.license.cert.expired")
+	auto* state = new QLabel(gesperrt ? T("settings.license.cert.revoked") : valid ? T("settings.license.cert.valid") : st == QLatin1String("abgelaufen") ? T("settings.license.cert.expired")
 	                                 : st == QLatin1String("ungueltig") ? T("settings.license.cert.invalid") : T("settings.license.cert.missing"), inner);
 	state->setStyleSheet(QStringLiteral("color: %1; font-weight: bold;").arg(col == grey ? w->palette().color(QPalette::WindowText).name() : col));
 	auto* product = new QLabel(m_backend->appEdition(), inner);
@@ -428,6 +433,13 @@ void SettingsTab::fillLicensePage()
 	titles->addWidget(state);
 	titles->addWidget(product);
 	titles->addWidget(sub);
+	if (gesperrt)
+	{
+		auto* rv = new QLabel(T("settings.license.revoked.text"), inner);
+		rv->setWordWrap(true);
+		rv->setStyleSheet(QStringLiteral("color: %1; font-weight: bold;").arg(red));
+		titles->addWidget(rv);
+	}
 	head->addLayout(titles, 1);
 	auto* seal = new QLabel(inner);
 	seal->setPixmap(licSvg(sealSvg(col, valid), 72, dpr));
@@ -493,17 +505,23 @@ void SettingsTab::fillLicensePage()
 	{
 		const QJsonObject o = m.toObject();
 		const QString id = o.value(QStringLiteral("id")).toString();
-		const bool on = valid && o.value(QStringLiteral("lizenziert")).toBool();
+		const bool off = o.value(QStringLiteral("abgeschaltet")).toBool();
+		const bool on = valid && o.value(QStringLiteral("lizenziert")).toBool() && !off;
 		auto* icon = new QLabel(list);
 		icon->setPixmap(licSvg(markSvg(on ? green : grey, on), 18, dpr));
 		icon->setContentsMargins(0, 5, 0, 5);
 		auto* name = new QLabel(o.value(QStringLiteral("name")).toString(), list);
-		auto* stateL = new QLabel(T(on ? "settings.license.mod.on" : "settings.license.mod.off"), list);
+		auto* stateL = new QLabel(T(off ? "settings.license.mod.switched_off" : on ? "settings.license.mod.on" : "settings.license.mod.off"), list);
 		auto* detail = new QLabel(pluginStateText(id, j, o), list);
 		detail->setWordWrap(true);
 		detail->setObjectName(QStringLiteral("rjMuted"));
 		detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
-		if (on)
+		if (off)
+		{
+			icon->setPixmap(licSvg(markSvg(red, false), 18, dpr));
+			stateL->setStyleSheet(QStringLiteral("color: %1; font-weight: bold;").arg(red));
+		}
+		else if (on)
 			stateL->setStyleSheet(QStringLiteral("color: %1;").arg(green));
 		else
 		{
@@ -762,6 +780,8 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 		auto* name = new QLabel(o.value(QStringLiteral("name")).toString(), w);
 		auto* state = new QLabel(pluginStateText(id, j, o), w);
 		state->setObjectName(QStringLiteral("rjMuted"));
+		if (o.value(QStringLiteral("abgeschaltet")).toBool())
+			state->setStyleSheet(QStringLiteral("color: %1; font-weight: bold;").arg(w->palette().color(QPalette::Window).lightness() < 128 ? QStringLiteral("#ff6b6b") : QStringLiteral("#c62828")));
 		state->setWordWrap(true);
 		state->setTextInteractionFlags(Qt::TextSelectableByMouse);
 		grid->addWidget(icon, row, 0);

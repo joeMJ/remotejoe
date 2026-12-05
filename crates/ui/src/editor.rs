@@ -61,6 +61,27 @@ impl Stagger {
     }
 }
 
+/// Schlagwörter aus Liste oder kommagetrenntem Text: getrimmt, klein, ohne Doppelte, sortiert.
+fn tag_list(v: &Value) -> Vec<String> {
+    let raw: Vec<String> = match v {
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        Value::String(s) => s.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<String> = raw.into_iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Alle bereits verwendeten Schlagwörter (Vorschläge im Editor).
+fn all_macro_tags(index: &Index) -> Vec<String> {
+    let mut v: Vec<String> = index.macros.iter().flat_map(|m| m.tags.iter().cloned()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 fn err(e: impl std::fmt::Display) -> String {
     json!({ "error": e.to_string() }).to_string()
 }
@@ -328,6 +349,9 @@ impl App {
             "description": meta.description,
             "notes": meta.notes,
             "fields": meta.fields,
+            "macro_tags": meta.macro_tags,
+            "macro_tags_off": meta.macro_tags_off,
+            "macro_all_tags": all_macro_tags(&self.index),
             "parent": edit::parent_of(&self.index, id),
             "folders": edit::folder_list(&self.index).into_iter()
                 .filter(|(f, _)| *f != id && !matches!(&node, Some(Node::Folder(x)) if edit::folder(&self.index, *f).is_some() && x_contains(x, *f)))
@@ -990,13 +1014,22 @@ impl App {
                     if let Some(s) = steps {
                         m.steps = s;
                     }
+                    if let Some(t) = c.get("tags") {
+                        m.tags = tag_list(t);
+                    }
+                    if let Some(t) = c.get("sessions") {
+                        m.sessions = tag_list(t);
+                    }
+                    if let Some(t) = c.get("devices") {
+                        m.devices = tag_list(t);
+                    }
                     Ok(json!({ "ok": true }))
                 })
             }
             "macro_list" => Ok(self.macro_list()),
             "macro_get" => self.macro_get(&c),
             "macro_new" => self.simple("Makro anlegen", |idx| {
-                let m = MacroDef { id: Uuid::new_v4(), name: "Neues Makro".into(), steps: Vec::new() };
+                let m = MacroDef { id: Uuid::new_v4(), name: "Neues Makro".into(), ..Default::default() };
                 let id = m.id;
                 idx.macros.push(m);
                 Ok(json!({ "macro": id }))
@@ -1013,7 +1046,7 @@ impl App {
             "macro_duplicate" => self.simple("Makro duplizieren", |idx| {
                 let id = id_of(&c, "id").ok_or(EditError::NotFound)?;
                 let src = idx.macros.iter().find(|m| m.id == id).cloned().ok_or(EditError::NotFound)?;
-                let copy = MacroDef { id: Uuid::new_v4(), name: format!("{} (Kopie)", src.name), steps: src.steps };
+                let copy = MacroDef { id: Uuid::new_v4(), name: format!("{} (Kopie)", src.name), ..src };
                 let new = copy.id;
                 idx.macros.push(copy);
                 Ok(json!({ "macro": new }))
@@ -1105,7 +1138,7 @@ impl App {
                 *counts.entry(*m).or_default() += 1;
             }
         });
-        json!(self.index.macros.iter().map(|m| json!({ "id": m.id, "name": m.name, "steps": m.steps.len(), "links": counts.get(&m.id).copied().unwrap_or(0) })).collect::<Vec<_>>())
+        json!(self.index.macros.iter().map(|m| json!({ "id": m.id, "name": m.name, "tags": m.tags, "steps": m.steps.len(), "links": counts.get(&m.id).copied().unwrap_or(0) })).collect::<Vec<_>>())
     }
 
     fn macro_get(&self, c: &Value) -> Result<Value, String> {
@@ -1125,32 +1158,69 @@ impl App {
             }
         }
         walk(&self.index.root, id, true, &mut linked);
-        Ok(json!({ "id": m.id, "name": m.name, "steps": m.steps, "linked": linked }))
+        Ok(json!({ "id": m.id, "name": m.name, "steps": m.steps, "linked": linked, "tags": m.tags, "sessions": m.sessions, "devices": m.devices, "all_tags": all_macro_tags(&self.index) }))
     }
 
     /// Makros, die für eine Sitzung gelten: die des Ziels und der Ordner darüber (geerbt).
     fn session_macros(&self, s: SessionId) -> Value {
         let Some(target) = self.sessions.target(s) else { return json!([]) };
-        let mut sources: Vec<(String, &rj_core::Meta)> = Vec::new();
-        if let Some(path) = self.index.path_to(target) {
-            for n in path.iter().rev() {
-                match n {
-                    Node::Target(t) => sources.push((String::new(), &t.meta)),
-                    Node::Folder(f) => sources.push((f.name.clone(), &f.meta)),
+        // Art der Sitzung und des Geräts für „Passt für“.
+        let session = match self.sessions.protocol(s) {
+            Some(rj_core::Protocol::Telnet) => "telnet",
+            Some(rj_core::Protocol::Serial) => "serial",
+            _ => "ssh",
+        };
+        let marked = crate::plugins::folder_devices(&self.index).get(&target).copied();
+        let class = marked.or_else(|| self.overview.devices.get(&target).map(crate::overview::inventory::device_key));
+        let device = match class {
+            None => "server",
+            Some("switch") => "switch",
+            Some(_) => "netz",
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        let mut push = |m: &rj_core::MacroDef, group: &str, origin: String, out: &mut Vec<Value>, seen: &mut std::collections::BTreeSet<Uuid>| {
+            if seen.insert(m.id) {
+                out.push(json!({ "id": m.id, "name": m.name, "origin": origin, "group": group, "tags": m.tags, "steps": m.steps.len(), "fits": m.fits(session, device) }));
+            }
+        };
+        let path = self.index.path_to(target).unwrap_or_default();
+        // 1. Direkt am Ziel.
+        if let Some(Node::Target(t)) = path.last() {
+            for id in &t.meta.macros {
+                if let Some(m) = self.index.macros.iter().find(|m| m.id == *id) {
+                    push(m, "target", String::new(), &mut out, &mut seen);
                 }
             }
         }
-        sources.push(("(Wurzel)".into(), &self.index.root.meta));
-        let mut seen = std::collections::BTreeSet::new();
-        let mut out = Vec::new();
-        for (origin, meta) in sources {
-            for id in &meta.macros {
-                if let Some(m) = self.index.macros.iter().find(|m| m.id == *id) {
-                    if seen.insert(m.id) {
-                        out.push(json!({ "id": m.id, "name": m.name, "origin": origin, "steps": m.steps.len() }));
+        // 2. Von den Ordnern darüber (zugeordnet bzw. über Schlagwörter), nächster zuerst; ein „nicht erben“ am Ziel
+        //    oder an einem Ordner schneidet die Weitergabe von weiter oben ab.
+        let mut folders: Vec<(&str, &rj_core::Meta)> = path.iter().rev().filter_map(|n| match n {
+            Node::Folder(f) => Some((f.name.as_str(), &f.meta)),
+            Node::Target(_) => None,
+        }).collect();
+        folders.push(("(Wurzel)", &self.index.root.meta));
+        let stop_at_target = matches!(path.last(), Some(Node::Target(t)) if t.meta.macro_tags_off);
+        if !stop_at_target {
+            for (name, meta) in folders {
+                for id in &meta.macros {
+                    if let Some(m) = self.index.macros.iter().find(|m| m.id == *id) {
+                        push(m, "folder", name.to_string(), &mut out, &mut seen);
                     }
                 }
+                if !meta.macro_tags.is_empty() {
+                    for m in self.index.macros.iter().filter(|m| m.tags.iter().any(|t| meta.macro_tags.contains(t)) && m.fits(session, device)) {
+                        push(m, "folder", format!("{name} ({})", meta.macro_tags.join(", ")), &mut out, &mut seen);
+                    }
+                }
+                if meta.macro_tags_off {
+                    break;
+                }
             }
+        }
+        // 3. Alle übrigen (für „Alle Makros anzeigen“).
+        for m in &self.index.macros {
+            push(m, "all", String::new(), &mut out, &mut seen);
         }
         json!(out)
     }
@@ -1317,7 +1387,7 @@ impl App {
                 None => return Err(format!("Unbekannte Art „{k}“")),
             },
             "macro" => {
-                let m = MacroDef { id: Uuid::new_v4(), name: "Neues Makro".into(), steps: Vec::new() };
+                let m = MacroDef { id: Uuid::new_v4(), name: "Neues Makro".into(), ..Default::default() };
                 let mid = m.id;
                 self.index.macros.push(m);
                 link(&mut self.index, parent, |m| m.macros.push(mid)).map(|_| json!({ "macro": mid }))
@@ -1594,6 +1664,12 @@ impl App {
             }
             if let Some(d) = str_of(&f, "description") {
                 meta.description = d.to_string();
+            }
+            if let Some(t) = f.get("macro_tags") {
+                meta.macro_tags = tag_list(t);
+            }
+            if let Some(o) = f.get("macro_tags_off").and_then(Value::as_bool) {
+                meta.macro_tags_off = o;
             }
             if let Some(n) = str_of(&f, "notes") {
                 meta.notes = n.to_string();
@@ -3315,6 +3391,36 @@ pub(crate) mod tests {
         // Eintrag eines Anmeldeobjekts gilt als zugeordnet.
         cmd(&mut app, json!({ "op": "login_save", "name": "Switch", "folder": root, "username": "admin", "password": "p" }));
         assert!(app.vault.as_ref().unwrap().unassigned().is_empty(), "Anmeldeobjekt nicht unter „Nicht zugeordnet“");
+    }
+
+    #[test]
+    fn macros_reach_targets_through_folder_tags_and_fit_filters() {
+        let mut app = App::new(false);
+        let root = app.index.root.id;
+        let folder = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "folder", "name": "Switches" }))["id"].as_str().unwrap().to_string();
+        let t = Uuid::parse_str(cmd(&mut app, json!({ "op": "add", "parent": folder, "kind": "ssh", "name": "sw-etage-1" }))["id"].as_str().unwrap()).unwrap();
+        let mk = |app: &mut App, name: &str, tags: Value, devices: Value| {
+            let id = cmd(app, json!({ "op": "macro_new" }))["macro"].as_str().unwrap().to_string();
+            cmd(app, json!({ "op": "update_macro", "id": id, "name": name, "tags": tags, "devices": devices }));
+            id
+        };
+        let ports = mk(&mut app, "Ports anzeigen", json!("Switch, Diagnose"), json!([]));
+        let _server = mk(&mut app, "Dienste", json!(["switch"]), json!(["server"]));
+        let _other = mk(&mut app, "Sonstiges", json!([]), json!([]));
+        assert_eq!(cmd(&mut app, json!({ "op": "macro_get", "id": ports }))["tags"], json!(["diagnose", "switch"]), "klein, sortiert");
+        let r = cmd(&mut app, json!({ "op": "update", "id": folder, "fields": { "macro_tags": ["switch"] } }));
+        assert!(r.get("error").is_none(), "{r}");
+        let s = app.sessions.open_demo_for_target(t, "connected");
+        let list = cmd(&mut app, json!({ "op": "session_macros", "session": s }));
+        let group = |name: &str| list.as_array().unwrap().iter().find(|m| m["name"] == name).map(|m| m["group"].as_str().unwrap().to_string());
+        assert_eq!(group("Ports anzeigen").as_deref(), Some("folder"), "über das Schlagwort des Ordners: {list}");
+        // „Dienste“ trägt das Schlagwort, passt aber nur für Server (Ziel ist ohne Inventar ein Server) – also vom Ordner.
+        assert_eq!(group("Dienste").as_deref(), Some("folder"));
+        assert_eq!(group("Sonstiges").as_deref(), Some("all"), "ohne Schlagwort nur unter „Alle“");
+        // Ziel erbt nicht mehr: nur noch unter „Alle“.
+        cmd(&mut app, json!({ "op": "update", "id": t.to_string(), "fields": { "macro_tags_off": true } }));
+        let list = cmd(&mut app, json!({ "op": "session_macros", "session": s }));
+        assert!(list.as_array().unwrap().iter().all(|m| m["group"] == "all"), "{list}");
     }
 
     #[test]

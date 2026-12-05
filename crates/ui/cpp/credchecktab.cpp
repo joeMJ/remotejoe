@@ -1,3 +1,4 @@
+#include "rjcolumns.h"
 #include "credchecktab.h"
 
 #include "cards.h"
@@ -182,6 +183,7 @@ void CredCheckTab::refresh()
 	}
 	for (int c = 0; c < 6; ++c)
 		m_list->resizeColumnToContents(c);
+	rjFitColumns(m_list);
 	applyFilter();
 	const int done = r.value(QStringLiteral("done")).toInt();
 	const int total = r.value(QStringLiteral("total")).toInt();

@@ -1773,6 +1773,33 @@ QWidget* PropertiesTab::pageTasks()
 	addItems("macros", QStringLiteral("macro"));
 	connect(m_taskList, &QListWidget::itemChanged, this, [this] { markDirty(QStringLiteral("tasks"), m_taskList); });
 	v->addWidget(m_taskList, 1);
+	// Weitergabe über Schlagwörter: am Ordner „Makros für enthaltene Ziele“, an Ziel und Ordner „nicht erben“.
+	{
+		auto* mf = new QFormLayout;
+		const bool folder = m_data.value(QStringLiteral("kind")).toString() != QLatin1String("target");
+		if (folder)
+		{
+			QStringList tags;
+			for (const QJsonValue& t : m_data.value(QStringLiteral("macro_tags")).toArray())
+				tags << t.toString();
+			m_macroTags = new QLineEdit(tags.join(QStringLiteral(", ")), w);
+			m_macroTags->setPlaceholderText(rjText(m_backend, "edit.macro_tags.ph"));
+			m_macroTags->setToolTip(rjText(m_backend, "edit.macro_tags.tip"));
+			QStringList all;
+			for (const QJsonValue& t : m_data.value(QStringLiteral("macro_all_tags")).toArray())
+				all << t.toString();
+			auto* comp = new QCompleter(all, m_macroTags);
+			comp->setCaseSensitivity(Qt::CaseInsensitive);
+			m_macroTags->setCompleter(comp);
+			track(m_macroTags, QStringLiteral("macro_tags"));
+			mf->addRow(rjText(m_backend, "edit.macro_tags"), m_macroTags);
+		}
+		m_macroTagsOff = new QCheckBox(rjText(m_backend, "edit.macro_tags_off"), w);
+		m_macroTagsOff->setChecked(m_data.value(QStringLiteral("macro_tags_off")).toBool());
+		track(m_macroTagsOff, QStringLiteral("macro_tags_off"));
+		mf->addRow(QString(), m_macroTagsOff);
+		v->addLayout(mf);
+	}
 	auto* f = new QFormLayout;
 	m_taskName = new QLineEdit(w);
 	m_taskKind = new QLineEdit(w);
@@ -2123,6 +2150,10 @@ QJsonObject PropertiesTab::collect() const
 		f.insert(QStringLiteral("name"), m_name->text());
 	if (m_dirty.contains(QStringLiteral("description")))
 		f.insert(QStringLiteral("description"), m_desc->text());
+	if (m_macroTags && m_dirty.contains(QStringLiteral("macro_tags")))
+		f.insert(QStringLiteral("macro_tags"), m_macroTags->text());
+	if (m_macroTagsOff && m_dirty.contains(QStringLiteral("macro_tags_off")))
+		f.insert(QStringLiteral("macro_tags_off"), m_macroTagsOff->isChecked());
 	for (RjEditorPart* p : m_parts)
 		p->save(f);
 	if (m_ways && m_dirty.contains(QStringLiteral("ways")))
@@ -2656,6 +2687,37 @@ MacroTab::MacroTab(RjBackend* backend, const QString& id, QWidget* parent)
 	auto* top = new QFormLayout;
 	m_name = new QLineEdit(this);
 	top->addRow(new QLabel(rjText(backend, "macro.name"), this), m_name);
+	// Schlagwörter (Vorschläge aus allen Makros) und „Passt für“ Sitzungs- und Geräteart.
+	m_tags = new QLineEdit(this);
+	m_tags->setPlaceholderText(rjText(backend, "macro.tags.ph"));
+	top->addRow(new QLabel(rjText(backend, "macro.tags"), this), m_tags);
+	auto checkRow = [this](const QList<QPair<QString, QString>>& items, QList<QCheckBox*>* out) {
+		auto* row = new QWidget(this);
+		auto* h = new QHBoxLayout(row);
+		h->setContentsMargins(0, 0, 0, 0);
+		for (const auto& [key, text] : items)
+		{
+			auto* c = new QCheckBox(text, row);
+			c->setProperty("key", key);
+			h->addWidget(c);
+			out->append(c);
+			connect(c, &QCheckBox::toggled, this, [this] {
+				if (!m_loading)
+					markDirty();
+			});
+		}
+		h->addStretch(1);
+		return row;
+	};
+	top->addRow(new QLabel(rjText(backend, "macro.fits.sessions"), this), checkRow({ { QStringLiteral("ssh"), QStringLiteral("SSH") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") }, { QStringLiteral("serial"), rjText(backend, "macro.fits.serial") } }, &m_fitSessions));
+	top->addRow(new QLabel(rjText(backend, "macro.fits.devices"), this), checkRow({ { QStringLiteral("server"), rjText(backend, "macro.fits.server") }, { QStringLiteral("switch"), rjText(backend, "macro.fits.switch") }, { QStringLiteral("netz"), rjText(backend, "macro.fits.netz") } }, &m_fitDevices));
+	auto* fitsHint = new QLabel(rjText(backend, "macro.fits.hint"), this);
+	fitsHint->setObjectName(QStringLiteral("rjMuted"));
+	top->addRow(QString(), fitsHint);
+	connect(m_tags, &QLineEdit::textEdited, this, [this] {
+		if (!m_loading)
+			markDirty();
+	});
 	v->addLayout(top);
 	auto* hint = new QLabel(rjText(backend, "macro.hint"), this);
 	hint->setWordWrap(true);
@@ -2822,6 +2884,23 @@ void MacroTab::load()
 	m_origName = r.value(QStringLiteral("name")).toString();
 	m_name->setText(m_origName);
 	m_steps = r.value(QStringLiteral("steps")).toArray();
+	QStringList tags;
+	for (const QJsonValue& t : r.value(QStringLiteral("tags")).toArray())
+		tags << t.toString();
+	m_tags->setText(tags.join(QStringLiteral(", ")));
+	QStringList all;
+	for (const QJsonValue& t : r.value(QStringLiteral("all_tags")).toArray())
+		all << t.toString();
+	auto* comp = new QCompleter(all, m_tags);
+	comp->setCaseSensitivity(Qt::CaseInsensitive);
+	m_tags->setCompleter(comp);
+	auto setChecks = [&r](const QList<QCheckBox*>& boxes, const char* key) {
+		const QJsonArray on = r.value(QLatin1String(key)).toArray();
+		for (QCheckBox* c : boxes)
+			c->setChecked(on.contains(c->property("key").toString()));
+	};
+	setChecks(m_fitSessions, "sessions");
+	setChecks(m_fitDevices, "devices");
 	QStringList names;
 	for (const QJsonValue& l : r.value(QStringLiteral("linked")).toArray())
 		names << l.toObject().value(QStringLiteral("name")).toString();
@@ -3036,7 +3115,15 @@ bool MacroTab::save()
 			return false;
 		}
 	}
-	const QJsonObject r = macroCall(m_backend, { { QStringLiteral("op"), QStringLiteral("update_macro") }, { QStringLiteral("id"), m_id }, { QStringLiteral("name"), name }, { QStringLiteral("steps"), m_steps } });
+	auto checked = [](const QList<QCheckBox*>& boxes) {
+		QJsonArray a;
+		for (QCheckBox* c : boxes)
+			if (c->isChecked())
+				a.append(c->property("key").toString());
+		return a;
+	};
+	const QJsonObject r = macroCall(m_backend, { { QStringLiteral("op"), QStringLiteral("update_macro") }, { QStringLiteral("id"), m_id }, { QStringLiteral("name"), name }, { QStringLiteral("steps"), m_steps },
+	                                             { QStringLiteral("tags"), m_tags->text() }, { QStringLiteral("sessions"), checked(m_fitSessions) }, { QStringLiteral("devices"), checked(m_fitDevices) } });
 	if (r.contains(QStringLiteral("error")))
 	{
 		m_status->setText(r.value(QStringLiteral("error")).toString());

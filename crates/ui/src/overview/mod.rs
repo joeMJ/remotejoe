@@ -262,8 +262,11 @@ impl App {
                 v["sub"] = if t.protocol.is_local_port() {
                     json!(format!("{} · {}", protocol_label(t.protocol), rj_core::charset::mark_visible(&t.host, false)))
                 } else {
-                    json!(format!("{} · {}:{}", protocol_label(t.protocol), rj_core::charset::mark_visible(&t.host, false), t.effective_port()))
+                    // Adresse steht rechts oben in der Kopfkarte; hier Protokoll und Port.
+                    json!(format!("{} · Port {}", protocol_label(t.protocol), t.effective_port()))
                 };
+                v["address"] = json!(if t.protocol.is_local_port() { String::new() } else { rj_core::charset::mark_visible(&t.host, false).to_string() });
+                v["protocol"] = json!(t.protocol.as_str());
                 v["notes"] = json!(t.meta.notes);
                 // Zugangswege: Knopf je Weg in der Kopfkarte; hervorgehoben der Weg für den Doppelklick.
                 v["main_way"] = json!(protocol_label(t.protocol));
@@ -693,7 +696,8 @@ mod tests {
         assert!(o["text"].as_str().unwrap().contains("127.0.0.1"), "{o}");
         assert!(app.overview_run(&json!({ "id": id.to_string(), "kind": "x" })).is_err());
         let v = app.overview_json(&json!({ "id": id.to_string() })).unwrap();
-        assert_eq!((v["name"].as_str(), v["sub"].as_str(), v["inventory"].as_array().map(Vec::len)), (Some("lokal"), Some("SSH · 127.0.0.1:22"), Some(inventory::FIELDS.len())));
+        assert_eq!((v["name"].as_str(), v["sub"].as_str(), v["inventory"].as_array().map(Vec::len)), (Some("lokal"), Some("SSH · Port 22"), Some(inventory::FIELDS.len())));
+        assert_eq!(v["address"], "127.0.0.1", "Adresse getrennt für die Kopfkarte");
         assert_eq!(v["path"], "", "Ziel direkt unter der Wurzel");
         // Gast eines Ziels, das kein Hypervisor ist: Übersicht ja, Abfrage beim Hypervisor scheitert verständlich.
         let g = json!({ "hv": id.to_string(), "guest": "pve1/qemu/100", "name": "web-01", "address": "127.0.0.1" });

@@ -243,6 +243,8 @@ private:
 	// Allgemein
 	QLineEdit* m_name = nullptr;
 	QLabel* m_nameWarn = nullptr;
+	QLineEdit* m_macroTags = nullptr;
+	class QCheckBox* m_macroTagsOff = nullptr;
 	QLineEdit* m_desc = nullptr;
 	QCheckBox* m_fav = nullptr;
 	QCheckBox* m_noOverview = nullptr;
@@ -613,6 +615,9 @@ private:
 	QJsonArray m_steps;
 	bool m_dirty = false;
 	bool m_loading = false;
+	QLineEdit* m_tags = nullptr;
+	QList<class QCheckBox*> m_fitSessions;
+	QList<class QCheckBox*> m_fitDevices;
 	QLineEdit* m_name;
 	QTableWidget* m_table;
 	QStackedWidget* m_stack;

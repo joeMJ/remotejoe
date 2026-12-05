@@ -4,6 +4,8 @@
 
 #include "cards.h"
 #include "rjpluginui.h"
+#include "rjheadcard.h"
+#include "mainwindow_p.h"
 
 RjHostBackend* OverviewTab::hostBackend() const
 {
@@ -65,46 +67,10 @@ OverviewTab::OverviewTab(RjBackend* backend, QWidget* parent)
 	lay->setContentsMargins(12, 8, 12, 12);
 	lay->setSpacing(10);
 
-	m_crumb = muted(QString(), page);
-	lay->addWidget(m_crumb);
-
-	// Kopfkarte
+	// Kopfkarte (gemeinsamer Baustein): Pfad, Name, Adresse rechts, Unterzeile mit den Zugangswegen daneben.
+	m_head = new RjHeadCard(page);
+	lay->addWidget(m_head);
 	QVBoxLayout* in = nullptr;
-	auto* head = rjui::card(page, &in);
-	auto* hh = new QHBoxLayout;
-	hh->setSpacing(12);
-	m_icon = new QLabel(head);
-	m_icon->setFixedSize(36, 36);
-	hh->addWidget(m_icon, 0, Qt::AlignTop);
-	auto* hv = new QVBoxLayout;
-	hv->setSpacing(2);
-	m_title = new QLabel(head);
-	QFont tf = m_title->font();
-	tf.setPointSizeF(tf.pointSizeF() * 1.45);
-	tf.setBold(true);
-	m_title->setFont(tf);
-	m_title->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	m_sub = muted(QString(), head);
-	m_sub->setWordWrap(true);
-	m_sub->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	hv->addWidget(m_title);
-	hv->addWidget(m_sub);
-	hh->addLayout(hv, 1);
-	m_connect = new QPushButton(T("ov.connect"), head);
-	hh->addWidget(m_connect, 0, Qt::AlignTop);
-	// Weitere Zugangswege: je ein Knopf neben „Verbinden“.
-	m_ways = new QHBoxLayout;
-	m_ways->setSpacing(6);
-	hh->addLayout(m_ways);
-	in->addLayout(hh);
-	lay->addWidget(head);
-	connect(m_connect, &QPushButton::clicked, this, [this] {
-		// Mit weiteren Wegen steht dieser Knopf für den Hauptweg; sonst wie ein Doppelklick.
-		if (m_hasWays)
-			emit connectWayRequested(m_subject, QStringLiteral("main"));
-		else
-			emit connectRequested(m_subject);
-	});
 
 	for (RjPluginUi* p : rjPluginUis(m_backend))
 		if (RjOverviewPart* part = p->overviewPart(this))
@@ -265,7 +231,7 @@ void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon)
 	if (m_notesSave->isEnabled() && !m_subject.isEmpty())
 		saveNotes(); // Ungespeicherte Notiz des vorherigen Ziels nicht verlieren.
 	m_subject = subject;
-	m_icon->setPixmap(icon.isNull() ? QPixmap() : icon.pixmap(32, 32));
+	m_head->setIcon(icon);
 	m_output->clear();
 	m_output->hide();
 	m_editToggle->setChecked(false);
@@ -276,40 +242,34 @@ void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon)
 
 void OverviewTab::renderWays(const QJsonObject& r)
 {
-	while (QLayoutItem* it = m_ways->takeAt(0))
-	{
-		if (QWidget* w = it->widget())
-			w->deleteLater();
-		delete it;
-	}
+	// Zugangswege als kleine Knöpfe mit dem Symbol ihrer Art; hervorgehoben der Weg für den Doppelklick.
+	m_head->clearActions();
 	const QJsonArray ways = r.value(QStringLiteral("ways")).toArray();
-	m_hasWays = !ways.isEmpty();
 	const QString open = r.value(QStringLiteral("open_with")).toString();
 	auto mark = [](QPushButton* b, bool on) {
 		QFont f = b->font();
 		f.setBold(on);
 		b->setFont(f);
-		b->setDefault(on);
 	};
-	if (!m_hasWays)
-	{
-		m_connect->setText(m_backend->text(QStringLiteral("ov.connect")));
-		mark(m_connect, false);
-		return;
-	}
-	m_connect->setText(m_backend->text(QStringLiteral("ov.connect.way")).arg(r.value(QStringLiteral("main_way")).toString()));
-	m_connect->setToolTip(m_backend->text(QStringLiteral("ov.connect.main.tip")));
-	mark(m_connect, open.isEmpty());
+	const QString mainProto = r.value(QStringLiteral("protocol")).toString();
+	const bool hasWays = !ways.isEmpty();
+	auto* main = m_head->addButton(rjmw::icon(mainProto, QString(), false), hasWays ? r.value(QStringLiteral("main_way")).toString() : m_backend->text(QStringLiteral("ov.connect")), [this, hasWays] {
+		// Mit weiteren Wegen steht dieser Knopf für den Hauptweg; sonst wie ein Doppelklick.
+		if (hasWays)
+			emit connectWayRequested(m_subject, QStringLiteral("main"));
+		else
+			emit connectRequested(m_subject);
+	});
+	main->setToolTip(m_backend->text(QStringLiteral("ov.connect.main.tip")));
+	mark(main, hasWays && open.isEmpty());
 	for (const QJsonValue& v : ways)
 	{
 		const QJsonObject w = v.toObject();
 		const QString id = w.value(QStringLiteral("id")).toString();
-		auto* b = new QPushButton(m_backend->text(QStringLiteral("ov.connect.way")).arg(w.value(QStringLiteral("label")).toString()));
+		auto* b = m_head->addButton(rjmw::icon(w.value(QStringLiteral("protocol")).toString(), QString(), false), w.value(QStringLiteral("label")).toString(), [this, id] { emit connectWayRequested(m_subject, id); });
 		mark(b, id == open);
 		if (id == open)
 			b->setToolTip(m_backend->text(QStringLiteral("ov.connect.default.tip")));
-		connect(b, &QPushButton::clicked, this, [this, id] { emit connectWayRequested(m_subject, id); });
-		m_ways->addWidget(b, 0, Qt::AlignTop);
 	}
 }
 
@@ -361,15 +321,15 @@ void OverviewTab::load()
 	const QJsonObject r = call({ { QStringLiteral("op"), QStringLiteral("overview") } });
 	if (r.contains(QStringLiteral("error")))
 	{
-		m_title->setText(r.value(QStringLiteral("error")).toString());
+		m_head->setTitle(r.value(QStringLiteral("error")).toString());
 		return;
 	}
 	m_key = r.value(QStringLiteral("key")).toString();
 	m_name = r.value(QStringLiteral("name")).toString();
-	m_title->setText(m_name);
+	m_head->setTitle(m_name);
+	m_head->setAddress(r.value(QStringLiteral("address")).toString());
 	m_subBase = r.value(QStringLiteral("sub")).toString();
-	m_crumb->setText(r.value(QStringLiteral("path")).toString());
-	m_crumb->setVisible(!m_crumb->text().isEmpty());
+	m_head->setPath(r.value(QStringLiteral("path")).toString());
 	const bool guest = r.value(QStringLiteral("guest")).toBool();
 	applyInventorySwitch(r);
 	renderWays(r);
@@ -544,7 +504,7 @@ void OverviewTab::updateSub()
 	// Mit eigener Geräteart: die MAC steht hier statt auf einer Kachel.
 	if (isNetworkDevice(m_inventory) && !mac.isEmpty())
 		parts << QStringLiteral("MAC ") + mac;
-	m_sub->setText(parts.join(QStringLiteral(" · ")));
+	m_head->setSub(parts.join(QStringLiteral(" · ")));
 }
 
 void OverviewTab::renderInventory(const QJsonArray& fields)

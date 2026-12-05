@@ -50,6 +50,11 @@ pub struct TreeMarks {
     pub virtual_children: std::collections::HashMap<Uuid, Vec<VirtualChild>>,
     #[serde(default)]
     pub devices: Vec<(Uuid, String)>,
+    /// Symbolvorschläge je Ziel (ab 0.1.86): Dateinamen im Ordner der eigenen Symbole, in absteigender Vorliebe. Der
+    /// Baum zeigt die erste vorhandene Datei, wenn das Ziel kein eigenes (oder vom Ordner weitergegebenes) Symbol hat.
+    /// Der Kern liefert keine Dateien; liegt keine passende im Ordner, bleibt das bisherige Symbol.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub symbols: std::collections::HashMap<Uuid, Vec<String>>,
 }
 
 impl TreeMarks {
@@ -85,10 +90,13 @@ impl TreeMarks {
             self.virtual_children.entry(k).or_default().extend(v);
         }
         self.devices.extend(other.devices);
+        for (k, v) in other.symbols {
+            self.symbols.entry(k).or_default().extend(v);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.marked.is_empty() && self.virtual_children.is_empty() && self.devices.is_empty()
+        self.marked.is_empty() && self.virtual_children.is_empty() && self.devices.is_empty() && self.symbols.is_empty()
     }
 }
 

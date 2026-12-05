@@ -193,7 +193,11 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
             Node::Target(t) => {
                 if q.is_empty() || matches(&t.name, Some(&t.host), q) {
                     let display = mark_visible(&t.name, false);
-                    let (ti, tc) = own_icon(&t.settings, inh);
+                    let (mut ti, tc) = own_icon(&t.settings, inh);
+                    // Ohne eigenes Symbol: Vorschlag einer Erweiterung (Datei im Ordner der eigenen Symbole).
+                    if ti.is_none() {
+                        ti = marks.symbols.get(&t.id).and_then(|l| l.first()).map(|f| format!("eigen:{f}")).filter(|i| rj_core::icon_valid(i));
+                    }
                     out.push(UiNode {
                         id: t.id,
                         suspicious: display != t.name,
@@ -462,6 +466,29 @@ mod tests {
         // Favoriten: Weitergabe der Ordner auch in der flachen Liste.
         let l = listed(&idx, &[pa], "", &|_| None, &TreeMarks::default());
         assert_eq!(l[0].icon.as_deref(), Some("fa:server"));
+    }
+
+    /// Symbolvorschlag einer Erweiterung: gilt nur ohne eigenes bzw. weitergegebenes Symbol; ungültige Namen nicht.
+    #[test]
+    fn suggested_symbols_apply_only_without_own_icon() {
+        let mut idx = Index::default();
+        let mut f = Folder::new("Server");
+        let plain = rj_core::Target::new("a", Protocol::Ssh, "192.0.2.1");
+        let mut own = rj_core::Target::new("b", Protocol::Ssh, "192.0.2.2");
+        own.settings.icon = Some("fa:server".into());
+        let bad = rj_core::Target::new("c", Protocol::Ssh, "192.0.2.3");
+        let (pa, pb, pc) = (plain.id, own.id, bad.id);
+        f.children.extend([Node::Target(plain), Node::Target(own), Node::Target(bad)]);
+        idx.root.children.push(Node::Folder(f));
+        let mut marks = TreeMarks::default();
+        marks.symbols.insert(pa, vec!["system-a.svg".into()]);
+        marks.symbols.insert(pb, vec!["system-b.svg".into()]);
+        marks.symbols.insert(pc, vec!["../x".into()]);
+        let t = tree(&idx, "", &|_| None, &marks);
+        let icon = |id: Uuid| t[0].children.iter().find(|x| x.id == id).and_then(|x| x.icon.clone());
+        assert_eq!(icon(pa).as_deref(), Some("eigen:system-a.svg"));
+        assert_eq!(icon(pb).as_deref(), Some("fa:server"), "eigenes Symbol geht vor");
+        assert_eq!(icon(pc), None, "ungültiger Name gilt nicht");
     }
 
     #[test]

@@ -420,9 +420,33 @@ fn plugin_active(p: &dyn Plugin) -> bool {
     plugin_active_depth(p, 0)
 }
 
+/// Erweiterungen, die sich trotz Lizenz selbst abgeschaltet haben (nach `configure` kein Modul aktiv, z. B. weil die
+/// eingefügte Lizenz gesperrt ist). Der Kern lädt dann weder ihre Befehle noch ihre Oberfläche und zeigt es an.
+static SWITCHED_OFF: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Hat sich eine Erweiterung selbst abgeschaltet? Lizenziert (`active` nicht leer), außerhalb der Vorführung, und nach
+/// `configure` meldet sie kein Modul als aktiv.
+fn switched_itself_off(active: &[String], reported: &[String], demo: bool) -> bool {
+    !demo && !active.is_empty() && reported.is_empty()
+}
+
+/// Kennungen der Erweiterungen, die sich selbst abgeschaltet haben (Lizenz- und Erweiterungsseite, Statusleiste).
+pub fn switched_off() -> Vec<String> {
+    SWITCHED_OFF.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Ist das Modul `id` lizenziert, seine Erweiterung aber selbst abgeschaltet?
+pub fn module_switched_off(id: &str) -> bool {
+    let off = switched_off();
+    !off.is_empty() && registered().into_iter().any(|p| off.contains(&p.info().id) && p.info().modules.iter().any(|m| m.id == id))
+}
+
 fn plugin_active_depth(p: &dyn Plugin, depth: usize) -> bool {
     let info = p.info();
     if depth > 16 || !info.modules.iter().any(|m| crate::license::modul_aktiv(&m.id)) {
+        return false;
+    }
+    if SWITCHED_OFF.read().unwrap_or_else(|e| e.into_inner()).contains(&info.id) {
         return false;
     }
     match manifest_of(&info.id) {
@@ -492,11 +516,19 @@ pub fn any_active() -> bool {
 
 /// Freischaltung an die Erweiterungen melden (nach Start, Lizenz- und Vorführungswechsel).
 pub fn configure(demo: bool) {
+    SWITCHED_OFF.write().unwrap_or_else(|e| e.into_inner()).clear();
+    let mut off = Vec::new();
     for p in registered() {
         let on = plugin_active(p);
         let active: Vec<String> = p.info().modules.into_iter().map(|m| m.id).filter(|id| on && crate::license::modul_aktiv(id)).collect();
         p.configure(&active, demo);
+        // Lizenziert, aber nach der Freischaltung kein Modul aktiv: die Erweiterung hat sich selbst abgeschaltet.
+        if switched_itself_off(&active, &p.active_modules(), demo) {
+            eprintln!("remotejoe: Erweiterung {} hat sich abgeschaltet (Lizenz gesperrt)", p.info().id);
+            off.push(p.info().id);
+        }
     }
+    *SWITCHED_OFF.write().unwrap_or_else(|e| e.into_inner()) = off;
 }
 
 /// Nach `configure`: Erweiterungen in Ladereihenfolge anbinden (`Plugin::attach`), z. B. Hersteller-Erweiterungen
@@ -553,6 +585,15 @@ pub fn tree_marks(app: &mut App) -> TreeMarks {
     for p in all() {
         let m = p.tree_marks(host(app)).unwrap_or_else(|| TreeMarks::collect(p, &app.index));
         out.merge(m);
+    }
+    // Symbolvorschläge: nur Dateien, die im Ordner der eigenen Symbole liegen (Groß-/Kleinschreibung egal); je Ziel die
+    // erste vorhandene. Danach steht je Ziel höchstens ein gültiger Dateiname.
+    if !out.symbols.is_empty() {
+        let have: std::collections::HashMap<String, String> = crate::symbols::files().into_iter().map(|f| (f.to_lowercase(), f)).collect();
+        out.symbols = std::mem::take(&mut out.symbols)
+            .into_iter()
+            .filter_map(|(id, list)| list.iter().find_map(|f| have.get(&f.to_lowercase()).cloned()).map(|f| (id, vec![f])))
+            .collect();
     }
     out
 }
@@ -716,6 +757,15 @@ pub fn port_label(port: u16) -> Option<&'static str> {
 #[cfg(test)]
 mod lib_tests {
     use super::*;
+
+    #[test]
+    fn extension_that_reports_no_module_counts_as_switched_off() {
+        let a = vec!["modul".to_string()];
+        assert!(switched_itself_off(&a, &[], false), "lizenziert, aber kein Modul aktiv: abgeschaltet");
+        assert!(!switched_itself_off(&a, &a, false), "Modul aktiv: läuft");
+        assert!(!switched_itself_off(&a, &[], true), "Vorführung: nie abgeschaltet");
+        assert!(!switched_itself_off(&[], &[], false), "nicht lizenziert: nicht als abgeschaltet zählen");
+    }
 
     fn mf(id: &str, braucht: &[&str]) -> Manifest {
         Manifest { id: id.into(), name: id.to_uppercase(), version: "1.0.0".into(), api: rj_plugin_api::API_VERSION, min_remotejoe: "0.1.60".into(), braucht: braucht.iter().map(|b| b.to_string()).collect(), ..Default::default() }

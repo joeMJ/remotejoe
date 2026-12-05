@@ -1,3 +1,4 @@
+#include "rjcolumns.h"
 #include "orphantab.h"
 
 #include "cards.h"
@@ -110,6 +111,7 @@ void OrphanTab::load()
 	}
 	m_table->setSortingEnabled(true);
 	m_table->resizeColumnsToContents();
+	rjFitColumns(m_table);
 	m_recycle->setEnabled(false);
 	m_state->setText(r.value(QStringLiteral("locked")).toBool() ? T("orphans.locked")
 	                 : list.isEmpty()                         ? T("orphans.none")

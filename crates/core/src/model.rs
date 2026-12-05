@@ -1057,11 +1057,28 @@ pub struct TaskDef {
 }
 
 /// Makro: Folge von Schritten.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MacroDef {
     pub id: Uuid,
     pub name: String,
     pub steps: Vec<serde_json::Value>,
+    /// Schlagwörter (Suche; Weitergabe über Ordner mit „Makros für enthaltene Ziele“).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Passt für Sitzungsarten („ssh“, „telnet“, „serial“); leer = alle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
+    /// Passt für Gerätearten („server“, „switch“, „netz“); leer = alle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+}
+
+impl MacroDef {
+    /// Passt das Makro zur Sitzungsart `session` („ssh“, „telnet“, „serial“) und Geräteart `device` („server“,
+    /// „switch“, „netz“)? Leere Listen passen immer.
+    pub fn fits(&self, session: &str, device: &str) -> bool {
+        (self.sessions.is_empty() || self.sessions.iter().any(|s| s == session)) && (self.devices.is_empty() || self.devices.iter().any(|d| d == device))
+    }
 }
 
 /// Beschreibende Angaben an Ordner oder Ziel (keine Geheimnisse).
@@ -1080,11 +1097,17 @@ pub struct Meta {
     /// Zugeordnete Makros (IDs aus `Index::macros`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<Uuid>,
+    /// Ordner: Makros mit diesen Schlagwörtern gelten für alle enthaltenen Ziele (vererbt).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macro_tags: Vec<String>,
+    /// Ziel bzw. Ordner: die Makros der Ordner darüber nicht erben.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub macro_tags_off: bool,
 }
 
 impl Meta {
     pub fn is_empty(&self) -> bool {
-        self.description.is_empty() && self.notes.is_empty() && self.fields.is_empty() && self.tasks.is_empty() && self.macros.is_empty()
+        self.description.is_empty() && self.notes.is_empty() && self.fields.is_empty() && self.tasks.is_empty() && self.macros.is_empty() && self.macro_tags.is_empty() && !self.macro_tags_off
     }
 }
 

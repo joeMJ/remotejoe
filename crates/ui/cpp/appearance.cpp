@@ -237,6 +237,11 @@ AppearanceTab::AppearanceTab(RjBackend* backend, QWidget* parent)
 		dl->addWidget(m_symbolsDir, 1);
 		dl->addWidget(open);
 		form->addRow(T("appearance.symbols_dir"), dr);
+		// Automatische Zuordnung durch Erweiterungen (Dateinamen bestimmt die jeweilige Erweiterung).
+		auto* autoHint = new QLabel(T("appearance.symbols_auto"), page);
+		autoHint->setObjectName(QStringLiteral("rjMuted"));
+		autoHint->setWordWrap(true);
+		form->addRow(QString(), autoHint);
 		auto call = [this](const QJsonObject& cmd) { return parse(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)))); };
 		connect(m_newColor, &QComboBox::currentIndexChanged, this, [this] {
 			if (!m_loading)

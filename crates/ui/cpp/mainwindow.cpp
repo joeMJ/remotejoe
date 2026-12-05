@@ -1801,6 +1801,14 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	}
 	// Fußzeile (kompakt): Baum-Knopf, Hinweise der vorderen Sitzung in der Mitte, rechts der Schalter.
 	statusBar()->setSizeGripEnabled(false);
+	// Gesperrte Lizenz: Erweiterungen haben sich abgeschaltet – dauerhafter roter Hinweis unten rechts.
+	if (parseObject(m_backend->lizenzJson()).value(QStringLiteral("gesperrt")).toBool())
+	{
+		auto* rv = new QLabel(T(m_backend, "status.license.revoked"), statusBar());
+		rv->setObjectName(QStringLiteral("rjLicenseRevoked"));
+		rv->setStyleSheet(QStringLiteral("color:#c62828;font-weight:bold"));
+		statusBar()->addPermanentWidget(rv);
+	}
 	{
 		// Fußzeile nur halb so hoch wie üblich: kleinere Schrift, keine Ränder.
 		QFont sf = statusBar()->font();
@@ -4375,6 +4383,12 @@ QIcon MainWindow::sessionTabIcon(std::uint64_t session) const
 /// Symbole der Sitzungs-Tabs nachziehen (z. B. nach Ändern des Symbols in den Eigenschaften).
 void MainWindow::refreshSessionTabIcons()
 {
+	// Übersicht: Symbol des gezeigten Ziels wie im Baum (Gäste behalten ihr Symbol).
+	if (auto* ov = findChild<OverviewTab*>())
+		if (const QString id = ov->subject().value(QStringLiteral("id")).toString(); !id.isEmpty())
+			if (const QIcon ic = overviewTabIcon(id); !ic.isNull())
+				if (const int i = m_tabs->indexOf(ov); i >= 0)
+					m_tabs->setTabIcon(i, ic);
 	QSet<QWidget*> done;
 	for (SessionPane* p : std::as_const(m_panes))
 	{
@@ -6111,6 +6125,30 @@ void MainWindow::openOverview(const QJsonObject& subject, const QIcon& icon)
 	else
 		m_tabs->setCurrentWidget(t);
 	t->showSubject(subject, icon);
+	// Reiter mit dem Symbol des Ziels wie im Baum (eigenes, automatisch zugeordnetes oder Symbol des Zugangswegs).
+	m_tabs->setTabIcon(m_tabs->indexOf(t), icon.isNull() ? overviewTabIcon(subject.value(QStringLiteral("id")).toString()) : icon);
+}
+
+QIcon MainWindow::overviewTabIcon(const QString& id) const
+{
+	QIcon found;
+	std::function<bool(const QModelIndex&)> walk = [&](const QModelIndex& parent) {
+		for (int r = 0; r < m_model->rowCount(parent); ++r)
+		{
+			const QModelIndex i = m_model->index(r, 0, parent);
+			if (i.data(RoleId).toString() == id && !i.data(RoleGuest).isValid() && !i.data(RoleFavLink).toBool())
+			{
+				found = i.data(Qt::DecorationRole).value<QIcon>();
+				return true;
+			}
+			if (walk(i))
+				return true;
+		}
+		return false;
+	};
+	if (!id.isEmpty() && m_model)
+		walk(QModelIndex());
+	return found;
 }
 
 void MainWindow::openLogin(const QString& id, const QString& folder)
