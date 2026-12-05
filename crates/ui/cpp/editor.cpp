@@ -1,4 +1,7 @@
 #include "editor.h"
+#include <QPainter>
+#include <QToolButton>
+#include "symbolpicker.h"
 #include "rjtextedit.h"
 #include "faicons.h"
 #include <QtGui/QGuiApplication>
@@ -813,6 +816,71 @@ QWidget* PropertiesTab::pageGeneral()
 		m_fav->setEnabled(false);
 	track(m_fav, QStringLiteral("favorite"));
 	f->addRow(QString(), m_fav);
+	// Eigenes Symbol und Farbe (Ziel, Ordner); Ordner geben beides auf Wunsch an ihren Inhalt weiter.
+	if (m_data.contains(QStringLiteral("icon")) && m_data.value(QStringLiteral("kind")).toString() != QLatin1String("root"))
+	{
+		const bool isFolder = m_data.value(QStringLiteral("kind")).toString() == QLatin1String("folder");
+		m_iconSpec = m_data.value(QStringLiteral("icon")).toString();
+		auto* row = new QWidget(w);
+		auto* rl = new QHBoxLayout(row);
+		rl->setContentsMargins(0, 0, 0, 0);
+		m_iconBtn = new QToolButton(row);
+		m_iconBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		m_iconBtn->setIconSize(QSize(20, 20));
+		m_iconColor = new QComboBox(row);
+		m_iconColor->addItem(rjText(m_backend, "edit.icon.color.default"), QString());
+		for (const RjColorSlot& c : kRjColorSlots)
+		{
+			QPixmap sw(14, 14);
+			sw.fill(rjIconSlotColor(QString::fromLatin1(c.name)).isValid() ? rjIconSlotColor(QString::fromLatin1(c.name)) : QColor("#888888"));
+			m_iconColor->addItem(QIcon(sw), QString::fromUtf8(c.label), QString::fromLatin1(c.name));
+		}
+		m_iconColor->setCurrentIndex(qMax(0, m_iconColor->findData(m_data.value(QStringLiteral("icon_color")).toString())));
+		auto refresh = [this] {
+			QPixmap pm(20, 20);
+			pm.fill(Qt::transparent);
+			QPainter p(&pm);
+			const QColor c = rjIconSlotColor(m_iconColor->currentData().toString()).isValid() ? rjIconSlotColor(m_iconColor->currentData().toString()) : faMutedColor();
+			if (m_iconSpec.isEmpty() || !rjPaintSymbol(&p, QRectF(1, 1, 18, 18), m_iconSpec, c))
+				faPaint(&p, QRectF(1, 1, 18, 18), QStringLiteral("circle-question"), QColor("#9e9e9e"));
+			p.end();
+			m_iconBtn->setIcon(QIcon(pm));
+			m_iconBtn->setText(m_iconSpec.isEmpty() ? rjText(m_backend, "edit.icon.none") : rjSymbolLabel(m_iconSpec) + QStringLiteral(" …"));
+		};
+		auto* clear = new QToolButton(row);
+		clear->setText(rjText(m_backend, "edit.icon.clear"));
+		rl->addWidget(m_iconBtn);
+		rl->addWidget(clear);
+		rl->addWidget(m_iconColor);
+		rl->addStretch(1);
+		refresh();
+		connect(m_iconBtn, &QToolButton::clicked, this, [this, refresh] {
+			const QString pick = rjPickSymbol(this, [this](const QJsonObject& cmd) { return parse(edit(cmd)); }, m_iconSpec, m_iconColor->currentData().toString());
+			if (pick.isEmpty() || pick == m_iconSpec)
+				return;
+			m_iconSpec = pick;
+			refresh();
+			markDirty(QStringLiteral("icon"), m_iconBtn);
+		});
+		connect(clear, &QToolButton::clicked, this, [this, refresh] {
+			if (m_iconSpec.isEmpty())
+				return;
+			m_iconSpec.clear();
+			refresh();
+			markDirty(QStringLiteral("icon"), m_iconBtn);
+		});
+		connect(m_iconColor, &QComboBox::currentIndexChanged, this, [refresh] { refresh(); });
+		track(m_iconColor, QStringLiteral("icon_color"));
+		f->addRow(rjText(m_backend, "edit.icon"), row);
+		if (isFolder)
+		{
+			m_iconInherit = new QCheckBox(rjText(m_backend, "edit.icon.inherit"), w);
+			m_iconInherit->setChecked(m_data.value(QStringLiteral("icon_inherit")).toBool());
+			m_iconInherit->setToolTip(rjText(m_backend, "edit.icon.inherit.tip"));
+			track(m_iconInherit, QStringLiteral("icon_inherit"));
+			f->addRow(QString(), m_iconInherit);
+		}
+	}
 	// Einfachklick im Baum: Übersichtsseite für dieses Ziel nicht öffnen (nur Ziele).
 	if (m_data.contains(QStringLiteral("no_overview")))
 	{
@@ -821,6 +889,18 @@ QWidget* PropertiesTab::pageGeneral()
 		m_noOverview->setToolTip(rjText(m_backend, "edit.no_overview.tip"));
 		track(m_noOverview, QStringLiteral("no_overview"));
 		f->addRow(QString(), m_noOverview);
+	}
+	// Hypervisor: Gäste beim Aufklappen live abfragen (wie in den Einstellungen, immer, nie).
+	if (m_data.contains(QStringLiteral("live_guests")))
+	{
+		m_liveGuests = new QComboBox(w);
+		m_liveGuests->addItem(rjText(m_backend, "edit.live_guests.inherit"), QStringLiteral("inherit"));
+		m_liveGuests->addItem(rjText(m_backend, "edit.live_guests.on"), QStringLiteral("on"));
+		m_liveGuests->addItem(rjText(m_backend, "edit.live_guests.off"), QStringLiteral("off"));
+		m_liveGuests->setCurrentIndex(qMax(0, m_liveGuests->findData(m_data.value(QStringLiteral("live_guests")).toString())));
+		m_liveGuests->setToolTip(rjText(m_backend, "appearance.live_guests.tip"));
+		track(m_liveGuests, QStringLiteral("live_guests"));
+		f->addRow(rjText(m_backend, "edit.live_guests"), m_liveGuests);
 	}
 	// Inventar mit Anmeldung (SSH/PowerShell): geerbt, an, aus. Web-Ziele sind ohne eigene Festlegung aus.
 	if (m_data.contains(QStringLiteral("inventory")))
@@ -2054,6 +2134,14 @@ QJsonObject PropertiesTab::collect() const
 		f.insert(QStringLiteral("inventory"), m_inventory->currentData().toString());
 	if (m_noOverview && m_dirty.contains(QStringLiteral("no_overview")))
 		f.insert(QStringLiteral("no_overview"), m_noOverview->isChecked());
+	if (m_iconBtn && m_dirty.contains(QStringLiteral("icon")))
+		f.insert(QStringLiteral("icon"), m_iconSpec);
+	if (m_iconColor && m_dirty.contains(QStringLiteral("icon_color")))
+		f.insert(QStringLiteral("icon_color"), m_iconColor->currentData().toString());
+	if (m_iconInherit && m_dirty.contains(QStringLiteral("icon_inherit")))
+		f.insert(QStringLiteral("icon_inherit"), m_iconInherit->isChecked());
+	if (m_liveGuests && m_dirty.contains(QStringLiteral("live_guests")))
+		f.insert(QStringLiteral("live_guests"), m_liveGuests->currentData().toString());
 	if (target && m_dirty.contains(QStringLiteral("host")))
 		f.insert(QStringLiteral("host"), m_host->text());
 	if (target && m_dirty.contains(QStringLiteral("port")))

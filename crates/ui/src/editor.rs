@@ -299,7 +299,10 @@ impl App {
 
     fn push_index(&mut self) {
         if let Some(v) = self.vault.as_mut() {
-            let _ = v.set_index(self.index.clone());
+            // Fehler hier nicht verschlucken: „Speichern“ meldet ihn (siehe `save_with`).
+            if let Err(e) = v.set_index(self.index.clone()) {
+                eprintln!("Änderung nicht in die Datenbank übernommen: {e}");
+            }
         }
     }
 
@@ -368,8 +371,15 @@ impl App {
             v["clipboard_effective"] = json!(clip_str(edit::folder_clipboard(&self.index, id)));
         }
         v["inventory"] = json!(match settings.inventory { None => "inherit", Some(true) => "on", Some(false) => "off" });
+        // Eigenes Symbol und Farbe (Ziel und Ordner); Ordner geben sie auf Wunsch an ihren Inhalt weiter.
+        v["icon"] = json!(settings.icon.clone().unwrap_or_default());
+        v["icon_color"] = json!(settings.icon_color.clone().unwrap_or_default());
+        v["icon_inherit"] = json!(settings.icon_inherit);
         if let Some(Node::Target(t)) = &node {
             v["no_overview"] = json!(t.settings.no_overview);
+            if matches!(t.protocol, Protocol::Proxmox | Protocol::Hyperv) {
+                v["live_guests"] = json!(match t.settings.live_guests { None => "inherit", Some(true) => "on", Some(false) => "off" });
+            }
             // Eigene Zugangsdaten eines Wegs: Benutzername zeigen, nie das Kennwort.
             v["ways"] = json!(t
                 .ways
@@ -720,6 +730,15 @@ impl App {
             }
             "undo_label" => Ok(json!({ "label": self.history.last_label() })),
             "jobs" => Ok(self.jobs.json()),
+            // Eigene Symbole des Anwenders (Ordner anlegen auf Wunsch, z. B. vor „Ordner öffnen“).
+            "symbols" => {
+                if c["create"].as_bool() == Some(true) {
+                    if let Some(d) = crate::symbols::dir() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                }
+                Ok(json!({ "dir": crate::symbols::dir().map(|d| d.display().to_string()).unwrap_or_default(), "files": crate::symbols::files() }))
+            }
             "patchday" => Ok(self.patchday_view(id_of(&c, "selected"), c.get("since").and_then(Value::as_u64).unwrap_or(0))),
             "snmp_list" => Ok(json!(self
                 .index
@@ -747,6 +766,17 @@ impl App {
                 }
             }
             "export" => self.export_run(&c),
+            // Konsole eines Gastes über ein Hypervisor-Ziel (für Erweiterungen, z. B. Kindobjekte unter einem Host):
+            // `target` (Hypervisor), `guest` (Kennung wie in der Gästeliste, Proxmox „knoten/lxc|qemu/vmid“, Hyper-V
+            // Name), `title`, bei Hyper-V `console_host`. Ab 0.1.85.
+            "hyper_guest_console" => {
+                let Some(target) = c.get("target").and_then(Value::as_str).and_then(|s| Uuid::parse_str(s).ok()) else { return json!({ "error": "target fehlt" }).to_string() };
+                let guest = c.get("guest").and_then(Value::as_str).unwrap_or_default().to_string();
+                let title = c.get("title").and_then(Value::as_str).unwrap_or(&guest).to_string();
+                let console_host = c.get("console_host").and_then(Value::as_str).unwrap_or_default().to_string();
+                let r = self.guest_console(target, &guest, &title, &console_host, 1280, 800);
+                Ok(serde_json::from_str(&r).unwrap_or(Value::Null))
+            }
             "settings" => Ok({
                 let mut v = json!({
                 "lock_after_idle_mins": self.config.security.lock_after_idle_mins,
@@ -1268,7 +1298,12 @@ impl App {
         let result = match kind {
             "folder" => {
                 let name = str_of(c, "name").filter(|n| !n.is_empty()).unwrap_or("Neuer Ordner");
-                edit::insert(&mut self.index, parent, Node::Folder(Folder::new(name)), None).map(|id| json!({ "id": id }))
+                let mut f = Folder::new(name);
+                // Vorgaben für neue Objekte (Einstellungen → Darstellung).
+                let a = &self.config.appearance;
+                f.settings.icon = Some(a.new_folder_icon.clone()).filter(|i| rj_core::icon_valid(i));
+                f.settings.icon_color = Some(a.new_icon_color.clone()).filter(|c| rj_core::ICON_COLORS.contains(&c.as_str()));
+                edit::insert(&mut self.index, parent, Node::Folder(f), None).map(|id| json!({ "id": id }))
             }
             "task" => {
                 let t = TaskDef { id: Uuid::new_v4(), name: "Neue Aufgabe".into(), kind: "apt".into(), params: BTreeMap::new() };
@@ -1292,7 +1327,10 @@ impl App {
                 match protocol {
                     Some(p) => {
                         let name = str_of(c, "name").filter(|n| !n.is_empty()).unwrap_or("Neues Ziel");
-                        let t = edit::new_target(&self.index, parent, p, name, template.as_ref());
+                        let mut t = edit::new_target(&self.index, parent, p, name, template.as_ref());
+                        if t.settings.icon_color.is_none() {
+                            t.settings.icon_color = Some(self.config.appearance.new_icon_color.clone()).filter(|c| rj_core::ICON_COLORS.contains(&c.as_str()));
+                        }
                         edit::insert(&mut self.index, parent, Node::Target(t), None).map(|id| json!({ "id": id }))
                     }
                     None => return Err(format!("Unbekannter Typ „{other}“")),
@@ -1536,6 +1574,23 @@ impl App {
             }
             if let Some(b) = f.get("no_overview").and_then(Value::as_bool) {
                 settings.no_overview = b;
+            }
+            if let Some(i) = f.get("icon").and_then(Value::as_str) {
+                let i = i.trim();
+                settings.icon = if i.is_empty() { None } else if rj_core::icon_valid(i) { Some(i.to_string()) } else { return Err("Symbol ungültig".into()) };
+            }
+            if let Some(c) = f.get("icon_color").and_then(Value::as_str) {
+                settings.icon_color = if c.is_empty() { None } else if rj_core::ICON_COLORS.contains(&c) { Some(c.to_string()) } else { return Err("Symbolfarbe ungültig".into()) };
+            }
+            if let Some(b) = f.get("icon_inherit").and_then(Value::as_bool) {
+                settings.icon_inherit = b;
+            }
+            if let Some(l) = f.get("live_guests").and_then(Value::as_str) {
+                settings.live_guests = match l {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                };
             }
             if let Some(d) = str_of(&f, "description") {
                 meta.description = d.to_string();
@@ -2283,6 +2338,13 @@ impl App {
         let Some(v) = self.vault.as_mut() else {
             return json!({ "saved": false, "notice": "Vorführdaten werden nicht gespeichert" }).to_string();
         };
+        // Weicht der Stand im Fenster von der Datenbank ab, nochmals übernehmen und einen
+        // Fehler melden, statt die Änderung beim Zurücksetzen still zu verlieren.
+        if v.index().index != self.index {
+            if let Err(e) = v.set_index(self.index.clone()) {
+                return err(format!("Änderungen konnten nicht übernommen werden: {e}"));
+            }
+        }
         match v.save(choice) {
             Ok(saved) => {
                 self.index = v.index().index.clone();
@@ -2926,7 +2988,57 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn own_way_credentials_create_update_and_raise_schema() {
+    fn icon_is_saved_and_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _path, _key) = app_with_vault(dir.path());
+        let root = app.index.root.id;
+        let id = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "rdp", "name": "WS" }))["id"].as_str().unwrap().to_string();
+        let r = cmd(&mut app, json!({ "op": "update", "id": id, "fields": { "icon": "fa:server", "icon_color": "red" } }));
+        assert!(r.get("errors").is_none() && r.get("error").is_none(), "{r}");
+        let e = j(app.editor_json(Uuid::parse_str(&id).unwrap()));
+        assert_eq!((e["icon"].as_str(), e["icon_color"].as_str()), (Some("fa:server"), Some("red")), "{e}");
+        let fid = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "folder", "name": "F" }))["id"].as_str().unwrap().to_string();
+        let r = cmd(&mut app, json!({ "op": "update", "id": fid, "fields": { "icon": "fa:building", "icon_inherit": true } }));
+        assert!(r.get("errors").is_none() && r.get("error").is_none(), "{r}");
+        let e = j(app.editor_json(Uuid::parse_str(&fid).unwrap()));
+        assert_eq!((e["icon"].as_str(), e["icon_inherit"].as_bool()), (Some("fa:building"), Some(true)), "{e}");
+    }
+
+    /// Wie die Oberfläche: Ändern mit `save: true` in eine echte Datei, danach neu laden.
+    #[test]
+    fn icon_is_saved_to_the_vault_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, path, key) = app_with_vault(dir.path());
+        let root = app.index.root.id;
+        let id = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "rdp", "name": "WS" }))["id"].as_str().unwrap().to_string();
+        let r = cmd(&mut app, json!({ "op": "save" }));
+        assert!(r.get("error").is_none(), "{r}");
+        let r = cmd(&mut app, json!({ "op": "update", "id": id, "fields": { "icon": "fa:compact-disc", "icon_color": "purple" }, "save": true }));
+        assert_eq!(r["saved"].as_bool(), Some(true), "{r}");
+        let v = Vault::open(&path, key, rj_core::config::IndexStorage::KdbxCustomData).unwrap();
+        let t = match edit::node(&v.index().index, Uuid::parse_str(&id).unwrap()) { Some(Node::Target(t)) => t.clone(), _ => panic!("Ziel fehlt") };
+        assert_eq!((t.settings.icon.as_deref(), t.settings.icon_color.as_deref()), (Some("fa:compact-disc"), Some("purple")));
+    }
+
+    #[test]
+        fn inventory_uses_own_credentials_of_the_ssh_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _path, _key) = app_with_vault(dir.path());
+        let root = app.index.root.id;
+        let id = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "rdp", "name": "WS" }))["id"].as_str().unwrap().to_string();
+        let tid = Uuid::parse_str(&id).unwrap();
+        let wid = Uuid::new_v4().to_string();
+        let r = cmd(&mut app, json!({ "op": "update", "id": id, "fields": { "ways": [{ "id": wid, "protocol": "ssh", "credential": "own", "username": "inventar", "password": "x" }] } }));
+        assert!(r.get("errors").is_none() && r.get("error").is_none(), "{r}");
+        let t = app.target(tid).unwrap().clone();
+        let (view, cred) = app.inventory_view(&t).unwrap();
+        assert_eq!(view.protocol, Protocol::Ssh);
+        assert_eq!(Some(cred.reference.entry), t.ways[0].own.as_ref().map(|o| o.entry));
+        assert_eq!(app.vault.as_ref().unwrap().credential(cred.reference.entry).unwrap().data.username, "inventar");
+    }
+
+    #[test]
+        fn own_way_credentials_create_update_and_raise_schema() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _path, _key) = app_with_vault(dir.path());
         let root = app.index.root.id;

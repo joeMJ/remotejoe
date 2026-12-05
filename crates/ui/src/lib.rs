@@ -34,6 +34,7 @@ pub mod patch;
 pub mod report;
 pub mod sessions;
 pub mod sitesetup;
+pub mod symbols;
 pub mod testing;
 pub mod texts;
 pub mod legal;

@@ -68,9 +68,26 @@ struct Ctx {
 
 impl App {
     fn hyper_ctx(&self, target: Uuid) -> Result<Ctx, String> {
-        let t = self.target_ref(target).ok_or("Ziel nicht gefunden")?.clone();
+        let mut t = self.target_ref(target).ok_or("Ziel nicht gefunden")?.clone();
         if !matches!(t.protocol, Protocol::Proxmox | Protocol::Hyperv) {
-            return Err("Kein Hypervisor".into());
+            // Ziel mit einem weiteren Zugangsweg Proxmox bzw. Hyper-V (z. B. SSH als Hauptweg): dieser Weg.
+            let Some(w) = t.ways.iter().find(|w| matches!(w.protocol, Protocol::Proxmox | Protocol::Hyperv)).cloned() else { return Err("Kein Hypervisor".into()) };
+            let view = t.via(w.id).ok_or("Zugangsweg nicht gefunden")?;
+            let r = match w.credential {
+                rj_core::model::WayCredential::Login(id) => {
+                    let l = self.index.login(id).ok_or("Das Anmeldeobjekt des Hypervisor-Wegs gibt es nicht mehr")?;
+                    rj_core::inherit::ResolvedCredential { name: l.name.clone(), reference: l.entry.clone(), origin: rj_core::inherit::Origin::Target, overrides: Default::default() }
+                }
+                rj_core::model::WayCredential::None => return Err("Der Hypervisor-Weg dieses Ziels hat keine Zugangsdaten".into()),
+                rj_core::model::WayCredential::Target => match resolve_credential(&self.index, target).map_err(|e| e.to_string())? {
+                    CredentialResolution::Found(r) => r,
+                    _ => return Err("Für dieses Ziel sind keine eindeutigen Zugangsdaten festgelegt".into()),
+                },
+            };
+            let creds = self.credential_payload(&r, view.protocol)?;
+            let transport = rj_core::inherit::resolve_psrp_transport(&self.index, target).ok().flatten();
+            t = view;
+            return Ok(Ctx { protocol: t.protocol, host: t.host.clone(), port: t.effective_port(), name: t.name.clone(), creds, transport });
         }
         let r = match resolve_credential(&self.index, target).map_err(|e| e.to_string())? {
             CredentialResolution::Found(r) => r,

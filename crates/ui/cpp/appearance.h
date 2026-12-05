@@ -58,6 +58,13 @@ private:
 	QCheckBox* m_favorites = nullptr;
 	QCheckBox* m_sortFolders = nullptr;
 	QCheckBox* m_groupedFirst = nullptr;
+	QCheckBox* m_liveGuests = nullptr;
+	// Vorgaben für neue Objekte: Symbolfarbe, Ordnersymbol; Ordner der eigenen Symbole.
+	class QComboBox* m_newColor = nullptr;
+	class QToolButton* m_newFolderIcon = nullptr;
+	QString m_newFolderSpec;
+	class QLabel* m_symbolsDir = nullptr;
+	void refreshNewFolderIcon();
 	class QSpinBox* m_flyOpen = nullptr;
 	class QSpinBox* m_flyClose = nullptr;
 	class QSpinBox* m_searchMin = nullptr;

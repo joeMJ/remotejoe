@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "faicons.h"
+#include "symbolpicker.h"
 #include "mainwindow_p.h"
 
 #include <QtWidgets/QTextBrowser>
@@ -172,7 +173,7 @@ void setIconColors(const QJsonObject& colors, const QColor& ring, const QColor& 
 
 /// `session`: 0 = keine offene Sitzung, 1 = verbunden (gefüllter Punkt oben rechts),
 /// 2 = Tab offen, aber nicht verbunden (Ring).
-QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, int session = 0)
+QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, int session = 0, const QString& custom = QString(), const QString& slot = QString())
 {
 	static QHash<QString, QIcon> cache;
 	static int generation = -1;
@@ -181,7 +182,9 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 		cache.clear();
 		generation = g_iconGeneration;
 	}
-	const QString key = protocol + QLatin1Char('|') + light + (folder ? QStringLiteral("|f") : QString()) + QLatin1Char('|') + QString::number(session);
+	const QString key = protocol + QLatin1Char('|') + light + (folder ? QStringLiteral("|f") : QString()) + QLatin1Char('|') + QString::number(session) + QLatin1Char('|') + custom + QLatin1Char('|') + slot;
+	// Gewählte Farbe (Name): Ton aus dem Design; sonst die Farbe der Art.
+	const QColor slotColor = slot.isEmpty() ? QColor() : g_iconColors.value(QStringLiteral("c-") + slot);
 	auto it = cache.find(key);
 	if (it != cache.end())
 		return *it;
@@ -221,7 +224,7 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 	auto pick = [&](const QString& over, bool open) -> QPair<QString, QColor> {
 		if (folder)
 			return { open ? QStringLiteral("r-folder-open") : QStringLiteral("r-folder"),
-			         over.isEmpty() ? g_iconColors.value(QStringLiteral("folder"), QColor("#c9a227")) : QColor(over) };
+			         !over.isEmpty() ? QColor(over) : slotColor.isValid() ? slotColor : g_iconColors.value(QStringLiteral("folder"), QColor("#c9a227")) };
 		QString fa = QStringLiteral("circle-question");
 		QColor color = g_iconColors.value(QStringLiteral("other"), QColor("#555555"));
 		for (const P& p : table)
@@ -230,14 +233,16 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 				fa = QLatin1String(p.fa);
 				color = g_iconColors.value(protocol, QColor(QLatin1String(p.color)));
 			}
-		return { fa, over.isEmpty() ? color : QColor(over) };
+		return { fa, !over.isEmpty() ? QColor(over) : slotColor.isValid() ? slotColor : color };
 	};
 	auto draw = [&](const QPair<QString, QColor>& sym, const QColor& ring) {
 	QPixmap pm(32, 32);
 	pm.fill(Qt::transparent);
 	{
 		QPainter p(&pm);
-		faPaint(&p, QRectF(2, 3, 26, 26), sym.first, sym.second);
+		// Eigenes Symbol (eingebaut in der gewählten bzw. Auswahlfarbe, eigene Datei unverändert); sonst das der Art.
+		if (custom.isEmpty() || !rjPaintSymbol(&p, QRectF(2, 3, 26, 26), custom, sym.second))
+			faPaint(&p, QRectF(2, 3, 26, 26), sym.first, sym.second);
 		if (!light.isEmpty())
 		{
 			QColor c = light == QLatin1String("green")    ? QColor("#1b9e20")
@@ -283,6 +288,11 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 
 } // namespace
 
+QColor rjIconSlotColor(const QString& slot)
+{
+	return slot.isEmpty() ? QColor() : g_iconColors.value(QStringLiteral("c-") + slot);
+}
+
 /// Symbol eines virtuellen Switches: Switch in Gelb (Baum, Netzwerkgeräte).
 QIcon rjVirtualSwitchIcon()
 {
@@ -300,6 +310,9 @@ QIcon rjVirtualSwitchIcon()
 
 namespace
 {
+/// Gäste von Hypervisoren beim Aufklappen live abfragen (Darstellung; je Ziel überschreibbar).
+bool s_liveGuests = true;
+
 void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 {
 	for (const QJsonValue& v : nodes)
@@ -331,7 +344,14 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 		                                                                                                    : n.value(QStringLiteral("protocol")).toString();
 		item->setData(iconKind, RoleIconKind);
 		item->setData(site, RoleSite);
-		item->setIcon(protocolIcon(iconKind, n.value(QStringLiteral("light")).toString(), folder && !site && roleKind.isEmpty()));
+		// Eigenes Symbol des Anwenders geht vor (auch vor Symbolen von Erweiterungen und Rollen).
+		const QString custom = n.value(QStringLiteral("icon")).toString();
+		const QString slot = n.value(QStringLiteral("icon_color")).toString();
+		if (!custom.isEmpty())
+			item->setData(custom, RoleCustomIcon);
+		if (!slot.isEmpty())
+			item->setData(slot, RoleIconColor);
+		item->setIcon(protocolIcon(iconKind, n.value(QStringLiteral("light")).toString(), (folder && !site && roleKind.isEmpty()) || (folder && !custom.isEmpty()), 0, custom, slot));
 		item->setData(n.value(QStringLiteral("light")).toString(), RoleLight);
 		if (n.value(QStringLiteral("vswitch")).toBool())
 		{
@@ -363,7 +383,8 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 			item->setText(item->text() + QStringLiteral(" (%1)").arg(nested));
 		parent->appendRow(item);
 		addNodes(item, n.value(QStringLiteral("children")).toArray());
-		if (proto == QStringLiteral("proxmox") || proto == QStringLiteral("hyperv"))
+		const QJsonValue live = n.value(QStringLiteral("live_guests"));
+		if ((proto == QStringLiteral("proxmox") || proto == QStringLiteral("hyperv")) && (live.isBool() ? live.toBool() : s_liveGuests))
 		{
 			auto* ph = new QStandardItem(QStringLiteral("…"));
 			ph->setEditable(false);
@@ -1768,6 +1789,16 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	jl->addWidget(cancelJob);
 	statusBar()->addPermanentWidget(m_jobsBox);
 	m_jobsBox->hide();
+	// „seit … s“ fortlaufend: solange ein Auftrag läuft, jede Sekunde auffrischen.
+	{
+		auto* tick = new QTimer(this);
+		tick->setInterval(1000);
+		connect(tick, &QTimer::timeout, this, [this] {
+			if (m_jobsBox->isVisible())
+				updateJobs();
+		});
+		tick->start();
+	}
 	// Fußzeile (kompakt): Baum-Knopf, Hinweise der vorderen Sitzung in der Mitte, rechts der Schalter.
 	statusBar()->setSizeGripEnabled(false);
 	{
@@ -2829,6 +2860,7 @@ void MainWindow::reloadTree()
 	else
 		m_tree->verticalScrollBar()->setValue(scroll);
 	updateEmptyHint();
+	refreshSessionTabIcons();
 }
 
 void MainWindow::updateSessionMarks()
@@ -2858,7 +2890,7 @@ void MainWindow::updateSessionMarks()
 				{
 					i->setData(m, RoleSessionMark);
 					const QString kind = i->data(RoleIconKind).toString();
-					i->setIcon(protocolIcon(kind.isEmpty() ? i->data(RoleProtocol).toString() : kind, i->data(RoleLight).toString(), false, m));
+					i->setIcon(protocolIcon(kind.isEmpty() ? i->data(RoleProtocol).toString() : kind, i->data(RoleLight).toString(), false, m, i->data(RoleCustomIcon).toString(), i->data(RoleIconColor).toString()));
 				}
 			}
 			walk(i);
@@ -4311,6 +4343,61 @@ QWidget* MainWindow::buildTabContent(const QJsonObject& tab)
 	return vertical;
 }
 
+/// Symbol eines Sitzungs-Tabs: das eigene Symbol des Ziels wie im Baum (mit Farbe), sonst das des Protokolls.
+QIcon MainWindow::sessionTabIcon(std::uint64_t session) const
+{
+	const QJsonObject info = parseObject(m_backend->sessionInfo(session));
+	const QString proto = info.value(QStringLiteral("protocol")).toString();
+	if (proto.isEmpty())
+		return QIcon();
+	const QString target = info.value(QStringLiteral("target")).toString();
+	QString custom, slot;
+	std::function<bool(const QModelIndex&)> walk = [&](const QModelIndex& parent) {
+		for (int r = 0; r < m_model->rowCount(parent); ++r)
+		{
+			const QModelIndex i = m_model->index(r, 0, parent);
+			if (i.data(RoleId).toString() == target && !i.data(RoleGuest).isValid() && !i.data(RoleFavLink).toBool())
+			{
+				custom = i.data(RoleCustomIcon).toString();
+				slot = i.data(RoleIconColor).toString();
+				return true;
+			}
+			if (walk(i))
+				return true;
+		}
+		return false;
+	};
+	if (!target.isEmpty() && m_model)
+		walk(QModelIndex());
+	return protocolIcon(proto, QString(), false, 0, custom, slot);
+}
+
+/// Symbole der Sitzungs-Tabs nachziehen (z. B. nach Ändern des Symbols in den Eigenschaften).
+void MainWindow::refreshSessionTabIcons()
+{
+	QSet<QWidget*> done;
+	for (SessionPane* p : std::as_const(m_panes))
+	{
+		if (!p)
+			continue;
+		for (QWidget* w = p; w && w->parentWidget(); w = w->parentWidget())
+		{
+			auto* tw = w->parentWidget()->parentWidget() ? qobject_cast<QTabWidget*>(w->parentWidget()->parentWidget()) : nullptr;
+			const int i = tw ? tw->indexOf(w) : -1;
+			if (i < 0)
+				continue;
+			if (!done.contains(w))
+			{
+				done.insert(w);
+				const QIcon ic = sessionTabIcon(p->session());
+				if (!ic.isNull())
+					tw->setTabIcon(i, ic);
+			}
+			break;
+		}
+	}
+}
+
 void MainWindow::rebuildTabs()
 {
 	m_workspace = parseObject(m_backend->workspaceJson());
@@ -4374,9 +4461,9 @@ void MainWindow::rebuildTabs()
 			for (SessionPane* p : std::as_const(m_panes))
 				if (p && content->isAncestorOf(p))
 				{
-					const QString proto = parseObject(m_backend->sessionInfo(p->session())).value(QStringLiteral("protocol")).toString();
-					if (!proto.isEmpty())
-						target->setTabIcon(i, protocolIcon(proto, QString(), false));
+					const QIcon ic = sessionTabIcon(p->session());
+					if (!ic.isNull())
+						target->setTabIcon(i, ic);
 					break;
 				}
 			addKept(id);
@@ -6426,9 +6513,17 @@ void MainWindow::applyTreePrefs()
 	m_filterTimer.setInterval(qMax(150, a.value(QStringLiteral("search_delay_s")).toInt(3) * 1000));
 	updateSearchHint();
 	const bool favs = a.value(QStringLiteral("show_favorites")).toBool(true);
-	if (favs != m_showFavorites)
+	const bool live = a.value(QStringLiteral("live_guests")).toBool(true);
+	// Ordner der eigenen Symbole; bei Änderung die Symbole neu zeichnen.
+	if (const QString dir = a.value(QStringLiteral("symbols_dir")).toString(); dir != rjSymbolsDir())
+	{
+		rjSetSymbolsDir(dir);
+		++g_iconGeneration;
+	}
+	if (favs != m_showFavorites || live != s_liveGuests)
 	{
 		m_showFavorites = favs;
+		s_liveGuests = live;
 		if (m_model)
 			reloadTree();
 	}

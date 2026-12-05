@@ -305,6 +305,8 @@ private:
 	void updateSessionMarks();
 	void poll();
 	void rebuildTabs();
+	QIcon sessionTabIcon(std::uint64_t session) const;
+	void refreshSessionTabIcons();
 	QWidget* buildTabContent(const QJsonObject& tab);
 	/// Alle markierten Ziele verbinden (bei nur einem: das aktuelle).
 	void connectSelected(const QString& credential = QString(), bool remember = false);

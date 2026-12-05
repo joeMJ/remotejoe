@@ -123,6 +123,49 @@ impl CliService {
     /// Sitzung: je Aufruf eine Verbindung, die Schritte, dann trennen. Switch-CLI: SSH, bei abgelehntem
     /// Schlüsseltausch ältere Verfahren, bei abgelehnter Verbindung Telnet (wenn erlaubt). Sonst die einfache Shell
     /// mit Eingabeaufforderung (Controller, APs) über die offene bzw. neue Verbindung.
+    /// PowerShell-Skript über ein Ticket eines Windows-Ziels (PowerShell-Remoting mit dem Transport des Ziels).
+    /// Liefert die Ausgabezeilen und die Fehlerzeilen getrennt. Ab 0.1.85.
+    pub fn ps_run(&self, t: CliTicket, script: &str) -> Result<Value, String> {
+        let taken = {
+            let mut tab = lock(&self.tickets);
+            match tab.get(&t.0) {
+                Some(Ticket::Cli { spec, .. }) if spec.protocol == rj_core::Protocol::Psrp => {}
+                Some(Ticket::Busy) => return Err("Ticket ist gerade in Benutzung".into()),
+                Some(_) => return Err("Kein PowerShell-Ticket".into()),
+                None => return Err("Ticket unbekannt oder verfallen (Schlüsseldatenbank gesperrt?)".into()),
+            }
+            let taken = tab.remove(&t.0).ok_or("Ticket unbekannt")?;
+            tab.insert(t.0, Ticket::Busy);
+            taken
+        };
+        let result = match &taken {
+            Ticket::Cli { spec, .. } => {
+                let transport = rj_core::PsrpTransport::effective(spec.transport.clone(), None);
+                let pt = rj_psrp::PsTarget { host: spec.host.clone(), username: spec.credentials.username.clone(), domain: spec.credentials.domain.clone(), transport };
+                rj_psrp::PsSession::start(&pt, &rj_core::Secret::from_bytes(spec.credentials.password.0.clone())).map_err(|e| rj_psrp::explain(e.to_string())).and_then(|mut sess| {
+                    let mut lines = Vec::new();
+                    let mut errors = Vec::new();
+                    sess.run(script, |r| {
+                        if r.stream == "error" {
+                            errors.push(r.text.clone());
+                        } else {
+                            lines.push(r.text.clone());
+                        }
+                    })
+                    .map_err(|e| rj_psrp::explain(e.to_string()))?;
+                    Ok(json!({ "lines": lines, "errors": errors }))
+                })
+            }
+            _ => Err("Kein PowerShell-Ticket".into()),
+        };
+        let mut tab = lock(&self.tickets);
+        // Gesperrt während des Laufs: Ticket ist verworfen und bleibt es.
+        if let Some(Ticket::Busy) = tab.remove(&t.0) {
+            tab.insert(t.0, taken);
+        }
+        result
+    }
+
     pub fn run(&self, t: CliTicket, steps: &[DialogStep], o: &CliOptions) -> Result<CliOutput, String> {
         // Ein Ticket in Benutzung bleibt unangetastet (sonst ginge es dem verloren, der es gerade benutzt).
         let taken = {
@@ -449,7 +492,7 @@ fn shell_session(spec: &JobSpec, known: KnownHosts, steps: &[DialogStep], o: &Cl
 
 /// Behandlung von Eingabeaufforderung und Zeilenende laut Optionen.
 fn style_of(o: &CliOptions) -> crate::overview::remote::ShellStyle {
-    crate::overview::remote::ShellStyle { prompt_gt: o.prompt_gt, newline_cr: o.newline_cr, rows: o.rows, pager: o.pager.clone() }
+    crate::overview::remote::ShellStyle { prompt_gt: o.prompt_gt, newline_cr: o.newline_cr, rows: o.rows, pager: o.pager.clone(), prompt_dollar: o.prompt_dollar, set_prompt: o.set_prompt }
 }
 
 /// SNMP-Werte als JSON-Objekt (OID → Zahl, Text oder `null`).

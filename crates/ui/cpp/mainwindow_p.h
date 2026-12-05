@@ -42,6 +42,9 @@ inline constexpr int RoleMacro = Qt::UserRole + 20;
 /// Ordner „Favoriten“ oben im Baum (true) und Verweise darin (true, RoleId = Ziel).
 inline constexpr int RoleFavFolder = Qt::UserRole + 43;
 inline constexpr int RoleFavLink = Qt::UserRole + 44;
+/// Eigenes Symbol (`fa:<Name>` bzw. `eigen:<Datei>`) und Farbe (Name) eines Eintrags.
+inline constexpr int RoleCustomIcon = Qt::UserRole + 45;
+inline constexpr int RoleIconColor = Qt::UserRole + 46;
 
 QString text(RjBackend* b, const char* key);
 QJsonObject parseJson(const QString& s);

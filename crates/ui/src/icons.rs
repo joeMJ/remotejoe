@@ -49,6 +49,10 @@ pub fn colors(id: &str, dark: bool, style: &str, accent: &str, muted: &str, own:
     if let Some(c) = m.get("macro").cloned() {
         m.insert("login".into(), c);
     }
+    // Wählbare Symbolfarben („c-blue“ …): Töne des Themes, an Helligkeit des Hintergrunds angeglichen.
+    for (name, i) in [("blue", 0), ("green", 1), ("purple", 2), ("orange", 3), ("teal", 4), ("red", 5), ("pink", 7), ("yellow", 8)] {
+        m.insert(format!("c-{name}"), harmonize(set[i], dark));
+    }
     // Punkt für offene Sitzungen: das Grün des Themes, in beiden Stilen gut sichtbar.
     m.insert("session".into(), set[1].to_string());
     for (k, c) in own {
@@ -131,7 +135,14 @@ mod tests {
         assert_ne!(m["rdp"], m["ssh"]);
         let own: BTreeMap<String, String> = [("ssh".to_string(), "#123456".to_string()), ("ssh2".into(), "#000000".into()), ("rdp".into(), "rot".into())].into();
         let m = colors("eingebaut:nord", true, "einheitlich", "#88c0d0", "#d8dee9", &own);
-        assert_eq!((m["ssh"].as_str(), m["rdp"].as_str(), m.len()), ("#123456", "#88c0d0", KINDS.len() + 5), "Arten plus Anmeldung, Controller, Telnet, Konsole und mehrere Wege");
+        assert_eq!((m["ssh"].as_str(), m["rdp"].as_str(), m.len()), ("#123456", "#88c0d0", KINDS.len() + 5 + 8), "Arten plus Anmeldung, Controller, Telnet, Konsole, mehrere Wege und 8 Symbolfarben");
+        // Symbolfarben: im dunklen Design heller als im hellen (lesbar auf dem jeweiligen Grund).
+        let hell = colors("eingebaut:gruvbox-hell", false, "einheitlich", "#076678", "#7c6f64", &none);
+        let dunkel = colors("eingebaut:gruvbox-dunkel", true, "einheitlich", "#83a598", "#a89984", &none);
+        for c in rj_core::ICON_COLORS {
+            let k = format!("c-{c}");
+            assert!(l(&dunkel[&k]) > l(&hell[&k]) + 0.2, "{k}: {} / {}", hell[&k], dunkel[&k]);
+        }
         assert_eq!(m["controller"], "#123456", "Controller folgt der (eigenen) SSH-Farbe");
         assert_eq!(from_hsl(0.0, 1.0, 0.5), "#ff0000");
     }

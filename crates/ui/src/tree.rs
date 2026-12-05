@@ -44,6 +44,9 @@ pub struct UiNode {
     /// Doppelklick öffnet einen anderen Weg als den Hauptweg (Hypervisor: dann lädt der Doppelklick keine Gäste).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub other_way: bool,
+    /// Hypervisor: Gäste beim Aufklappen live abfragen (`None` = wie in den Einstellungen).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_guests: Option<bool>,
     /// Anmeldeobjekt (keine Verbindung, öffnet die Bearbeitung).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub login: bool,
@@ -70,6 +73,37 @@ pub struct UiNode {
     /// neben dem Namen.
     #[serde(skip_serializing_if = "is_zero")]
     pub nested: usize,
+    /// Eigenes Symbol (`fa:<Name>` bzw. `eigen:<Datei>`), am Ziel selbst oder von einem Ordner weitergegeben.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Farbe des Symbols (Name, Ton je Design).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<String>,
+}
+
+/// Von Ordnern weitergegebenes Symbol und Farbe.
+type Inherited = (Option<String>, Option<String>);
+
+/// Symbol und Farbe eines Ziels bzw. Ordners: eigene Angaben vor den weitergegebenen; eine eigene Farbe ohne eigenes
+/// Symbol färbt das weitergegebene bzw. das Standardsymbol.
+fn own_icon(s: &rj_core::Settings, inh: &Inherited) -> Inherited {
+    let icon = s.icon.clone().filter(|i| rj_core::icon_valid(i));
+    let color = s.icon_color.clone().filter(|c| rj_core::ICON_COLORS.contains(&c.as_str()));
+    match icon {
+        Some(i) => (Some(i), color),
+        None => (inh.0.clone(), color.or_else(|| inh.1.clone())),
+    }
+}
+
+/// Was ein Ordner an seinen Inhalt weitergibt.
+fn pass_down(f: &Folder, inh: &Inherited) -> Inherited {
+    if f.settings.icon_inherit {
+        let (i, c) = (f.settings.icon.clone().filter(|i| rj_core::icon_valid(i)), f.settings.icon_color.clone().filter(|c| rj_core::ICON_COLORS.contains(&c.as_str())));
+        if i.is_some() || c.is_some() {
+            return (i.or_else(|| inh.0.clone()), c.or_else(|| inh.1.clone()));
+        }
+    }
+    inh.clone()
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -116,16 +150,19 @@ fn matches(name: &str, host: Option<&str>, q: &[String]) -> bool {
     q.iter().all(|w| hay.contains(w.as_str()))
 }
 
-fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, logins: &[Login], marks: &TreeMarks) -> Vec<UiNode> {
+fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, logins: &[Login], marks: &TreeMarks, inh: &Inherited) -> Vec<UiNode> {
     let mut out = Vec::new();
     for n in &f.children {
         match n {
             Node::Folder(sub) => {
-                let children = build(sub, q, lights, logins, marks);
+                let down = pass_down(sub, inh);
+                let children = build(sub, q, lights, logins, marks, &down);
                 let hit = matches(&sub.name, None, q);
                 if q.is_empty() || hit || !children.is_empty() {
                     // Bei einem Ordnertreffer alle Kinder liefern (aufklappbar), aber nicht als Treffer markiert.
-                    let children = if hit && !q.is_empty() { build(sub, &[], lights, logins, marks) } else { children };
+                    let children = if hit && !q.is_empty() { build(sub, &[], lights, logins, marks, &down) } else { children };
+                    // Ordner zeigen nur ihr eigenes Symbol (weitergegeben wird nur an Ziele); eigene Farbe färbt den Ordner.
+                    let (fi, fc) = own_icon(&sub.settings, &(None, None));
                     out.push(UiNode {
                         id: sub.id,
                         name: mark_visible(&sub.name, false).into_owned(),
@@ -138,6 +175,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         device: None,
                         multi: false,
                         other_way: false,
+                        live_guests: None,
                         login: false,
                         no_overview: false,
                         // Eigenes Symbol nur mit einer aktiven Erweiterung (Sammelabfrage vor dem Aufbau).
@@ -147,12 +185,15 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         role: sub.role.map(|r| r.as_str()),
                         hit: hit && !q.is_empty(),
                         nested: 0,
+                        icon: fi,
+                        icon_color: fc,
                     });
                 }
             }
             Node::Target(t) => {
                 if q.is_empty() || matches(&t.name, Some(&t.host), q) {
                     let display = mark_visible(&t.name, false);
+                    let (ti, tc) = own_icon(&t.settings, inh);
                     out.push(UiNode {
                         id: t.id,
                         suspicious: display != t.name,
@@ -165,6 +206,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         device: None,
                         multi: !t.ways.is_empty(),
                         other_way: t.open_with.is_some_and(|w| t.ways.iter().any(|x| x.id == w)),
+                        live_guests: t.settings.live_guests,
                         login: false,
                         no_overview: t.settings.no_overview,
                         site: false,
@@ -173,6 +215,8 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         role: None,
                         hit: !q.is_empty(),
                         nested: 0,
+                        icon: ti,
+                        icon_color: tc,
                     });
                 }
             }
@@ -195,6 +239,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 device: None,
                 multi: false,
                 other_way: false,
+                live_guests: None,
                 login: false,
                 no_overview: false,
                 site: false,
@@ -203,6 +248,8 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 role: None,
                 hit: !q.is_empty(),
                 nested: 0,
+                icon: None,
+                icon_color: None,
             });
         }
     }
@@ -222,6 +269,7 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 device: None,
                         multi: false,
                         other_way: false,
+                        live_guests: None,
                 login: true,
                 no_overview: false,
                 site: false,
@@ -230,6 +278,8 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 role: None,
                 hit: !q.is_empty(),
                 nested: 0,
+                icon: None,
+                icon_color: None,
             });
         }
     }
@@ -240,7 +290,18 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
 /// (einmal vor dem Aufbau gesammelt, siehe `plugins::tree_marks`).
 pub fn tree(index: &Index, filter: &str, lights: &dyn Fn(Uuid) -> Option<Light>, marks: &TreeMarks) -> Vec<UiNode> {
     let q: Vec<String> = filter.split_whitespace().map(|w| w.to_lowercase()).collect();
-    build(&index.root, &q, lights, &index.logins, marks)
+    build(&index.root, &q, lights, &index.logins, marks, &(None, None))
+}
+
+/// Weitergegebenes Symbol der Ordner über `id` (für Listen wie die Favoriten).
+fn inherited_for(index: &Index, id: Uuid) -> Inherited {
+    let mut inh: Inherited = (None, None);
+    for n in index.path_to(id).unwrap_or_default().iter().rev().skip(1).rev() {
+        if let Node::Folder(f) = n {
+            inh = pass_down(f, &inh);
+        }
+    }
+    inh
 }
 
 /// Flache Liste für eine Ansicht oder die Favoriten (Reihenfolge der Liste;
@@ -252,7 +313,7 @@ pub fn listed(index: &Index, ids: &[Uuid], filter: &str, lights: &dyn Fn(Uuid) -
         let Some(node) = index.path_to(*id).and_then(|p| p.last().copied()) else { continue };
         let mut tmp = Folder::new("");
         tmp.children.push(node.clone());
-        out.extend(build(&tmp, &q, lights, &index.logins, marks));
+        out.extend(build(&tmp, &q, lights, &index.logins, marks, &inherited_for(index, *id)));
     }
     out
 }
@@ -364,6 +425,45 @@ mod tests {
 
     /// Nur Darstellung: APs stehen unter ihrem Controller (gleicher Ordner), zugeklappt mit Anzahl; Ziele in anderen
     /// Ordnern, Ketten und Selbstverweise bleiben, wo sie sind.
+    /// Eigenes Symbol: Ordner zeigen nur ihr eigenes; mit „weitergeben“ erben Ziele (auch in Unterordnern) Symbol und
+    /// Farbe; ein eigenes Symbol bzw. eine eigene Farbe am Ziel geht vor; ungültige Angaben gelten nicht.
+    #[test]
+    fn icons_inherit_from_folders() {
+        let mut idx = Index::default();
+        let mut f = Folder::new("Server");
+        f.settings.icon = Some("fa:server".into());
+        f.settings.icon_color = Some("teal".into());
+        f.settings.icon_inherit = true;
+        let mut sub = Folder::new("Unter");
+        let plain = rj_core::Target::new("a", Protocol::Ssh, "192.0.2.1");
+        let mut own = rj_core::Target::new("b", Protocol::Ssh, "192.0.2.2");
+        own.settings.icon = Some("eigen:pve.svg".into());
+        let mut colored = rj_core::Target::new("c", Protocol::Ssh, "192.0.2.3");
+        colored.settings.icon_color = Some("red".into());
+        let mut bad = rj_core::Target::new("d", Protocol::Ssh, "192.0.2.4");
+        bad.settings.icon = Some("../x".into());
+        let (pa, pb, pc, pd) = (plain.id, own.id, colored.id, bad.id);
+        sub.children.push(Node::Target(plain));
+        f.children.extend([Node::Folder(sub), Node::Target(own), Node::Target(colored), Node::Target(bad)]);
+        idx.root.children.push(Node::Folder(f));
+        let t = tree(&idx, "", &|_| None, &TreeMarks::default());
+        let find = |id: Uuid| -> UiNode {
+            fn walk(n: &[UiNode], id: Uuid) -> Option<UiNode> {
+                n.iter().find_map(|x| if x.id == id { Some(x.clone()) } else { walk(&x.children, id) })
+            }
+            walk(&t, id).unwrap()
+        };
+        assert_eq!((t[0].icon.as_deref(), t[0].icon_color.as_deref()), (Some("fa:server"), Some("teal")));
+        assert_eq!(t[0].children[0].icon, None, "Unterordner zeigt kein geerbtes Symbol");
+        assert_eq!((find(pa).icon.as_deref(), find(pa).icon_color.as_deref()), (Some("fa:server"), Some("teal")));
+        assert_eq!((find(pb).icon.as_deref(), find(pb).icon_color.as_deref()), (Some("eigen:pve.svg"), None));
+        assert_eq!((find(pc).icon.as_deref(), find(pc).icon_color.as_deref()), (Some("fa:server"), Some("red")));
+        assert_eq!(find(pd).icon.as_deref(), Some("fa:server"), "ungültige eigene Angabe gilt nicht");
+        // Favoriten: Weitergabe der Ordner auch in der flachen Liste.
+        let l = listed(&idx, &[pa], "", &|_| None, &TreeMarks::default());
+        assert_eq!(l[0].icon.as_deref(), Some("fa:server"));
+    }
+
     #[test]
     fn display_parents_nest_targets_of_the_same_folder() {
         let mut idx = Index::default();

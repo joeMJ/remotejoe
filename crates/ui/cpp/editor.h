@@ -246,6 +246,12 @@ private:
 	QLineEdit* m_desc = nullptr;
 	QCheckBox* m_fav = nullptr;
 	QCheckBox* m_noOverview = nullptr;
+	// Eigenes Symbol (Angabe „fa:…“/„eigen:…“), Farbe, Weitergabe an den Inhalt (Ordner).
+	QString m_iconSpec;
+	class QToolButton* m_iconBtn = nullptr;
+	QComboBox* m_iconColor = nullptr;
+	QCheckBox* m_iconInherit = nullptr;
+	QComboBox* m_liveGuests = nullptr;
 	QComboBox* m_inventory = nullptr;
 	class WaysEditor* m_ways = nullptr;
 	// Verbindung

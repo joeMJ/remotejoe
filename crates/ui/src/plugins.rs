@@ -609,7 +609,10 @@ pub fn folder_update(app: &mut App, id: Uuid, form: &Value) -> Result<(), String
 
 pub fn target_saving(t: &mut Target) {
     for p in all() {
+        let before = t.settings.clone();
         p.target_saving(t);
+        // Ältere Erweiterungen geben das Ziel ohne neuere Felder zurück: Felder des Kerns bleiben.
+        rj_core::edit::keep_core_settings(&before, &mut t.settings);
     }
 }
 

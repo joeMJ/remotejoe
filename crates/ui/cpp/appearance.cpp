@@ -1,4 +1,14 @@
 #include "appearance.h"
+#include <QHBoxLayout>
+#include <QPushButton>
+#include <QComboBox>
+#include <QJsonDocument>
+#include <QUrl>
+#include <QDesktopServices>
+#include <QPainter>
+#include <QToolButton>
+#include "faicons.h"
+#include "symbolpicker.h"
 
 #include <QtWidgets/QSpinBox>
 
@@ -195,6 +205,62 @@ AppearanceTab::AppearanceTab(RjBackend* backend, QWidget* parent)
 	form->addRow(QString(), m_sortFolders);
 	m_groupedFirst = new QCheckBox(T("appearance.grouped_first"), page);
 	form->addRow(QString(), m_groupedFirst);
+	m_liveGuests = new QCheckBox(T("appearance.live_guests"), page);
+	m_liveGuests->setToolTip(T("appearance.live_guests.tip"));
+	form->addRow(QString(), m_liveGuests);
+	// Symbole: Vorgaben für neue Objekte und Ordner der eigenen Symbole.
+	{
+		form->addRow(new QLabel(QStringLiteral("<b>%1</b>").arg(T("appearance.symbols").toHtmlEscaped()), page));
+		m_newColor = new QComboBox(page);
+		m_newColor->addItem(T("edit.icon.color.default"), QString());
+		for (const RjColorSlot& c : kRjColorSlots)
+			m_newColor->addItem(QString::fromUtf8(c.label), QString::fromLatin1(c.name));
+		form->addRow(T("appearance.new_icon_color"), m_newColor);
+		auto* fr = new QWidget(page);
+		auto* fl = new QHBoxLayout(fr);
+		fl->setContentsMargins(0, 0, 0, 0);
+		m_newFolderIcon = new QToolButton(fr);
+		m_newFolderIcon->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		auto* clear = new QToolButton(fr);
+		clear->setText(T("edit.icon.clear"));
+		fl->addWidget(m_newFolderIcon);
+		fl->addWidget(clear);
+		fl->addStretch(1);
+		form->addRow(T("appearance.new_folder_icon"), fr);
+		auto* dr = new QWidget(page);
+		auto* dl = new QHBoxLayout(dr);
+		dl->setContentsMargins(0, 0, 0, 0);
+		m_symbolsDir = new QLabel(dr);
+		m_symbolsDir->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		m_symbolsDir->setWordWrap(true);
+		auto* open = new QPushButton(T("appearance.symbols_open"), dr);
+		dl->addWidget(m_symbolsDir, 1);
+		dl->addWidget(open);
+		form->addRow(T("appearance.symbols_dir"), dr);
+		auto call = [this](const QJsonObject& cmd) { return parse(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)))); };
+		connect(m_newColor, &QComboBox::currentIndexChanged, this, [this] {
+			if (!m_loading)
+				apply({ { QStringLiteral("new_icon_color"), m_newColor->currentData().toString() } });
+			refreshNewFolderIcon();
+		});
+		connect(m_newFolderIcon, &QToolButton::clicked, this, [this, call] {
+			const QString pick = rjPickSymbol(this, call, m_newFolderSpec, m_newColor->currentData().toString());
+			if (pick.isEmpty())
+				return;
+			m_newFolderSpec = pick;
+			refreshNewFolderIcon();
+			apply({ { QStringLiteral("new_folder_icon"), pick } });
+		});
+		connect(clear, &QToolButton::clicked, this, [this] {
+			m_newFolderSpec.clear();
+			refreshNewFolderIcon();
+			apply({ { QStringLiteral("new_folder_icon"), QString() } });
+		});
+		connect(open, &QPushButton::clicked, this, [call] {
+			const QJsonObject r = call({ { QStringLiteral("op"), QStringLiteral("symbols") }, { QStringLiteral("create"), true } });
+			QDesktopServices::openUrl(QUrl::fromLocalFile(r.value(QStringLiteral("dir")).toString()));
+		});
+	}
 	for (QSpinBox** sp : { &m_flyOpen, &m_flyClose })
 	{
 		*sp = new QSpinBox(page);
@@ -344,6 +410,10 @@ AppearanceTab::AppearanceTab(RjBackend* backend, QWidget* parent)
 		if (!m_loading)
 			apply({ { QStringLiteral("grouped_first"), on } });
 	});
+	connect(m_liveGuests, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_loading)
+			apply({ { QStringLiteral("live_guests"), on } });
+	});
 	connect(m_flyOpen, &QSpinBox::editingFinished, this, [this] {
 		if (!m_loading)
 			apply({ { QStringLiteral("flyout_open_ms"), m_flyOpen->value() } });
@@ -433,6 +503,11 @@ void AppearanceTab::reload()
 	m_favorites->setChecked(m_state.value(QStringLiteral("show_favorites")).toBool(true));
 	m_sortFolders->setChecked(m_state.value(QStringLiteral("sort_folders_first")).toBool(true));
 	m_groupedFirst->setChecked(m_state.value(QStringLiteral("grouped_first")).toBool(false));
+	m_liveGuests->setChecked(m_state.value(QStringLiteral("live_guests")).toBool(true));
+	m_newColor->setCurrentIndex(qMax(0, m_newColor->findData(m_state.value(QStringLiteral("new_icon_color")).toString())));
+	m_newFolderSpec = m_state.value(QStringLiteral("new_folder_icon")).toString();
+	m_symbolsDir->setText(m_state.value(QStringLiteral("symbols_dir")).toString());
+	refreshNewFolderIcon();
 	m_flyOpen->setValue(m_state.value(QStringLiteral("flyout_open_ms")).toInt(300));
 	m_flyClose->setValue(m_state.value(QStringLiteral("flyout_close_ms")).toInt(500));
 	m_searchMin->setValue(m_state.value(QStringLiteral("search_min_chars")).toInt(4));
@@ -610,4 +685,19 @@ void AppearanceTab::resizeEvent(QResizeEvent* e)
 {
 	ToolTab::resizeEvent(e);
 	placeTiles();
+}
+
+void AppearanceTab::refreshNewFolderIcon()
+{
+	if (!m_newFolderIcon)
+		return;
+	QPixmap pm(20, 20);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	const QColor c = rjIconSlotColor(m_newColor->currentData().toString()).isValid() ? rjIconSlotColor(m_newColor->currentData().toString()) : faMutedColor();
+	if (m_newFolderSpec.isEmpty() || !rjPaintSymbol(&p, QRectF(1, 1, 18, 18), m_newFolderSpec, c))
+		faPaint(&p, QRectF(1, 1, 18, 18), QStringLiteral("r-folder"), c);
+	p.end();
+	m_newFolderIcon->setIcon(QIcon(pm));
+	m_newFolderIcon->setText(m_newFolderSpec.isEmpty() ? m_backend->text(QStringLiteral("appearance.new_folder_icon.none")) : rjSymbolLabel(m_newFolderSpec) + QStringLiteral(" …"));
 }

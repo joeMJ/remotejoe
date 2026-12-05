@@ -357,7 +357,15 @@ pub struct ShellStyle {
     pub rows: u32,
     /// Text der Blätter-Rückfrage (leer = aus): mit Leertaste beantworten, Zeile aus der Ausgabe entfernen.
     pub pager: String,
+    /// Auch eine Zeile, die auf `$` endet (ohne Leerzeichen, z. B. `nutzer@host:~$`), gilt als Eingabeaufforderung.
+    pub prompt_dollar: bool,
+    /// Wird nach dem Anmelden keine Eingabeaufforderung erkannt: einmal eine eigene setzen (`PS1`) und mit ihr
+    /// weiterarbeiten – für Shells mit Leerzeichen oder Farben in der Eingabeaufforderung oder nur `# `.
+    pub set_prompt: bool,
 }
+
+/// Eigene Eingabeaufforderung (siehe [`ShellStyle::set_prompt`]); ohne Leerzeichen, endet auf `#`.
+pub const OWN_PROMPT: &str = "rjprompt#";
 
 /// Letzte nicht leere Zeile ist eine Eingabeaufforderung wie `name#` (ohne Leerzeichen; „Serial #“ in der Kopfzeile
 /// von `show aps` endet ebenfalls auf „#“, enthält aber ein Leerzeichen).
@@ -371,8 +379,49 @@ fn is_prompt_with(line: &str, style: &ShellStyle) -> bool {
         return true;
     }
     let l = line.trim();
+    if style.prompt_dollar && l.ends_with('$') && l.len() > 1 && !l.contains(char::is_whitespace) {
+        return true;
+    }
     // `name>` ohne Leerzeichen, oder eine kurze Zeile, die mit `>` beginnt (z. B. `>` bzw. `>(ro)`).
     style.prompt_gt && ((l.ends_with('>') && !l.starts_with('<') && !l.contains(char::is_whitespace)) || (l.starts_with('>') && l.chars().count() <= 24))
+}
+
+/// Terminal-Steuerfolgen entfernen (CSI `ESC [ … Endzeichen`, OSC `ESC ] … BEL` bzw. `ESC \\`, zweistellige wie
+/// `ESC =`), nur für die Erkennung von Echo und Eingabeaufforderung: Manche Terminals setzen den Cursor oder den
+/// Fenstertitel rund um die Eingabeaufforderung (z. B. eine Pseudokonsole), dann endet die Zeile nicht auf `#`.
+fn strip_escapes(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('[') => {
+                for d in it.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&d) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(d) = it.next() {
+                    if d == '\u{7}' || (d == '\u{1b}' && it.peek() == Some(&'\\')) {
+                        if d == '\u{1b}' {
+                            it.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            Some('(' | ')') => {
+                it.next();
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn seg_lines(seg: &str) -> Vec<&str> {
@@ -386,7 +435,39 @@ fn command_done(seg: &str, cmd: &str) -> Option<String> {
     command_done_with(seg, cmd, &ShellStyle::default())
 }
 
+/// Cursor-Setzen (`ESC [ z;s H`) als Zeilenumbruch: Eine Pseudokonsole schreibt eine neue Zeile manchmal nur so.
+fn cursor_breaks(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    let mut rest = seg;
+    while let Some(i) = rest.find("\u{1b}[") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 2..];
+        let end = tail.find(|c: char| ('\u{40}'..='\u{7e}').contains(&c));
+        match end {
+            Some(e) if tail[e..].starts_with('H') && tail[..e].chars().all(|c| c.is_ascii_digit() || c == ';') => {
+                out.push('\n');
+                rest = &tail[e + 1..];
+            }
+            Some(e) => {
+                out.push_str(&rest[i..i + 2 + e + 1]);
+                rest = &tail[e + 1..];
+            }
+            None => {
+                out.push_str(&rest[i..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn command_done_with(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String> {
+    // Rückfall nur, wenn die Zeilen selbst nichts ergeben: Cursor-Setzen als Zeilenumbruch (Pseudokonsole).
+    command_done_lines(seg, cmd, style).or_else(|| if seg.contains("\u{1b}[") { command_done_lines(&cursor_breaks(seg), cmd, style) } else { None })
+}
+
+fn command_done_lines(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String> {
     let cleaned: String;
     let seg = if style.pager.is_empty() {
         seg
@@ -395,9 +476,11 @@ fn command_done_with(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String>
         cleaned.as_str()
     };
     let lines = seg_lines(seg);
-    let echo = lines.iter().position(|l| l.contains(cmd))?;
-    let last = lines.iter().rposition(|l| !l.trim().is_empty())?;
-    (last > echo && is_prompt_with(lines[last], style)).then(|| lines[echo + 1..last].join("\n"))
+    // Erkennung ohne Steuerfolgen (je Zeile, Zeilenzahl bleibt gleich); die Ausgabe bleibt unverändert.
+    let plain: Vec<String> = lines.iter().map(|l| strip_escapes(l)).collect();
+    let echo = plain.iter().position(|l| l.contains(cmd))?;
+    let last = plain.iter().rposition(|l| !l.trim().is_empty())?;
+    (last > echo && is_prompt_with(&plain[last], style)).then(|| lines[echo + 1..last].join("\n"))
 }
 
 /// Interaktive Shell: auf die Eingabeaufforderung warten, dann
@@ -435,7 +518,8 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
     let mut answered = false;
     // Ohne erkennbare Eingabeaufforderung nach 3 s trotzdem senden (Gerät ohne Prompt-Zeile).
     let mut waiting = true;
-    let first_wait = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut first_wait = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut prompt_set = false;
     let mut idx = 0;
     let mut mark = 0;
     // Position nach der letzten beantworteten Blätter-Rückfrage.
@@ -451,7 +535,7 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
                 buf.extend_from_slice(&d);
                 let text = String::from_utf8_lossy(&buf[mark..]).into_owned();
                 if waiting {
-                    if seg_lines(&text).iter().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| is_prompt_with(l, style)) {
+                    if seg_lines(&text).iter().map(|l| strip_escapes(l)).rev().find(|l| !l.trim().is_empty()).is_some_and(|l| is_prompt_with(&l, style)) {
                         waiting = false;
                         sh.write(format!("{}{nl}", cmds[0]).as_bytes()).await.map_err(|e| e.to_string())?;
                         mark = buf.len();
@@ -479,6 +563,13 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
                 }
             }
             Ok(Some(_)) | Ok(None) => break,
+            Err(_) if waiting && style.set_prompt && !prompt_set => {
+                // Keine erkennbare Eingabeaufforderung: eigene setzen und erneut warten.
+                prompt_set = true;
+                sh.write(format!("PS1='{OWN_PROMPT} '; PROMPT_COMMAND=''{nl}").as_bytes()).await.map_err(|e| e.to_string())?;
+                first_wait = tokio::time::Instant::now() + Duration::from_secs(5);
+                mark = buf.len();
+            }
             Err(_) if waiting => {
                 waiting = false;
                 sh.write(format!("{}{nl}", cmds[0]).as_bytes()).await.map_err(|e| e.to_string())?;
@@ -512,7 +603,13 @@ mod tests {
 
     #[test]
     fn gt_prompt_only_with_option() {
-        let gt = ShellStyle { prompt_gt: true, newline_cr: true, rows: 0, pager: String::new() };
+        let gt = ShellStyle { prompt_gt: true, newline_cr: true, rows: 0, pager: String::new(), prompt_dollar: false, set_prompt: false };
+        assert!(is_prompt_with(&format!("{OWN_PROMPT} "), &ShellStyle::default()));
+        let dollar = ShellStyle { prompt_dollar: true, ..ShellStyle::default() };
+        assert!(is_prompt_with("nutzer@host:~$", &dollar));
+        assert!(!is_prompt_with("nutzer@host:~$", &ShellStyle::default()));
+        assert!(!is_prompt_with("kostet 5 $", &dollar));
+        assert!(!is_prompt_with("$", &dollar));
         let gt = &gt;
         let seg = "> show uptime\r\nLaufzeit 3 Tage\r\n\r\nuser@GW:/\r\n> ";
         assert_eq!(command_done(seg, "show uptime"), None, "ohne Option wie bisher");
@@ -526,9 +623,29 @@ mod tests {
         assert!(!is_prompt_with("router>", &ShellStyle::default()));
         assert!(is_prompt_with("sw1#", &ShellStyle::default()));
         // Blätter-Rückfrage wird aus der Ausgabe entfernt.
-        let pg = ShellStyle { prompt_gt: true, newline_cr: true, rows: 0, pager: "-- weiter --".into() };
+        let pg = ShellStyle { prompt_gt: true, newline_cr: true, rows: 0, pager: "-- weiter --".into(), prompt_dollar: false, set_prompt: false };
         let paged = ">(ro) show a\r\nZeile 1\r\n-- weiter --\rZeile 2\r\n\r\nuser@GW:/\r\n>(ro) ";
         assert_eq!(command_done_with(paged, "show a", &pg).as_deref(), Some("Zeile 1\nZeile 2\n\nuser@GW:/"));
+    }
+
+    #[test]
+    fn prompt_behind_terminal_escapes() {
+        // Pseudokonsole: Cursor und Sichtbarkeit rund um die Eingabeaufforderung, Fenstertitel davor.
+        let seg = "\u{1b}[?25l\u{1b}[6;1Hrjprompt#set S=QUJD\u{1b}[?25h\r\n\r\n\u{1b}[?25l\u{1b}[7;1Hrjprompt#\u{1b}[?25h";
+        assert_eq!(command_done(seg, "set S=QUJD").as_deref(), Some(""));
+        let titled = "Ausgabe\r\n\u{1b}]0;Administrator: C:\\WINDOWS\\system32\\conhost.exe\u{7}\u{1b}[?25l\u{1b}[9;1Hrjprompt#\u{1b}[?25h";
+        assert!(command_done(&format!("echo x\r\n{titled}"), "echo x").is_some());
+        // bash mit „bracketed paste“: Ende der Einfügemarke und Eingabeaufforderung in einer Zeile.
+        let bp = "S=QUJD\r\n\u{1b}[?2004l\r\u{1b}[?2004hroot@host:~# ";
+        assert_eq!(command_done(bp, "S=QUJD").as_deref(), Some(""), "nach dem Filtern steht der Wagenrücklauf vorn");
+        // Pseudokonsole ohne Zeilenumbruch: Eingabeaufforderung per Cursor-Sprung direkt hinter dem Echo.
+        let jump = "\u{1b}[?25lset S=%S%QUJD\u{1b}[13;1Hrjprompt#\u{1b}[?25h";
+        assert_eq!(command_done(jump, "set S=%S%QUJD").as_deref(), Some(""));
+        assert_eq!(cursor_breaks("a\u{1b}[13;1Hb\u{1b}[?25hc\u{1b}[Hd"), "a\nb\u{1b}[?25hc\nd");
+        assert_eq!(strip_escapes("\u{1b}[1;32mgrün\u{1b}[0m \u{1b}(Bx\u{1b}=y"), "grün xy");
+        // Ausgabe bleibt unverändert (mit Steuerfolgen).
+        let colored = "ls\r\n\u{1b}[34mordner\u{1b}[0m\r\nsw1#";
+        assert_eq!(command_done(colored, "ls").as_deref(), Some("\u{1b}[34mordner\u{1b}[0m"));
     }
 
     #[test]

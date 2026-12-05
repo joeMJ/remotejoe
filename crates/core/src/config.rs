@@ -172,6 +172,15 @@ pub struct AppearanceSettings {
     pub sort_folders_first: bool,
     /// „Inhalt alphabetisch sortieren“: Ordner, die eine Erweiterung als gruppiert meldet, vor den übrigen.
     pub grouped_first: bool,
+    /// Gäste von Hypervisoren (Proxmox, Hyper-V) beim Aufklappen im Baum live abfragen; je Ziel überschreibbar
+    /// (`Settings::live_guests`). Aus: Aufklappen zeigt nur Einträge, die eine Erweiterung darunter meldet.
+    pub live_guests: bool,
+    /// Vorgabe für neue Ziele und Ordner: Symbolfarbe (Name aus `ICON_COLORS`, leer = Design). Ab 0.1.85.
+    #[serde(default)]
+    pub new_icon_color: String,
+    /// Vorgabe für neue Ordner: Symbol (`fa:<Name>` bzw. `eigen:<Datei>`, leer = Ordner). Ab 0.1.85.
+    #[serde(default)]
+    pub new_folder_icon: String,
     /// Zielbereich (F9-Block) angeheftet; sonst klappt er ein und öffnet beim Überfahren der Registerkarte „Ziele“.
     pub tree_pinned: bool,
     /// Verzögerung beim Aufklappen (Verweilen über „Ziele“) und Zuklappen (nach dem Verlassen), in Millisekunden.
@@ -204,6 +213,9 @@ impl Default for AppearanceSettings {
             show_favorites: true,
             sort_folders_first: true,
             grouped_first: false,
+            live_guests: true,
+            new_icon_color: String::new(),
+            new_folder_icon: String::new(),
             tree_pinned: true,
             flyout_open_ms: 300,
             flyout_close_ms: 500,

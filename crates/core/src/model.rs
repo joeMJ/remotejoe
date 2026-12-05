@@ -907,6 +907,35 @@ pub struct Settings {
     /// Einfachklick im Baum öffnet für dieses Ziel keine Übersichtsseite (nur auswählen). Wird nicht vererbt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_overview: bool,
+    /// Hypervisor-Ziel: Gäste beim Aufklappen live abfragen (`None` = wie in den Einstellungen). Neues Feld ab
+    /// 0.1.85; ältere Fassungen überlesen es. Wird nicht vererbt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_guests: Option<bool>,
+    /// Eigenes Symbol im Baum: `fa:<Name>` (eingebaute Auswahl) oder `eigen:<Datei>` (Ordner `symbole/` im
+    /// Datenordner). Neues Feld ab 0.1.85; ältere Fassungen überlesen es.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Farbe des Symbols als Name ([`ICON_COLORS`]); der Ton kommt aus dem Design (hell/dunkel). Ab 0.1.85.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<String>,
+    /// Ordner: Symbol und Farbe an alle Ziele darin weitergeben, die selbst keins haben. Ab 0.1.85.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_inherit: bool,
+}
+
+/// Namen der wählbaren Symbolfarben (Ton je Design).
+pub const ICON_COLORS: [&str; 8] = ["blue", "green", "purple", "orange", "teal", "red", "pink", "yellow"];
+
+/// Symbolangabe gültig? `fa:` mit Kleinbuchstaben, Ziffern und `-`; `eigen:` mit einem Dateinamen (SVG/PNG) ohne Pfad.
+pub fn icon_valid(icon: &str) -> bool {
+    if let Some(n) = icon.strip_prefix("fa:") {
+        return !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    }
+    if let Some(f) = icon.strip_prefix("eigen:") {
+        let lower = f.to_ascii_lowercase();
+        return !f.is_empty() && f.len() <= 128 && !f.starts_with('.') && f.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-')) && (lower.ends_with(".svg") || lower.ends_with(".png"));
+    }
+    false
 }
 
 impl Settings {
@@ -923,6 +952,10 @@ impl Settings {
             && self.inventory.is_none()
             && self.secrets.is_empty()
             && !self.no_overview
+            && self.live_guests.is_none()
+            && self.icon.is_none()
+            && self.icon_color.is_none()
+            && !self.icon_inherit
     }
 }
 
@@ -1294,5 +1327,25 @@ mod extra_tests {
         let old: OldFolder = serde_json::from_value(json).unwrap();
         assert_eq!(old.name, "Ordner A");
         assert!(old.children.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn icon_names() {
+        assert!(icon_valid("fa:server") && icon_valid("fa:r-folder") && icon_valid("eigen:proxmox.svg") && icon_valid("eigen:Mein Logo_1.png"));
+        for bad in ["server", "fa:", "fa:Server", "fa:../x", "eigen:../x.svg", "eigen:a/b.svg", "eigen:x.exe", "eigen:.svg", "eigen:a\\b.png"] {
+            assert!(!icon_valid(bad), "{bad}");
+        }
+        let s = Settings { icon: Some("fa:server".into()), ..Default::default() };
+        assert!(!s.is_empty());
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        // Ältere Dateien ohne die Felder bleiben lesbar.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.icon.is_none() && !old.icon_inherit);
     }
 }

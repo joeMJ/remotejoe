@@ -1,3 +1,19 @@
+## 0.1.85 – Eigene Symbole für Ziele und Ordner
+
+- Eigene Symbole: In den Eigenschaften lässt sich unter „Symbol“ für jedes Ziel und jeden Ordner ein eigenes Symbol wählen – 224 eingebaute Symbole aus Font Awesome Free (CC BY 4.0), mit Suche.
+- Eigene Dateien: SVG- oder PNG-Dateien im Ordner `daten/symbole` des Datenordners erscheinen unter „Eigene Symbole“; „Ordner öffnen“ legt ihn bei Bedarf an. Sie werden nie mit remotejoe weitergegeben; fehlt eine Datei auf einem anderen Rechner, gilt das normale Symbol.
+- Acht Farben, passend zum hellen und dunklen Design; die Vorschau zeigt das Symbol auf hellem und dunklem Grund.
+- Ordner können Symbol und Farbe an ihren Inhalt weitergeben (Haken „weitergeben“).
+- Vorgaben für neue Objekte (Farbe, Ordnersymbol) unter Extras → Einstellungen … → Darstellung.
+- Der Reiter einer Verbindung zeigt das eigene Symbol des Ziels in seiner Farbe.
+- Die Ladezeit beim Start bleibt unverändert; Symbole werden erst bei Bedarf gezeichnet.
+- Gäste von Hypervisoren lassen sich beim Aufklappen live abfragen (Einstellung unter Darstellung, je Ziel überschreibbar); die Konsole eines Gastes geht auch über einen weiteren Zugangsweg des Hypervisors.
+- Die Inventarabfrage über einen SSH-Zugangsweg nutzt dessen eigene Zugangsdaten (Vorrang wie beim Verbinden).
+- Die Eingabeaufforderung wird zuverlässiger erkannt.
+- Laufende Aufträge in der Statusleiste zählen „seit … s“ im Sekundentakt hoch.
+- Speichern: Kann eine Änderung nicht in die Datenbank übernommen werden, meldet remotejoe einen Fehler, statt sie still zu verwerfen.
+- Handbuch: neuer Abschnitt „Eigene Symbole“.
+
 ## 0.1.84 – Suche in den Auswahlfeldern verständlicher
 
 - Auswahl von Anmeldeobjekten: Ein Klick ins Feld zeigt die Liste aller Einträge; Tippen filtert sie nach Teilen des Namens. Im leeren Feld steht „Tippen zum Suchen“.

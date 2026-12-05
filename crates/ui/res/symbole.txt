@@ -1,0 +1,226 @@
+# Auswahl für Ziel- und Ordnersymbole (Font Awesome Free 6.7.2, CC BY 4.0; keine Marken).
+# Gruppe<TAB>Symbol; „r-“ = Umrissform.
+Server und Rechner	server
+Server und Rechner	computer
+Server und Rechner	desktop
+Server und Rechner	display
+Server und Rechner	laptop
+Server und Rechner	laptop-code
+Server und Rechner	tablet-screen-button
+Server und Rechner	mobile-screen-button
+Server und Rechner	mobile-screen
+Server und Rechner	tv
+Server und Rechner	terminal
+Server und Rechner	code
+Server und Rechner	microchip
+Server und Rechner	memory
+Server und Rechner	hard-drive
+Server und Rechner	floppy-disk
+Server und Rechner	compact-disc
+Server und Rechner	database
+Server und Rechner	box
+Server und Rechner	boxes-stacked
+Server und Rechner	cube
+Server und Rechner	cubes
+Server und Rechner	layer-group
+Server und Rechner	cloud
+Server und Rechner	cloud-arrow-up
+Server und Rechner	cloud-arrow-down
+Server und Rechner	robot
+Server und Rechner	gamepad
+Netz	network-wired
+Netz	ethernet
+Netz	wifi
+Netz	signal
+Netz	tower-broadcast
+Netz	tower-cell
+Netz	satellite-dish
+Netz	satellite
+Netz	route
+Netz	sitemap
+Netz	diagram-project
+Netz	share-nodes
+Netz	circle-nodes
+Netz	link
+Netz	plug
+Netz	plug-circle-check
+Netz	globe
+Netz	earth-europe
+Netz	arrows-left-right
+Netz	arrow-right-arrow-left
+Netz	arrows-to-circle
+Netz	arrows-to-dot
+Speicher und Daten	folder
+Speicher und Daten	folder-open
+Speicher und Daten	folder-tree
+Speicher und Daten	box-archive
+Speicher und Daten	file
+Speicher und Daten	file-lines
+Speicher und Daten	file-code
+Speicher und Daten	file-zipper
+Speicher und Daten	file-shield
+Speicher und Daten	file-export
+Speicher und Daten	file-import
+Speicher und Daten	table-cells
+Speicher und Daten	chart-line
+Speicher und Daten	chart-column
+Speicher und Daten	chart-pie
+Speicher und Daten	gauge
+Speicher und Daten	gauge-high
+Geräte	print
+Geräte	fax
+Geräte	camera
+Geräte	video
+Geräte	phone
+Geräte	headset
+Geräte	microphone
+Geräte	volume-high
+Geräte	keyboard
+Geräte	computer-mouse
+Geräte	plug-circle-bolt
+Geräte	battery-full
+Geräte	car-battery
+Geräte	lightbulb
+Geräte	temperature-half
+Geräte	fan
+Geräte	snowflake
+Geräte	fire-flame-curved
+Geräte	bolt
+Geräte	solar-panel
+Geräte	charging-station
+Sicherheit	shield
+Sicherheit	shield-halved
+Sicherheit	shield-virus
+Sicherheit	lock
+Sicherheit	lock-open
+Sicherheit	unlock
+Sicherheit	key
+Sicherheit	user-shield
+Sicherheit	user-lock
+Sicherheit	fingerprint
+Sicherheit	certificate
+Sicherheit	id-card
+Sicherheit	id-badge
+Sicherheit	eye
+Sicherheit	eye-slash
+Sicherheit	bug
+Sicherheit	virus
+Sicherheit	mask
+Dienste und Werkzeuge	gear
+Dienste und Werkzeuge	gears
+Dienste und Werkzeuge	screwdriver-wrench
+Dienste und Werkzeuge	wrench
+Dienste und Werkzeuge	toolbox
+Dienste und Werkzeuge	hammer
+Dienste und Werkzeuge	envelope
+Dienste und Werkzeuge	envelope-open
+Dienste und Werkzeuge	inbox
+Dienste und Werkzeuge	paper-plane
+Dienste und Werkzeuge	comments
+Dienste und Werkzeuge	comment
+Dienste und Werkzeuge	calendar
+Dienste und Werkzeuge	calendar-days
+Dienste und Werkzeuge	clock
+Dienste und Werkzeuge	stopwatch
+Dienste und Werkzeuge	bell
+Dienste und Werkzeuge	rotate
+Dienste und Werkzeuge	arrows-rotate
+Dienste und Werkzeuge	download
+Dienste und Werkzeuge	upload
+Dienste und Werkzeuge	magnifying-glass
+Dienste und Werkzeuge	list-check
+Dienste und Werkzeuge	clipboard-check
+Dienste und Werkzeuge	flask
+Dienste und Werkzeuge	vial
+Dienste und Werkzeuge	heart-pulse
+Dienste und Werkzeuge	stethoscope
+Dienste und Werkzeuge	music
+Dienste und Werkzeuge	film
+Dienste und Werkzeuge	photo-film
+Dienste und Werkzeuge	image
+Dienste und Werkzeuge	book
+Dienste und Werkzeuge	book-open
+Dienste und Werkzeuge	graduation-cap
+Orte und Organisation	building
+Orte und Organisation	building-user
+Orte und Organisation	city
+Orte und Organisation	house
+Orte und Organisation	house-chimney
+Orte und Organisation	house-laptop
+Orte und Organisation	school
+Orte und Organisation	hospital
+Orte und Organisation	industry
+Orte und Organisation	warehouse
+Orte und Organisation	store
+Orte und Organisation	shop
+Orte und Organisation	church
+Orte und Organisation	landmark
+Orte und Organisation	tree
+Orte und Organisation	mountain
+Orte und Organisation	location-dot
+Orte und Organisation	map
+Orte und Organisation	map-location-dot
+Orte und Organisation	flag
+Orte und Organisation	users
+Orte und Organisation	user
+Orte und Organisation	user-tie
+Orte und Organisation	user-gear
+Orte und Organisation	people-group
+Orte und Organisation	briefcase
+Zustand und Markierung	star
+Zustand und Markierung	heart
+Zustand und Markierung	bookmark
+Zustand und Markierung	tag
+Zustand und Markierung	tags
+Zustand und Markierung	thumbtack
+Zustand und Markierung	circle-check
+Zustand und Markierung	circle-xmark
+Zustand und Markierung	circle-exclamation
+Zustand und Markierung	triangle-exclamation
+Zustand und Markierung	circle-info
+Zustand und Markierung	circle-question
+Zustand und Markierung	circle
+Zustand und Markierung	square
+Zustand und Markierung	ban
+Zustand und Markierung	power-off
+Zustand und Markierung	play
+Zustand und Markierung	pause
+Zustand und Markierung	stop
+Zustand und Markierung	flag-checkered
+Zustand und Markierung	fire
+Zustand und Markierung	skull
+Zustand und Markierung	trophy
+Zustand und Markierung	crown
+Zustand und Markierung	gem
+Zustand und Markierung	rocket
+Umrisse	r-star
+Umrisse	r-heart
+Umrisse	r-bookmark
+Umrisse	r-folder
+Umrisse	r-folder-open
+Umrisse	r-file
+Umrisse	r-file-lines
+Umrisse	r-clock
+Umrisse	r-bell
+Umrisse	r-envelope
+Umrisse	r-calendar
+Umrisse	r-circle
+Umrisse	r-square
+Umrisse	r-lightbulb
+Umrisse	r-comment
+Umrisse	r-hard-drive
+Umrisse	r-keyboard
+Umrisse	r-building
+Umrisse	r-user
+Umrisse	r-eye
+Umrisse	r-flag
+Umrisse	r-gem
+Umrisse	r-image
+Umrisse	r-copy
+Umrisse	r-clone
+Umrisse	r-window-maximize
+Umrisse	r-note-sticky
+Umrisse	r-floppy-disk
+Umrisse	r-compass
+Umrisse	r-map
+Umrisse	r-handshake

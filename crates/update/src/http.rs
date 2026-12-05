@@ -409,7 +409,10 @@ pub struct Client {
 
 fn request_head(method: &str, u: &Url, headers: &[(String, String)], body: &[u8]) -> Result<String> {
     let host = if u.host.contains(':') { format!("[{}]", u.host) } else { u.host.clone() };
-    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}:{}\r\nUser-Agent: remotejoe/{}\r\nContent-Length: {}\r\n", u.path, u.port, crate::CURRENT_VERSION, body.len());
+    // Standardport nicht nennen (RFC 9110, 7.2): manche Server lehnen „Host: name:443“ ab.
+    let default_port = if u.tls { 443 } else { 80 };
+    let host = if u.port == default_port { host } else { format!("{host}:{}", u.port) };
+    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: remotejoe/{}\r\nContent-Length: {}\r\n", u.path, crate::CURRENT_VERSION, body.len());
     for (k, v) in headers {
         if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
             return Err(UpdateError::Url("Kopfzeile mit Zeilenumbruch".into()));
@@ -607,6 +610,18 @@ pub fn get(url: &str, headers: &[(String, String)], what: &str, ctl: &Control) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_header_without_default_port() {
+        let h = request_head("GET", &Url::parse("https://example.org/a").unwrap(), &[], b"").unwrap();
+        assert!(h.contains("\r\nHost: example.org\r\n"), "{h}");
+        let h = request_head("GET", &Url::parse("http://localhost/a").unwrap(), &[], b"").unwrap();
+        assert!(h.contains("\r\nHost: localhost\r\n"), "{h}");
+        let h = request_head("GET", &Url::parse("https://example.org:8443/a").unwrap(), &[], b"").unwrap();
+        assert!(h.contains("\r\nHost: example.org:8443\r\n"), "{h}");
+        let h = request_head("GET", &Url::parse("https://[2001:db8::1]/a").unwrap(), &[], b"").unwrap();
+        assert!(h.contains("\r\nHost: [2001:db8::1]\r\n"), "{h}");
+    }
 
     #[test]
     fn only_https_except_local() {

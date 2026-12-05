@@ -972,3 +972,75 @@ mod tests {
         assert_eq!(folder_list(&idx).len(), 4);
     }
 }
+
+
+/// Einstellungen, die nur der Kern setzt (ab 0.1.85: Symbol, Farbe, Weitergabe, Gäste live abfragen). Eine Erweiterung,
+/// die vor diesen Feldern gebaut wurde, liest und schreibt Ziele bzw. den Bestand ohne sie; nach ihrer Rückgabe gelten
+/// deshalb immer die Werte des Kerns.
+pub fn keep_core_settings(old: &crate::Settings, new: &mut crate::Settings) {
+    new.icon = old.icon.clone();
+    new.icon_color = old.icon_color.clone();
+    new.icon_inherit = old.icon_inherit;
+    new.live_guests = old.live_guests;
+}
+
+/// Wie [`keep_core_settings`] für den ganzen Bestand (Ordner und Ziele mit gleicher Kennung, auch die Wurzel).
+pub fn keep_core_settings_index(old: &Index, new: &mut Index) {
+    fn collect<'a>(f: &'a Folder, out: &mut std::collections::HashMap<Uuid, &'a crate::Settings>) {
+        out.insert(f.id, &f.settings);
+        for n in &f.children {
+            match n {
+                Node::Folder(s) => collect(s, out),
+                Node::Target(t) => {
+                    out.insert(t.id, &t.settings);
+                }
+            }
+        }
+    }
+    fn apply(f: &mut Folder, old: &std::collections::HashMap<Uuid, &crate::Settings>) {
+        if let Some(o) = old.get(&f.id) {
+            keep_core_settings(o, &mut f.settings);
+        }
+        for n in &mut f.children {
+            match n {
+                Node::Folder(s) => apply(s, old),
+                Node::Target(t) => {
+                    if let Some(o) = old.get(&t.id) {
+                        keep_core_settings(o, &mut t.settings);
+                    }
+                }
+            }
+        }
+    }
+    let mut map = std::collections::HashMap::new();
+    collect(&old.root, &mut map);
+    apply(&mut new.root, &map);
+}
+
+#[cfg(test)]
+mod core_settings_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_round_trip_keeps_core_settings() {
+        let mut idx = Index::default();
+        let mut f = Folder::new("F");
+        f.settings.icon = Some("fa:server".into());
+        f.settings.icon_inherit = true;
+        let mut t = crate::Target::new("t", crate::Protocol::Ssh, "192.0.2.1");
+        t.settings.icon_color = Some("red".into());
+        t.settings.live_guests = Some(false);
+        f.children.push(Node::Target(t));
+        idx.root.children.push(Node::Folder(f));
+        // Wie eine ältere Erweiterung: Felder fehlen, anderes bleibt geändert.
+        let mut back: Index = serde_json::from_str(&serde_json::to_string(&idx).unwrap().replace("\"icon\"", "\"x_icon\"").replace("\"icon_color\"", "\"x_c\"").replace("\"icon_inherit\"", "\"x_i\"").replace("\"live_guests\"", "\"x_l\"")).unwrap();
+        if let Node::Folder(f) = &mut back.root.children[0] {
+            f.name = "neu".into();
+        }
+        keep_core_settings_index(&idx, &mut back);
+        let Node::Folder(f) = &back.root.children[0] else { panic!() };
+        assert_eq!((f.name.as_str(), f.settings.icon.as_deref(), f.settings.icon_inherit), ("neu", Some("fa:server"), true));
+        let Node::Target(t) = &f.children[0] else { panic!() };
+        assert_eq!((t.settings.icon_color.as_deref(), t.settings.live_guests), (Some("red"), Some(false)));
+    }
+}

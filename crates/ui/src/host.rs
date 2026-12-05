@@ -83,6 +83,7 @@ impl HostShared for AppShared {
                 let out = self.cli.run(CliTicket(a["ticket"].as_u64().unwrap_or(0)), &steps, &opts)?;
                 serde_json::to_value(out).map_err(|e| e.to_string())
             }
+            "ps_run" => self.cli.ps_run(CliTicket(a["ticket"].as_u64().unwrap_or(0)), a["script"].as_str().unwrap_or_default()),
             "cli_ticket_info" => Ok(self.cli.info(CliTicket(a["ticket"].as_u64().unwrap_or(0)))),
             "file_list" | "file_get" | "file_put" => {
                 let proto = a["protocol"].as_str().unwrap_or("sftp");
@@ -152,6 +153,24 @@ impl App {
         let port = port.unwrap_or(if view.protocol == Protocol::Ssh { view.effective_port() } else { 22 });
         let spec = crate::patch::JobSpec { protocol: Protocol::Ssh, host, port, credentials: payload, transport: None, legacy: self.target_legacy_of(id) };
         Ok(self.cli.issue(spec, self.known_hosts_ref(), Some(r.reference.entry)))
+    }
+
+    /// Ticket für PowerShell-Remoting zu einem Windows-Ziel (Hauptweg RDP bzw. PowerShell-Remoting, Transport wie
+    /// beim Inventar). Ab 0.1.85.
+    pub(crate) fn ps_ticket_for_target(&self, id: Uuid) -> Result<CliTicket, String> {
+        let t = self.target(id).cloned().ok_or("Ziel nicht gefunden")?;
+        if !matches!(t.protocol, Protocol::Rdp | Protocol::Psrp) {
+            return Err("Kein Windows-Ziel (RDP oder PowerShell-Remoting)".into());
+        }
+        let r = match rj_core::inherit::resolve_credential(&self.index, id).map_err(|e| e.to_string())? {
+            rj_core::inherit::CredentialResolution::Found(r) => r,
+            rj_core::inherit::CredentialResolution::Ambiguous(_) => return Err("Mehrere Zugangsdaten kommen in Frage. Bitte im Ziel einen Datensatz festlegen.".into()),
+            _ => return Err("Für dieses Ziel sind keine Zugangsdaten hinterlegt".into()),
+        };
+        let creds = self.credential_payload(&r, t.protocol)?;
+        let host = self.overview.services_ip(&id.to_string()).unwrap_or_else(|| t.host.trim().to_string());
+        let spec = crate::patch::JobSpec { protocol: Protocol::Psrp, host, port: 0, credentials: creds, transport: rj_core::inherit::resolve_psrp_transport(&self.index, id).ok().flatten(), legacy: false };
+        Ok(self.cli.issue(spec, self.known_hosts_ref(), None))
     }
 
     /// Zugangsschein für eine Adresse mit dem benannten Zugangsdatensatz `slot` eines Ordners (vererbt über die
@@ -300,13 +319,16 @@ impl App {
             }
             "index" => serde_json::to_value(&self.index).map_err(|e| e.to_string()),
             "index_set" => {
-                let index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                rj_core::edit::keep_core_settings_index(&self.index, &mut index);
                 check_index_apply(&self.index, &index)?;
                 self.index = index;
                 Ok(Value::Null)
             }
             "index_apply" => {
-                let index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
+                // Felder, die nur der Kern setzt, aus dem eigenen Stand (ältere Erweiterungen kennen sie nicht).
+                rj_core::edit::keep_core_settings_index(&self.index, &mut index);
                 // Schutz: Eine Erweiterung, die das Verzeichnis nicht vollständig lesen konnte, darf es nicht
                 // ersetzen (Vorfall 01.12.2026: leeres Ersatzverzeichnis nach unbekanntem Zieltyp).
                 check_index_apply(&self.index, &index)?;
@@ -430,6 +452,7 @@ impl App {
                 };
                 Ok(json!({ "ticket": t.0 }))
             }
+            "ps_ticket" => Ok(json!({ "ticket": self.ps_ticket_for_target(id_of(&a, "target")?)?.0 })),
             "http_ticket" => Ok(json!({ "ticket": self.http_ticket(&a)?.0 })),
             "secret_state" => Ok(json!({ "set": self.secret_state(id_of(&a, "target")?, a["name"].as_str().unwrap_or_default()) })),
             // Eigene Zugangsdaten eines Zugangswegs als Geheimnis des Ziels übernehmen und den Weg entfernen (Umstellung

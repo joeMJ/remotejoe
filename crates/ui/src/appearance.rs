@@ -36,6 +36,10 @@ impl App {
             "show_favorites": a.show_favorites,
             "sort_folders_first": a.sort_folders_first,
             "grouped_first": a.grouped_first,
+            "live_guests": a.live_guests,
+            "new_icon_color": a.new_icon_color,
+            "new_folder_icon": a.new_folder_icon,
+            "symbols_dir": crate::symbols::dir().map(|d| d.display().to_string()).unwrap_or_default(),
             "tree_pinned": a.tree_pinned,
             "flyout_open_ms": a.flyout_open_ms,
             "flyout_close_ms": a.flyout_close_ms,
@@ -61,6 +65,10 @@ impl App {
             "show_favorites": a.show_favorites,
             "sort_folders_first": a.sort_folders_first,
             "grouped_first": a.grouped_first,
+            "live_guests": a.live_guests,
+            "new_icon_color": a.new_icon_color,
+            "new_folder_icon": a.new_folder_icon,
+            "symbols_dir": crate::symbols::dir().map(|d| d.display().to_string()).unwrap_or_default(),
             "tree_pinned": a.tree_pinned,
             "flyout_open_ms": a.flyout_open_ms,
             "flyout_close_ms": a.flyout_close_ms,
@@ -106,10 +114,17 @@ impl App {
         }
         {
             let a = &mut self.config.appearance;
-            for (key, slot) in [("round_corners", &mut a.round_corners), ("show_favorites", &mut a.show_favorites), ("sort_folders_first", &mut a.sort_folders_first), ("grouped_first", &mut a.grouped_first), ("tree_pinned", &mut a.tree_pinned), ("first_hints_off", &mut a.first_hints_off), ("search_on_enter", &mut a.search_on_enter)] {
+            for (key, slot) in [("round_corners", &mut a.round_corners), ("show_favorites", &mut a.show_favorites), ("sort_folders_first", &mut a.sort_folders_first), ("grouped_first", &mut a.grouped_first), ("live_guests", &mut a.live_guests), ("tree_pinned", &mut a.tree_pinned), ("first_hints_off", &mut a.first_hints_off), ("search_on_enter", &mut a.search_on_enter)] {
                 if let Some(b) = c.get(key).and_then(Value::as_bool) {
                     *slot = b;
                 }
+            }
+            // Vorgaben für neue Objekte (leer = keine).
+            if let Some(v) = c.get("new_icon_color").and_then(Value::as_str) {
+                a.new_icon_color = if rj_core::ICON_COLORS.contains(&v) { v.to_string() } else { String::new() };
+            }
+            if let Some(v) = c.get("new_folder_icon").and_then(Value::as_str) {
+                a.new_folder_icon = if rj_core::icon_valid(v) { v.to_string() } else { String::new() };
             }
             for (key, slot) in [("flyout_open_ms", &mut a.flyout_open_ms), ("flyout_close_ms", &mut a.flyout_close_ms)] {
                 if let Some(n) = c.get(key).and_then(Value::as_u64) {

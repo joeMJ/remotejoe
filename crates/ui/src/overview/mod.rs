@@ -577,6 +577,10 @@ impl App {
         if t.protocol != Protocol::Ssh {
             if let Some(w) = t.ways.iter().find(|w| w.protocol == Protocol::Ssh) {
                 let view = t.via(w.id).ok_or("Zugangsweg nicht gefunden")?;
+                // Eigene Zugangsdaten des Wegs haben Vorrang (wie beim Verbinden).
+                if let Some(own) = &w.own {
+                    return Ok((view, rj_core::inherit::ResolvedCredential { name: w.label(), reference: own.clone(), origin: rj_core::inherit::Origin::Target, overrides: Default::default() }));
+                }
                 let r = match w.credential {
                     WayCredential::Target => target_cred()?,
                     WayCredential::Login(id) => {

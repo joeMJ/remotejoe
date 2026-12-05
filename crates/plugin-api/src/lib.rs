@@ -143,6 +143,14 @@ pub struct CliOutput {
     pub via: String,
 }
 
+/// Ergebnis eines PowerShell-Skripts über ein Ticket (siehe [`HostSharedExt::ps_run`]).
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PsOutput {
+    pub lines: Vec<String>,
+    pub errors: Vec<String>,
+}
+
 /// Schritt mit möglicher Rückfrage des Geräts (Teiltext der Rückfrage und Antwort).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DialogStep {
@@ -214,11 +222,19 @@ pub struct CliOptions {
     /// Einfache Shell: Text, mit dem das Gerät beim Blättern wartet (z. B. eine „weiter“-Zeile); darauf antwortet
     /// der Kern mit der Leertaste, die Zeile entfällt in der Ausgabe. Leer = aus. Ab 0.1.72.
     pub pager: String,
+    /// Einfache Shell: auch eine Zeile, die auf `$` endet (ohne Leerzeichen, z. B. `nutzer@host:~$`), als
+    /// Eingabeaufforderung werten – für Zugänge ohne root. Ältere Kerne kennen das Feld nicht und erkennen nur `#`.
+    /// Ab 0.1.85.
+    pub prompt_dollar: bool,
+    /// Einfache Shell: Wird nach dem Anmelden keine Eingabeaufforderung erkannt, setzt der Kern einmal eine eigene
+    /// (`PS1`) und arbeitet mit ihr weiter – für Shells mit Leerzeichen oder Farben in der Eingabeaufforderung oder
+    /// nur `# `. Ältere Kerne kennen das Feld nicht. Ab 0.1.85.
+    pub set_prompt: bool,
 }
 
 impl Default for CliOptions {
     fn default() -> Self {
-        CliOptions { legacy_retry: true, telnet: false, marks: false, cols: 200, limit_secs: 30, switch_cli: true, fresh: false, host: None, telnet_only: false, prompt_gt: false, newline_cr: false, rows: 0, pager: String::new() }
+        CliOptions { legacy_retry: true, telnet: false, marks: false, cols: 200, limit_secs: 30, switch_cli: true, fresh: false, host: None, telnet_only: false, prompt_gt: false, newline_cr: false, rows: 0, pager: String::new(), prompt_dollar: false, set_prompt: false }
     }
 }
 
@@ -390,6 +406,12 @@ pub trait HostExt {
     /// Hat der Ordner (oder einer darüber) den benannten Zugangsdatensatz `slot`?
     fn folder_has_slot(&mut self, folder: Uuid, slot: &str) -> bool {
         self.call_json("folder_has_slot", json!({ "folder": folder, "slot": slot })).ok().and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+    /// Ticket für PowerShell-Remoting zu einem Windows-Ziel (RDP oder PowerShell-Remoting; Transport und
+    /// Zugangsdaten wie beim Inventar des Kerns). Skripte damit über [`HostSharedExt::ps_run`]. Ab 0.1.85; ältere
+    /// Kerne antworten mit einem Fehler.
+    fn ps_ticket(&mut self, target: Uuid) -> Result<CliTicket, String> {
+        self.call_json("ps_ticket", json!({ "target": target })).and_then(|v| v.get("ticket").and_then(Value::as_u64).map(CliTicket).ok_or_else(|| "Kein PowerShell-Ticket".to_string()))
     }
     /// HTTPS-Ticket: Der Kern ruft HTTPS mit Zugangsdaten auf, die die Erweiterung nie sieht. `how`: `target`
     /// (Kennung) mit optionalem `secret` (benanntes Geheimnis des Ziels) oder `way` (Name oder Kennung eines
@@ -564,6 +586,11 @@ pub trait HostSharedExt {
     }
     fn cli_run_steps(&self, ticket: CliTicket, steps: &[DialogStep], opts: &CliOptions) -> Result<CliOutput, String> {
         let v = self.call_json("cli_run", json!({ "ticket": ticket.0, "steps": steps, "options": opts }))?;
+        serde_json::from_value(v).map_err(|e| e.to_string())
+    }
+    /// PowerShell-Skript über ein Ticket aus [`HostExt::ps_ticket`]: Ausgabezeilen und Fehlerzeilen. Ab 0.1.85.
+    fn ps_run(&self, ticket: CliTicket, script: &str) -> Result<PsOutput, String> {
+        let v = self.call_json("ps_run", json!({ "ticket": ticket.0, "script": script }))?;
         serde_json::from_value(v).map_err(|e| e.to_string())
     }
     /// HTTPS-Anfrage über ein HTTPS-Ticket. `req`: `method`, `path` (mit Abfrage), `body` (JSON) oder `body_text`,
