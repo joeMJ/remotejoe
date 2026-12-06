@@ -252,6 +252,11 @@ void WaysEditor::buildOptions(Row& r, const QJsonObject& o)
 	{
 		combo("clipboard", "edit.clip.direction", clip, "both");
 		check("view_only", "edit.opt.view_only");
+		// Bildeinstellungen wie beim Hauptweg (Werte = Namen im Datenmodell).
+		combo("encoding", "edit.opt.vnc.encoding", { { "tight", "edit.opt.vnc.encoding.tight" }, { "zrle", "edit.opt.vnc.encoding.zrle" }, { "hextile", "edit.opt.vnc.encoding.hextile" }, { "raw", "edit.opt.vnc.encoding.raw" } }, "tight");
+		combo("color_depth", "edit.opt.vnc.color_depth", { { "full", "edit.opt.vnc.color_depth.full" }, { "medium", "edit.opt.vnc.color_depth.medium" }, { "low", "edit.opt.vnc.color_depth.low" } }, "full");
+		combo("quality", "edit.opt.vnc.quality", { { "lossless", "edit.opt.vnc.quality.lossless" }, { "high", "edit.opt.vnc.quality.high" }, { "medium", "edit.opt.vnc.quality.medium" }, { "low", "edit.opt.vnc.quality.low" } }, "high");
+		combo("compression", "edit.opt.vnc.compression", { { "low", "edit.opt.vnc.compression.low" }, { "medium", "edit.opt.vnc.compression.medium" }, { "high", "edit.opt.vnc.compression.high" } }, "low");
 	}
 	else if (p == QLatin1String("web"))
 	{

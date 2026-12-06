@@ -28,6 +28,8 @@ md-5 = "0.10"
 num-bigint = "0.4"
 getrandom = "0.4"
 flate2 = "1"
+# Tight-Kodierung: JPEG-Teilbilder (reiner Rust-Decoder)
+zune-jpeg = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 
 [dev-dependencies]

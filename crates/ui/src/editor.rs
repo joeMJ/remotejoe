@@ -1073,8 +1073,21 @@ impl App {
             }
             "session_macros" => Ok(self.session_macros(c.get("session").and_then(Value::as_u64).unwrap_or(0))),
             "run_macro" => self.run_macro(&c),
+            // VNC: Text als Tastendrücke tippen (Dialog „Text tippen“, Zwischenablage) und abbrechen.
+            "type_text" => (|| -> Result<Value, String> {
+                let s = c.get("session").and_then(Value::as_u64).ok_or("Sitzung fehlt")?;
+                let text = c.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                let label = c.get("label").and_then(Value::as_str).unwrap_or("Text").to_string();
+                self.sessions.start_typing(s, label, vec![crate::sessions::TypeStep::Text(text)])?;
+                Ok(json!({ "started": true }))
+            })(),
+            "cancel_typing" => {
+                let s = c.get("session").and_then(Value::as_u64).unwrap_or(0);
+                Ok(json!({ "ok": self.sessions.cancel_typing(s) }))
+            }
             "cancel_macro" => {
                 let s = c.get("session").and_then(Value::as_u64).unwrap_or(0);
+                self.sessions.cancel_typing(s);
                 for r in self.macro_runs.iter().filter(|r| r.session == s) {
                     r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -1168,6 +1181,7 @@ impl App {
         let session = match self.sessions.protocol(s) {
             Some(rj_core::Protocol::Telnet) => "telnet",
             Some(rj_core::Protocol::Serial) => "serial",
+            Some(rj_core::Protocol::Vnc) => "vnc",
             _ => "ssh",
         };
         let marked = crate::plugins::folder_devices(&self.index).get(&target).copied();
@@ -1225,13 +1239,15 @@ impl App {
         json!(out)
     }
 
-    /// Startet ein Makro in einer verbundenen Terminal-Sitzung (SSH oder Telnet).
+    /// Startet ein Makro in einer verbundenen Terminal-Sitzung (SSH, Telnet, seriell) oder VNC-Sitzung. In VNC
+    /// werden nur „Senden“ (als Tastendrücke getippt) und „Pause“ ausgeführt; „Warten auf“ gibt es dort nicht.
     fn run_macro(&mut self, c: &Value) -> Result<Value, String> {
         use rj_core::Protocol;
         let s = c.get("session").and_then(Value::as_u64).ok_or("Sitzung fehlt")?;
         let mid = id_of(c, "macro").ok_or("Makro fehlt")?;
-        if !self.sessions.protocol(s).is_some_and(Protocol::is_terminal) {
-            return Err("Makros laufen nur in Terminal-Sitzungen (SSH, Telnet).".into());
+        let proto = self.sessions.protocol(s);
+        if !proto.is_some_and(|p| p.is_terminal() || p == Protocol::Vnc) {
+            return Err("Makros laufen nur in Terminal-Sitzungen (SSH, Telnet, seriell) und in VNC-Sitzungen.".into());
         }
         if self.sessions.state(s) != Some("connected") {
             return Err("Die Sitzung ist nicht verbunden.".into());
@@ -1250,6 +1266,22 @@ impl App {
             username: cred.username.clone(),
             domain: cred.domain.clone(),
         };
+        if proto == Some(Protocol::Vnc) {
+            let mut steps = Vec::new();
+            for st in &mac.steps {
+                match st {
+                    rj_tasks::macros::Step::Send { text } => {
+                        let (bytes, _) = rj_tasks::macros::expand(text, &creds).map_err(|e| e.to_string())?;
+                        let t = String::from_utf8(bytes.as_bytes().to_vec()).map_err(|_| "Text ist kein gültiges UTF-8".to_string())?;
+                        steps.push(crate::sessions::TypeStep::Text(t));
+                    }
+                    rj_tasks::macros::Step::Pause { ms } => steps.push(crate::sessions::TypeStep::Pause(*ms)),
+                    _ => return Err("In VNC-Sitzungen laufen nur „Senden“ (als Tastendrücke getippt) und „Pause“; „Warten auf“ und „Auswahl“ sind dort nicht möglich.".into()),
+                }
+            }
+            self.sessions.start_typing(s, def.name.clone(), steps)?;
+            return Ok(json!({ "started": true, "name": def.name, "typing": true }));
+        }
         let (tap_tx, tap_rx) = std::sync::mpsc::channel();
         // Die Eingabeaufforderung steht meist schon da: als „bisherige Ausgabe“ vorlegen.
         if let Some(text) = self.sessions.screen_text(s) {
@@ -3133,7 +3165,7 @@ pub(crate) mod tests {
         let own = app.target(tid).unwrap().ways[0].own.clone().expect("eigener Eintrag");
         let c = app.vault.as_ref().unwrap().credential(own.entry).unwrap();
         assert_eq!((c.data.username.as_str(), c.data.password.as_bytes()), ("Administrator", "geheim ".as_bytes()));
-        assert_eq!(rj_core::schema::written_version(&app.index), rj_core::SCHEMA_VERSION, "eigene Zugangsdaten: Schema 5");
+        assert_eq!(rj_core::schema::written_version(&app.index), rj_core::SCHEMA_VERSION, "immer die aktuelle Datenbankversion");
         // Unverändert gespeichert: derselbe Eintrag, Kennwort bleibt.
         cmd(&mut app, way("Administrator", None));
         assert_eq!(app.target(tid).unwrap().ways[0].own.as_ref().map(|r| r.entry), Some(own.entry));
@@ -3146,7 +3178,7 @@ pub(crate) mod tests {
         // Zurück auf „wie das Ziel“: Schema 4.
         cmd(&mut app, json!({ "op": "update", "id": id, "fields": { "ways": [{ "id": wid, "protocol": "web", "credential": "target" }] } }));
         assert!(app.target(tid).unwrap().ways[0].own.is_none());
-        assert_eq!(rj_core::schema::written_version(&app.index), rj_core::model::SCHEMA_VERSION_WAYS);
+        assert_eq!(rj_core::schema::written_version(&app.index), rj_core::SCHEMA_VERSION, "immer die aktuelle Datenbankversion");
     }
 
 

@@ -53,19 +53,35 @@ impl AutoRun {
         self.ready
     }
 
-    /// Liefert die jetzt zu sendenden Schritte und ob die Folge damit zu Ende ist.
-    /// `last_activity`: Zeitpunkt des letzten Bild- bzw. Ausgabeereignisses der Sitzung.
-    pub fn poll(&mut self, now: Instant, last_activity: Instant) -> (Vec<KeyStep>, bool) {
+    /// Ist der Auslöser erreicht? Beim ersten Mal wird die Folge bereit gesetzt (ohne Schritte zu liefern).
+    pub fn trigger_reached(&mut self, now: Instant, last_activity: Instant) -> bool {
         if !self.ready {
             let go = match self.trigger {
                 AutoTrigger::Delay => now >= self.started + self.wait,
                 AutoTrigger::Quiet => (self.seen && now >= last_activity.max(self.started) + self.wait) || now >= self.started + self.max,
             };
             if !go {
-                return (Vec::new(), false);
+                return false;
             }
             self.ready = true;
             self.resume_at = now;
+        }
+        true
+    }
+
+    /// Alle übrigen Schritte samt Pausen auf einmal (VNC: Ausführung über das Tippen der Sitzung, das Tempo und
+    /// Reihenfolge selbst hält).
+    pub fn take_rest(&mut self) -> Vec<KeyStep> {
+        let rest = self.steps[self.idx..].to_vec();
+        self.idx = self.steps.len();
+        rest
+    }
+
+    /// Liefert die jetzt zu sendenden Schritte und ob die Folge damit zu Ende ist.
+    /// `last_activity`: Zeitpunkt des letzten Bild- bzw. Ausgabeereignisses der Sitzung.
+    pub fn poll(&mut self, now: Instant, last_activity: Instant) -> (Vec<KeyStep>, bool) {
+        if !self.trigger_reached(now, last_activity) {
+            return (Vec::new(), false);
         }
         let mut out = Vec::new();
         while self.idx < self.steps.len() {

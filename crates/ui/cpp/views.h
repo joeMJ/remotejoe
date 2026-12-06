@@ -54,6 +54,8 @@ public:
 	inline static bool s_focusFrame = true;
 	/// Tastenkürzel des Desktops (Windows-Taste, Alt+Tab …) bei Fokus an RDP/VNC geben (Extras-Menü).
 	inline static bool s_keyCapture = true;
+	/// VNC: Strg+Umschalt+V tippt die Zwischenablage als Tastendrücke (gesetzt von der Sitzungskarte).
+	void setClipboardTyper(std::function<void()> f) { m_typeClipboard = std::move(f); }
 	/// Hinweis in der Fußzeile, wenn die Tastenkürzel an die Sitzung gehen bzw. zurückgegeben wurden.
 	inline static std::function<void(const QString&)> s_notice;
 	/// Bildpunkt der Gegenstelle in Koordinaten dieses Widgets.
@@ -97,6 +99,7 @@ private:
 	bool m_web = false;
 	bool m_embedded = false;
 	bool m_adminKeys = false;
+	std::function<void()> m_typeClipboard;
 	QString m_adminLayout;
 	qint64 m_adminSince = 0;
 	QTimer* m_adminIdle = nullptr;
@@ -280,4 +283,11 @@ private:
 	ActionBar* m_ask;
 	FrameView* m_frame = nullptr;
 	TerminalView* m_terminal = nullptr;
+	/// VNC: Text als Tastendrücke tippen (Dialog, Zwischenablage, Makro); Fortschritt in der Kopfzeile.
+	void typeText(const QString& text, const QString& label);
+	void typeClipboard();
+	void watchTyping();
+	QPushButton* m_typeText = nullptr;
+	QPushButton* m_typeClip = nullptr;
+	QTimer m_typeTick;
 };

@@ -1198,8 +1198,32 @@ QWidget* PropertiesTab::pageConnection()
 			text("keepalive_secs", "edit.opt.keepalive_secs");
 			check("legacy_algorithms", "edit.opt.legacy_algorithms");
 		}
-		// Tastenfolge nach dem Verbinden: RDP (nicht Hyper-V-Konsole) und SSH.
-		if (proto == QLatin1String("rdp") || proto == QLatin1String("ssh"))
+		// VNC: „Nur ansehen“ und Bildeinstellungen (eigenständig, nicht an der Tastenfolge darunter hängend).
+		if (proto == QLatin1String("vnc"))
+		{
+			check("view_only", "edit.opt.view_only");
+			// Bild: bevorzugte Kodierung, Farbtiefe, Qualität und Komprimierung (Tight). Die Werte sind die Namen der
+			// Einträge im Datenmodell; Vorgabewerte werden gespeichert, damit das Ziel sie ausdrücklich trägt.
+			auto pick = [&](const char* key, const char* label, std::initializer_list<const char*> values, const char* def) {
+				auto* cb = new QComboBox(w);
+				for (const char* v : values)
+					cb->addItem(rjText(m_backend, (QByteArray("edit.opt.vnc.") + key + "." + v).constData()), QString::fromLatin1(v));
+				cb->setCurrentIndex(qMax(0, cb->findData(o.value(QString::fromLatin1(key)).toString(QString::fromLatin1(def)))));
+				track(cb, QStringLiteral("options"));
+				f->addRow(rjText(m_backend, label), cb);
+				m_opts.insert(QString::fromLatin1(key), cb);
+			};
+			pick("encoding", "edit.opt.vnc.encoding", { "tight", "zrle", "hextile", "raw" }, "tight");
+			pick("color_depth", "edit.opt.vnc.color_depth", { "full", "medium", "low" }, "full");
+			pick("quality", "edit.opt.vnc.quality", { "lossless", "high", "medium", "low" }, "high");
+			pick("compression", "edit.opt.vnc.compression", { "low", "medium", "high" }, "low");
+			auto* vncHint = new QLabel(rjText(m_backend, "edit.opt.vnc.hint"), w);
+			vncHint->setObjectName(QStringLiteral("rjMuted"));
+			vncHint->setWordWrap(true);
+			f->addRow(QString(), vncHint);
+		}
+		// Tastenfolge nach dem Verbinden: RDP (nicht Hyper-V-Konsole), SSH und VNC.
+		if (proto == QLatin1String("rdp") || proto == QLatin1String("ssh") || proto == QLatin1String("vnc"))
 		{
 			const QJsonObject ak = o.value(QStringLiteral("auto_keys")).toObject();
 			auto* head = new QLabel(rjText(m_backend, "edit.autokeys"), w);
@@ -1229,6 +1253,15 @@ QWidget* PropertiesTab::pageConnection()
 			help->setWordWrap(true);
 			help->setTextInteractionFlags(Qt::TextSelectableByMouse);
 			f->addRow(QString(), help);
+			// VNC: Hinweis zur Anmeldung am Sperrbildschirm von macOS (Kennwortfeld ohne Fokus).
+			if (proto == QLatin1String("vnc"))
+			{
+				auto* mac = new QLabel(rjText(m_backend, "edit.autokeys.vnc_mac"), w);
+				mac->setWordWrap(true);
+				mac->setObjectName(QStringLiteral("rjMuted"));
+				mac->setTextInteractionFlags(Qt::TextSelectableByMouse);
+				f->addRow(QString(), mac);
+			}
 			// Zweites Kennwort (z. B. Anmeldung an der Sitzung nach dem RDP-Kennwort): im Skript {cred:Sitzung:password}.
 			{
 				const QJsonObject aux = m_data.value(QStringLiteral("aux_credential")).toObject();
@@ -1278,8 +1311,6 @@ QWidget* PropertiesTab::pageConnection()
 			m_errors.insert(QStringLiteral("auto_keys"), errorLabel(w));
 			f->addRow(QString(), m_errors.value(QStringLiteral("auto_keys")));
 		}
-		else if (proto == QLatin1String("vnc"))
-			check("view_only", "edit.opt.view_only");
 		else if (proto == QLatin1String("serial"))
 		{
 			// Parameter der Schnittstelle: alles frei wählbar; Vorlagen kommen aus den Erweiterungen (falls geladen).
@@ -2709,7 +2740,7 @@ MacroTab::MacroTab(RjBackend* backend, const QString& id, QWidget* parent)
 		h->addStretch(1);
 		return row;
 	};
-	top->addRow(new QLabel(rjText(backend, "macro.fits.sessions"), this), checkRow({ { QStringLiteral("ssh"), QStringLiteral("SSH") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") }, { QStringLiteral("serial"), rjText(backend, "macro.fits.serial") } }, &m_fitSessions));
+	top->addRow(new QLabel(rjText(backend, "macro.fits.sessions"), this), checkRow({ { QStringLiteral("ssh"), QStringLiteral("SSH") }, { QStringLiteral("telnet"), QStringLiteral("Telnet") }, { QStringLiteral("serial"), rjText(backend, "macro.fits.serial") }, { QStringLiteral("vnc"), QStringLiteral("VNC") } }, &m_fitSessions));
 	top->addRow(new QLabel(rjText(backend, "macro.fits.devices"), this), checkRow({ { QStringLiteral("server"), rjText(backend, "macro.fits.server") }, { QStringLiteral("switch"), rjText(backend, "macro.fits.switch") }, { QStringLiteral("netz"), rjText(backend, "macro.fits.netz") } }, &m_fitDevices));
 	auto* fitsHint = new QLabel(rjText(backend, "macro.fits.hint"), this);
 	fitsHint->setObjectName(QStringLiteral("rjMuted"));
@@ -2739,6 +2770,7 @@ MacroTab::MacroTab(RjBackend* backend, const QString& id, QWidget* parent)
 	auto* addMenu = new QMenu(add);
 	addMenu->addAction(rjText(backend, "macro.add.send"), this, [this] { addStep(QStringLiteral("send")); });
 	addMenu->addAction(rjText(backend, "macro.add.wait"), this, [this] { addStep(QStringLiteral("wait")); });
+	addMenu->addAction(rjText(backend, "macro.add.pause"), this, [this] { addStep(QStringLiteral("pause")); });
 	add->setMenu(addMenu);
 	auto* up = new QPushButton(rjText(backend, "macro.up"), this);
 	auto* down = new QPushButton(rjText(backend, "macro.down"), this);
@@ -2804,6 +2836,20 @@ MacroTab::MacroTab(RjBackend* backend, const QString& id, QWidget* parent)
 		l->addWidget(m_jsonError);
 	}
 	m_stack->addWidget(advPage); // 3
+	auto* pausePage = new QWidget(this);
+	{
+		auto* f = new QFormLayout(pausePage);
+		m_pauseMs = new QSpinBox(pausePage);
+		m_pauseMs->setRange(50, 120000);
+		m_pauseMs->setSingleStep(100);
+		m_pauseMs->setSuffix(QStringLiteral(" ms"));
+		f->addRow(new QLabel(rjText(backend, "macro.pause.ms"), pausePage), m_pauseMs);
+		auto* h = new QLabel(rjText(backend, "macro.pause.hint"), pausePage);
+		h->setWordWrap(true);
+		h->setObjectName(QStringLiteral("rjMuted"));
+		f->addRow(QString(), h);
+	}
+	m_stack->addWidget(pausePage); // 4
 	v->addWidget(m_stack);
 
 	m_linked = new QLabel(this);
@@ -2851,6 +2897,7 @@ MacroTab::MacroTab(RjBackend* backend, const QString& id, QWidget* parent)
 	connect(m_waitKind, &QComboBox::activated, this, [this](int) { storeStep(); });
 	connect(m_waitPattern, &QLineEdit::textEdited, this, &MacroTab::storeStep);
 	connect(m_waitTimeout, &QSpinBox::valueChanged, this, [this](int) { storeStep(); });
+	connect(m_pauseMs, &QSpinBox::valueChanged, this, [this](int) { storeStep(); });
 	connect(m_waitErrors, &QPlainTextEdit::textChanged, this, [this] { storeStep(); });
 	connect(m_json, &QPlainTextEdit::textChanged, this, [this] { storeStep(); });
 	connect(saveB, &QPushButton::clicked, this, [this] {
@@ -2931,6 +2978,8 @@ QString MacroTab::summary(const QJsonObject& step) const
 	}
 	if (kind == QLatin1String("expect_any"))
 		return QStringLiteral("%1 Zweige").arg(step.value(QStringLiteral("branches")).toArray().size());
+	if (kind == QLatin1String("pause"))
+		return QStringLiteral("%1 ms").arg(step.value(QStringLiteral("ms")).toInt());
 	return QString::fromUtf8(QJsonDocument(step).toJson(QJsonDocument::Compact));
 }
 
@@ -2946,6 +2995,7 @@ void MacroTab::refreshTable(int select)
 		const QString kindText = kind == QLatin1String("send")         ? rjText(m_backend, "macro.kind.send")
 		                         : kind == QLatin1String("wait")       ? rjText(m_backend, "macro.kind.wait")
 		                         : kind == QLatin1String("expect_any") ? rjText(m_backend, "macro.kind.any")
+		                         : kind == QLatin1String("pause")      ? rjText(m_backend, "macro.kind.pause")
 		                                                               : rjText(m_backend, "macro.kind.other");
 		m_table->insertRow(i);
 		m_table->setItem(i, 0, new QTableWidgetItem(QString::number(i + 1)));
@@ -3002,6 +3052,11 @@ void MacroTab::showStep(int row)
 			m_waitErrors->setPlainText(errs.join(QLatin1Char('\n')));
 			m_stack->setCurrentIndex(2);
 		}
+		else if (kind == QLatin1String("pause"))
+		{
+			m_pauseMs->setValue(qBound(50, st.value(QStringLiteral("ms")).toInt(500), 120000));
+			m_stack->setCurrentIndex(4);
+		}
 		else
 		{
 			m_json->setPlainText(QString::fromUtf8(QJsonDocument(st).toJson(QJsonDocument::Indented)));
@@ -3033,6 +3088,8 @@ void MacroTab::storeStep()
 			errs.append(QJsonObject{ { QStringLiteral("text"), line } });
 		st.insert(QStringLiteral("errors"), errs);
 	}
+	else if (kind == QLatin1String("pause"))
+		st.insert(QStringLiteral("ms"), m_pauseMs->value());
 	else
 	{
 		QJsonParseError err;
@@ -3056,6 +3113,8 @@ void MacroTab::addStep(const QString& kind)
 	QJsonObject st;
 	if (kind == QLatin1String("send"))
 		st = QJsonObject{ { QStringLiteral("step"), QStringLiteral("send") }, { QStringLiteral("text"), QString() } };
+	else if (kind == QLatin1String("pause"))
+		st = QJsonObject{ { QStringLiteral("step"), QStringLiteral("pause") }, { QStringLiteral("ms"), 500 } };
 	else
 		st = QJsonObject{ { QStringLiteral("step"), QStringLiteral("wait") },
 			              { QStringLiteral("pattern"), QJsonObject{ { QStringLiteral("text"), QString() } } },
@@ -3065,7 +3124,7 @@ void MacroTab::addStep(const QString& kind)
 	m_steps.insert(at, st);
 	markDirty();
 	refreshTable(at);
-	(kind == QLatin1String("send") ? static_cast<QWidget*>(m_sendText) : static_cast<QWidget*>(m_waitPattern))->setFocus();
+	(kind == QLatin1String("send") ? static_cast<QWidget*>(m_sendText) : kind == QLatin1String("pause") ? static_cast<QWidget*>(m_pauseMs) : static_cast<QWidget*>(m_waitPattern))->setFocus();
 }
 
 void MacroTab::moveStep(int delta)

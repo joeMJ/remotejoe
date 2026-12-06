@@ -442,8 +442,9 @@ void SettingsTab::fillLicensePage()
 	}
 	head->addLayout(titles, 1);
 	auto* seal = new QLabel(inner);
-	seal->setPixmap(licSvg(sealSvg(col, valid), 72, dpr));
-	seal->setToolTip(valid ? T("settings.license.seal.ok") : QString());
+	// Gesperrt: Siegel ohne Haken und gestrichelt wie ohne Lizenz, Hinweis „Lizenz gesperrt“ statt „Signatur geprüft“.
+	seal->setPixmap(licSvg(sealSvg(col, valid && !gesperrt), 72, dpr));
+	seal->setToolTip(gesperrt ? T("settings.license.cert.revoked") : valid ? T("settings.license.seal.ok") : QString());
 	head->addWidget(seal, 0, Qt::AlignTop);
 	il->addLayout(head);
 

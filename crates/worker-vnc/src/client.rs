@@ -11,12 +11,16 @@ use des::cipher::{BlockEncrypt, KeyInit};
 use rj_core::{ClipboardDirection, Secret};
 use sha2::{Digest, Sha256};
 
-use crate::codec::{self, extclip, Framebuffer, Zrle};
+use crate::codec::{self, extclip, Framebuffer, PixelFormat, Tight, TightKind, Zrle};
 
 const ENC_RAW: i32 = 0;
 const ENC_COPYRECT: i32 = 1;
 const ENC_HEXTILE: i32 = 5;
+const ENC_TIGHT: i32 = 7;
 const ENC_ZRLE: i32 = 16;
+/// Pseudo-Kodierungen von Tight: Komprimierungsstufe 0–9 und JPEG-Qualität 0–9.
+const ENC_COMPRESS_LEVEL_0: i32 = -256;
+const ENC_JPEG_QUALITY_0: i32 = -32;
 const ENC_DESKTOP_SIZE: i32 = -223;
 const ENC_LAST_RECT: i32 = -224;
 const ENC_EXT_DESKTOP_SIZE: i32 = -308;
@@ -211,6 +215,11 @@ pub struct VncParams {
     pub connect_timeout: Duration,
     /// Erweiterte Zwischenablage (UTF-8) anbieten; abschaltbar für alte Gegenstellen.
     pub extended_clipboard: bool,
+    /// Bevorzugte Kodierung, Farbtiefe, Bildqualität und Komprimierung (Bildeinstellungen des Ziels).
+    pub encoding: rj_core::VncEncoding,
+    pub color_depth: rj_core::VncColorDepth,
+    pub quality: rj_core::VncQuality,
+    pub compression: rj_core::VncCompression,
 }
 
 /// Ereignisse für den Worker.
@@ -220,6 +229,8 @@ pub enum VncEvent {
     Resized { width: u32, height: u32 },
     ClipText(String),
     Notice(String),
+    /// Zeile für das Sitzungsprotokoll (z. B. Kodierung und Datenmenge des ersten Bildes).
+    Info(String),
     Bell,
     Closed(String),
 }
@@ -697,9 +708,16 @@ impl VncClient {
         let name = String::from_utf8_lossy(&read_vec(&mut r, name_len.min(4096))?).into_owned();
         sock.set_read_timeout(None)?;
 
-        // Bildpunktformat und Kodierungen.
-        let mut msg = vec![0u8, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0];
-        let mut encs = vec![ENC_ZRLE, ENC_HEXTILE, ENC_COPYRECT, ENC_RAW, ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_LAST_RECT];
+        // Bildpunktformat (Farbtiefe) und Kodierungen in der Reihenfolge der Vorliebe: Die Gegenstelle nimmt die erste,
+        // die sie beherrscht. Bei „Raw“ nur CopyRect und Raw.
+        let pf = PixelFormat::for_depth(p.color_depth);
+        let mut msg = pf.set_message().to_vec();
+        let mut encs = encodings_for(p.encoding);
+        encs.push(ENC_COMPRESS_LEVEL_0 + i32::from(p.compression.level()));
+        if let Some(q) = p.quality.jpeg_level() {
+            encs.push(ENC_JPEG_QUALITY_0 + i32::from(q));
+        }
+        encs.extend([ENC_EXT_DESKTOP_SIZE, ENC_DESKTOP_SIZE, ENC_LAST_RECT]);
         if p.extended_clipboard {
             encs.push(extclip::PSEUDO_ENCODING);
         }
@@ -721,12 +739,16 @@ impl VncClient {
             let _ = tx.send(VncEvent::Notice(n));
         }
         let reader = Reader {
-            r,
+            r: Counting { inner: r, bytes: 0 },
             w: writer.clone(),
             fb: fb.clone(),
             state: state.clone(),
             tx,
             zrle: Zrle::default(),
+            tight: Tight::default(),
+            pf,
+            preferred: p.encoding,
+            stats: Stats::default(),
             direction: p.clipboard,
             limit: p.clipboard_limit,
             ext_desktop: ext_desktop.clone(),
@@ -751,12 +773,27 @@ impl VncClient {
         self.send(&m)
     }
 
-    /// Text als Tastenfolge (Unicode-Keysyms).
+    /// Text als Tastenfolge (Unicode-Keysyms). Großbuchstaben und Zeichen, die auf einer US-Tastatur Umschalt
+    /// brauchen, gehen mit gedrückter Umschalttaste; zwischen den Ereignissen liegt eine kurze Pause. Manche Server
+    /// (u. a. die Bildschirmfreigabe von macOS) verwerfen Tasten sonst oder bilden sie falsch ab.
     pub fn type_text(&self, text: &str) -> io::Result<()> {
+        const SHIFT_L: u32 = 0xffe1;
+        let gap = std::time::Duration::from_millis(4);
         for c in text.chars() {
             let k = codec::keysym_for(c);
+            let shift = codec::needs_shift(c);
+            if shift {
+                self.key(SHIFT_L, true)?;
+                std::thread::sleep(gap);
+            }
             self.key(k, true)?;
+            std::thread::sleep(gap);
             self.key(k, false)?;
+            if shift {
+                std::thread::sleep(gap);
+                self.key(SHIFT_L, false)?;
+            }
+            std::thread::sleep(gap);
         }
         Ok(())
     }
@@ -821,6 +858,63 @@ impl VncClient {
     }
 }
 
+/// Kodierungen für die Bildeinstellung `e`. Server wie TigerVNC nehmen nicht die erste angebotene, sondern die
+/// „beste“ Kodierung, die der Client überhaupt kennt; damit die Wahl wirkt, werden nur die gewünschte und einfachere
+/// angeboten (bei „Tight“ auch ZRLE und Hextile als Rückfall für Gegenstellen ohne Tight).
+fn encodings_for(e: rj_core::VncEncoding) -> Vec<i32> {
+    use rj_core::VncEncoding::*;
+    match e {
+        Tight => vec![ENC_TIGHT, ENC_ZRLE, ENC_HEXTILE, ENC_COPYRECT, ENC_RAW],
+        Zrle => vec![ENC_ZRLE, ENC_HEXTILE, ENC_COPYRECT, ENC_RAW],
+        Hextile => vec![ENC_HEXTILE, ENC_COPYRECT, ENC_RAW],
+        Raw => vec![ENC_COPYRECT, ENC_RAW],
+    }
+}
+
+fn encoding_name(e: i32) -> &'static str {
+    match e {
+        ENC_RAW => "Raw",
+        ENC_COPYRECT => "CopyRect",
+        ENC_HEXTILE => "Hextile",
+        ENC_TIGHT => "Tight",
+        ENC_ZRLE => "ZRLE",
+        _ => "?",
+    }
+}
+
+/// Gewünschte Bildkodierung (CopyRect zählt nie als Wunsch).
+fn preferred_code(e: rj_core::VncEncoding) -> i32 {
+    match e {
+        rj_core::VncEncoding::Tight => ENC_TIGHT,
+        rj_core::VncEncoding::Zrle => ENC_ZRLE,
+        rj_core::VncEncoding::Hextile => ENC_HEXTILE,
+        rj_core::VncEncoding::Raw => ENC_RAW,
+    }
+}
+
+/// Lesestrom mit Bytezähler (Datenmenge je Bild für das Protokoll).
+struct Counting {
+    inner: Box<dyn Read + Send>,
+    bytes: u64,
+}
+
+impl Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+}
+
+/// Zählung für das Sitzungsprotokoll: Rechtecke je Kodierung, JPEG-Anteil, erstes vollständiges Bild.
+#[derive(Default)]
+struct Stats {
+    rects: std::collections::BTreeMap<i32, u64>,
+    jpeg: u64,
+    first_reported: bool,
+    other_reported: bool,
+}
+
 fn update_request(incremental: bool, w: u32, h: u32) -> Vec<u8> {
     let mut m = vec![3, incremental as u8, 0, 0, 0, 0];
     m.extend_from_slice(&(w as u16).to_be_bytes());
@@ -837,12 +931,16 @@ fn ext_message(payload: &[u8]) -> Vec<u8> {
 }
 
 struct Reader {
-    r: Box<dyn Read + Send>,
+    r: Counting,
     w: SharedWriter,
     fb: Arc<Mutex<Framebuffer>>,
     state: Arc<Mutex<ClipState>>,
     tx: Sender<VncEvent>,
     zrle: Zrle,
+    tight: Tight,
+    pf: PixelFormat,
+    preferred: rj_core::VncEncoding,
+    stats: Stats,
     direction: ClipboardDirection,
     limit: u32,
     ext_desktop: Arc<Mutex<bool>>,
@@ -895,6 +993,7 @@ impl Reader {
     fn update(&mut self) -> io::Result<()> {
         let _ = read_u8(&mut self.r)?;
         let n = read_u16(&mut self.r)?;
+        let start_bytes = self.r.bytes;
         let mut dirty: Option<(u32, u32, u32, u32)> = None;
         for _ in 0..n {
             let x = read_u16(&mut self.r)? as u32;
@@ -903,21 +1002,29 @@ impl Reader {
             let h = read_u16(&mut self.r)? as u32;
             let enc = read_u32(&mut self.r)? as i32;
             let mut fb = self.fb.lock().unwrap_or_else(|e| e.into_inner());
+            if enc >= 0 {
+                *self.stats.rects.entry(enc).or_default() += 1;
+            }
             match enc {
                 ENC_RAW => {
-                    let buf = read_vec(&mut self.r, w as usize * h as usize * 4)?;
-                    fb.raw(x, y, w, h, &buf)?;
+                    let buf = read_vec(&mut self.r, w as usize * h as usize * self.pf.bytes())?;
+                    fb.raw(x, y, w, h, &buf, &self.pf)?;
                 }
                 ENC_COPYRECT => {
                     let sx = read_u16(&mut self.r)? as u32;
                     let sy = read_u16(&mut self.r)? as u32;
                     fb.copy_rect(x, y, w, h, sx, sy)?;
                 }
-                ENC_HEXTILE => codec::hextile(&mut fb, &mut self.r, x, y, w, h)?,
+                ENC_HEXTILE => codec::hextile(&mut fb, &mut self.r, &self.pf, x, y, w, h)?,
+                ENC_TIGHT => {
+                    if self.tight.decode(&mut fb, &mut self.r, &self.pf, x, y, w, h)? == TightKind::Jpeg {
+                        self.stats.jpeg += 1;
+                    }
+                }
                 ENC_ZRLE => {
                     let len = read_u32(&mut self.r)? as usize;
                     let data = read_vec(&mut self.r, len)?;
-                    self.zrle.decode(&mut fb, &data, x, y, w, h)?;
+                    self.zrle.decode(&mut fb, &data, &self.pf, x, y, w, h)?;
                 }
                 ENC_DESKTOP_SIZE => {
                     fb.resize(w, h);
@@ -952,11 +1059,42 @@ impl Reader {
         if let Some((a, b, c, d)) = dirty {
             let _ = self.tx.send(VncEvent::Frame { x: a, y: b, w: c - a, h: d - b });
         }
+        self.report(self.r.bytes - start_bytes);
         let (fw, fh) = {
             let fb = self.fb.lock().unwrap_or_else(|e| e.into_inner());
             (fb.width, fb.height)
         };
         self.send(&update_request(true, fw, fh))
+    }
+
+    /// Nach dem ersten Bild eine Protokollzeile mit Kodierung, Farbtiefe und Datenmenge; ein Hinweis, wenn die
+    /// Gegenstelle eine andere Kodierung liefert als bevorzugt (einmalig).
+    fn report(&mut self, bytes: u64) {
+        let used: Vec<(i32, u64)> = self.stats.rects.iter().filter(|(e, _)| !matches!(**e, ENC_COPYRECT)).map(|(e, n)| (*e, *n)).collect();
+        let Some(&(main, _)) = used.iter().max_by_key(|(_, n)| *n) else { return };
+        if !self.stats.first_reported {
+            self.stats.first_reported = true;
+            let jpeg = if self.stats.jpeg > 0 { " mit JPEG" } else { "" };
+            let rects: u64 = self.stats.rects.values().sum();
+            let (fw, fh) = {
+                let fb = self.fb.lock().unwrap_or_else(|e| e.into_inner());
+                (fb.width, fb.height)
+            };
+            let _ = self.tx.send(VncEvent::Info(format!(
+                "Bild: {}{jpeg}, {}, {fw} × {fh}, erstes Bild {} kB in {rects} Rechtecken",
+                encoding_name(main),
+                self.pf.label(),
+                bytes.div_ceil(1024)
+            )));
+        }
+        if !self.stats.other_reported && main != preferred_code(self.preferred) {
+            self.stats.other_reported = true;
+            let _ = self.tx.send(VncEvent::Notice(format!(
+                "Die Gegenstelle liefert das Bild als {} statt {}.",
+                encoding_name(main),
+                encoding_name(preferred_code(self.preferred))
+            )));
+        }
     }
 
     fn cut_text(&mut self) -> io::Result<()> {
@@ -1025,6 +1163,21 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Die Wahl der Kodierung muss auch bei Servern wirken, die die „beste“ bekannte nehmen: Bei ZRLE und Hextile
+    /// wird Tight nicht angeboten; Raw bietet nur CopyRect und Raw; der Wunsch ist nie CopyRect.
+    #[test]
+    fn encoding_choice_limits_the_offer() {
+        use rj_core::VncEncoding::*;
+        assert_eq!(encodings_for(Tight)[0], ENC_TIGHT);
+        assert!(!encodings_for(Zrle).contains(&ENC_TIGHT) && encodings_for(Zrle)[0] == ENC_ZRLE);
+        assert!(!encodings_for(Hextile).contains(&ENC_TIGHT) && !encodings_for(Hextile).contains(&ENC_ZRLE));
+        assert_eq!(encodings_for(Raw), vec![ENC_COPYRECT, ENC_RAW]);
+        for e in [Tight, Zrle, Hextile, Raw] {
+            assert!(encodings_for(e).contains(&preferred_code(e)) && preferred_code(e) != ENC_COPYRECT);
+        }
+        assert_eq!((preferred_code(Raw), encoding_name(preferred_code(Hextile))), (ENC_RAW, "Hextile"));
+    }
 
     /// Gegenprobe Typ 30: Server-Seite mit RFC-2409-Gruppe 2 (1024 Bit) nachgebaut; der Server muss Benutzer und
     /// Kennwort aus der Antwort wiederherstellen können.

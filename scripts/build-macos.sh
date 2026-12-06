@@ -270,6 +270,10 @@ DMGSRC="$STAGE/dmg"
 mkdir -p "$DMGSRC"
 cp -R "$APP" "$DMGSRC/"
 ln -s /Applications "$DMGSRC/Programme"
+# Hinweistext zum Installieren und zum ersten Start (deutsch und englisch, reiner Text) neben der App; Inhalt wie
+# docs/INSTALLATION.md. Die Leck-Suche prüft ihn wie die eigenen Dateien.
+cp "$ROOT/scripts/Installieren-macos.txt" "$DMGSRC/Installieren.txt"
+pruefe_datei "$DMGSRC/Installieren.txt" "Installieren.txt" || fehler "Angaben des Bau-Rechners oder Leck-Muster in Installieren.txt"
 rm -f "$DMG"
 hdiutil create -quiet -volname "remotejoe $LABEL" -srcfolder "$DMGSRC" -fs HFS+ -format UDZO -ov "$DMG"
 # Eigene Dateien im fertigen Abbild prüfen (eingehängt, nur lesend, nicht im Finder); bei Treffer wird es gelöscht.
@@ -282,6 +286,8 @@ pruefe_datei "$STAGE/volname.txt" "Name des Abbilds" || BAD=1
 while IFS= read -r -d '' f; do
     pruefe_datei "$f" "dmg:${f#$MNT/}" || BAD=1
 done < <(eigene_dateien "$MNT/remotejoe.app")
+[ -f "$MNT/Installieren.txt" ] || BAD=1
+pruefe_datei "$MNT/Installieren.txt" "dmg:Installieren.txt" || BAD=1
 hdiutil detach -quiet "$MNT"
 [ "$BAD" = 0 ] || { rm -f "$DMG"; fehler "Angaben des Bau-Rechners oder Leck-Muster im Abbild (.dmg gelöscht)"; }
 (cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")

@@ -242,6 +242,13 @@ AppearanceTab::AppearanceTab(RjBackend* backend, QWidget* parent)
 		autoHint->setObjectName(QStringLiteral("rjMuted"));
 		autoHint->setWordWrap(true);
 		form->addRow(QString(), autoHint);
+		// Vorgeschlagene Dateinamen, zu denen keine Datei im Ordner liegt (nur sichtbar, wenn es welche gibt).
+		m_symbolsMissing = new QLabel(page);
+		m_symbolsMissing->setObjectName(QStringLiteral("rjSymbolsMissing"));
+		m_symbolsMissing->setWordWrap(true);
+		m_symbolsMissing->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		m_symbolsMissing->setVisible(false);
+		form->addRow(QString(), m_symbolsMissing);
 		auto call = [this](const QJsonObject& cmd) { return parse(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)))); };
 		connect(m_newColor, &QComboBox::currentIndexChanged, this, [this] {
 			if (!m_loading)
@@ -512,6 +519,13 @@ void AppearanceTab::reload()
 	m_newColor->setCurrentIndex(qMax(0, m_newColor->findData(m_state.value(QStringLiteral("new_icon_color")).toString())));
 	m_newFolderSpec = m_state.value(QStringLiteral("new_folder_icon")).toString();
 	m_symbolsDir->setText(m_state.value(QStringLiteral("symbols_dir")).toString());
+	{
+		QStringList miss;
+		for (const QJsonValue& v : m_state.value(QStringLiteral("symbols_missing")).toArray())
+			miss << v.toString();
+		m_symbolsMissing->setText(T("appearance.symbols_missing").arg(miss.join(QStringLiteral(", "))));
+		m_symbolsMissing->setVisible(!miss.isEmpty());
+	}
 	refreshNewFolderIcon();
 	m_flyOpen->setValue(m_state.value(QStringLiteral("flyout_open_ms")).toInt(300));
 	m_flyClose->setValue(m_state.value(QStringLiteral("flyout_close_ms")).toInt(500));

@@ -35,6 +35,10 @@
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QPlainTextEdit>
 
 // ---------- FrameView ----------
 
@@ -618,6 +622,12 @@ void FrameView::setAdminKeys(bool on, int timeoutMins, const QString& layoutName
 
 void FrameView::keyPressEvent(QKeyEvent* e)
 {
+	// VNC: Strg+Umschalt+V tippt die Zwischenablage als Tastendrücke (geht nicht an die Gegenstelle).
+	if (m_typeClipboard && e->key() == Qt::Key_V && !e->isAutoRepeat() && (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier)) == (Qt::ControlModifier | Qt::ShiftModifier))
+	{
+		m_typeClipboard();
+		return;
+	}
 	const std::uint32_t code = keyCode(e);
 	if (m_adminKeys && m_adminIdle && m_adminIdle->interval() > 0)
 		m_adminIdle->start();
@@ -1359,15 +1369,48 @@ SessionPane::SessionPane(RjBackend* backend, std::uint64_t session, const QStrin
 	connect(m_reconnect, &QPushButton::clicked, this, [this] { m_backend->reconnect(m_session); });
 	m_security = new SecurityBar(backend, this);
 	m_ask = new ActionBar(backend, this);
-	// Kopfzeile: Name und Zustand, bei Terminal-Sitzungen (SSH, Telnet) außerdem die Makro-Schaltflächen.
+	// Kopfzeile: Name und Zustand, bei Terminal-Sitzungen (SSH, Telnet, seriell) und VNC außerdem die
+	// Makro-Schaltflächen; bei VNC dazu „Text tippen“ und „Zwischenablage tippen“.
 	const bool terminal = protocol == QLatin1String("ssh") || protocol == QLatin1String("telnet") || protocol == QLatin1String("serial");
+	const bool vnc = protocol == QLatin1String("vnc");
 	// Telnet ist unverschlüsselt: dauerhafter Hinweis in der Fußzeile (rot, fett).
 	if (protocol == QLatin1String("telnet"))
 		m_telnetHint = backend->text(QStringLiteral("session.telnet.unencrypted"));
 	auto* headRow = new QWidget(this);
 	auto* hl = new QHBoxLayout(headRow);
 	hl->setContentsMargins(0, 0, 0, 0);
-	if (terminal)
+	if (vnc)
+	{
+		m_typeText = new QPushButton(backend->text(QStringLiteral("vnc.type.button")), headRow);
+		m_typeText->setToolTip(backend->text(QStringLiteral("vnc.type.tip")));
+		m_typeClip = new QPushButton(backend->text(QStringLiteral("vnc.type.clipboard")), headRow);
+		m_typeClip->setToolTip(backend->text(QStringLiteral("vnc.type.clipboard.tip")));
+		hl->addWidget(m_typeText);
+		hl->addWidget(m_typeClip);
+		connect(m_typeText, &QPushButton::clicked, this, [this] {
+			QDialog d(this);
+			d.setWindowTitle(m_backend->text(QStringLiteral("vnc.type.title")));
+			auto* l = new QVBoxLayout(&d);
+			auto* hint = new QLabel(m_backend->text(QStringLiteral("vnc.type.hint")), &d);
+			hint->setWordWrap(true);
+			auto* edit = new QPlainTextEdit(&d);
+			edit->setMinimumSize(480, 160);
+			auto* buttons = new QDialogButtonBox(&d);
+			buttons->addButton(m_backend->text(QStringLiteral("vnc.type.send")), QDialogButtonBox::AcceptRole);
+			buttons->addButton(m_backend->text(QStringLiteral("vnc.type.abort")), QDialogButtonBox::RejectRole);
+			connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+			connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+			l->addWidget(hint);
+			l->addWidget(edit, 1);
+			l->addWidget(buttons);
+			edit->setFocus();
+			if (d.exec() == QDialog::Accepted && !edit->toPlainText().isEmpty())
+				typeText(edit->toPlainText(), m_backend->text(QStringLiteral("vnc.type.label")));
+		});
+		connect(m_typeClip, &QPushButton::clicked, this, [this] { typeClipboard(); });
+		connect(&m_typeTick, &QTimer::timeout, this, &SessionPane::watchTyping);
+	}
+	if (terminal || vnc)
 	{
 		m_macroState = new QLabel(headRow);
 		m_macroState->hide();
@@ -1385,6 +1428,7 @@ SessionPane::SessionPane(RjBackend* backend, std::uint64_t session, const QStrin
 		hl->addWidget(m_macroCancel);
 		hl->addWidget(m_macroState);
 		connect(m_macroCancel, &QPushButton::clicked, this, [this] {
+			// Bricht das Makro und (VNC) das Tippen ab.
 			m_backend->edit(QStringLiteral("{\"op\":\"cancel_macro\",\"session\":%1}").arg(m_session));
 		});
 		connect(m_macroNew, &QPushButton::clicked, this, [this] {
@@ -1485,7 +1529,7 @@ SessionPane::SessionPane(RjBackend* backend, std::uint64_t session, const QStrin
 		connect(esc, &QShortcut::activated, this, closeFind);
 	}
 	// Ohne Bedienknöpfe (RDP, VNC) entfällt die Zeile; sie erscheint, sobald es dort Knöpfe gibt.
-	headRow->setVisible(terminal || protocol == QLatin1String("web") || protocol == QLatin1String("proxmox"));
+	headRow->setVisible(terminal || vnc || protocol == QLatin1String("web") || protocol == QLatin1String("proxmox"));
 	lay->addWidget(headRow);
 	lay->addWidget(m_notice);
 	lay->addWidget(m_security);
@@ -1501,8 +1545,59 @@ SessionPane::SessionPane(RjBackend* backend, std::uint64_t session, const QStrin
 	{
 		m_frame = new FrameView(backend, session, this);
 		m_frame->setWeb(m_back != nullptr);
+		if (vnc)
+			m_frame->setClipboardTyper([this] { typeClipboard(); });
 		lay->addWidget(m_frame, 1);
 	}
+}
+
+void SessionPane::typeText(const QString& text, const QString& label)
+{
+	const QJsonObject cmd{ { QStringLiteral("op"), QStringLiteral("type_text") }, { QStringLiteral("session"), qint64(m_session) }, { QStringLiteral("text"), text }, { QStringLiteral("label"), label } };
+	const QJsonObject r = QJsonDocument::fromJson(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).toUtf8()).object();
+	if (r.contains(QStringLiteral("error")))
+	{
+		setMacroResult(r.value(QStringLiteral("error")).toString(), false);
+		return;
+	}
+	m_macroCancel->setText(m_backend->text(QStringLiteral("vnc.type.abort")));
+	watchTyping();
+	m_typeTick.start(300);
+	if (m_frame)
+		m_frame->setFocus();
+}
+
+void SessionPane::typeClipboard()
+{
+	const QString t = QGuiApplication::clipboard()->text();
+	if (t.isEmpty())
+	{
+		setNotice(m_backend->text(QStringLiteral("vnc.type.empty")));
+		return;
+	}
+	typeText(t, m_backend->text(QStringLiteral("vnc.type.clipboard.label")));
+}
+
+void SessionPane::watchTyping()
+{
+	if (!m_macroState)
+		return;
+	const QJsonObject info = QJsonDocument::fromJson(m_backend->sessionInfo(m_session).toUtf8()).object();
+	const QJsonValue t = info.value(QStringLiteral("typing"));
+	if (t.isObject())
+	{
+		const QJsonObject o = t.toObject();
+		m_macroState->setText(m_backend->text(QStringLiteral("vnc.type.running")).arg(o.value(QStringLiteral("label")).toString()).arg(o.value(QStringLiteral("remaining")).toInt()));
+		m_macroState->setObjectName(QString());
+		m_macroState->show();
+		m_macroCancel->show();
+		if (m_macroRun)
+			m_macroRun->setEnabled(false);
+		return;
+	}
+	m_typeTick.stop();
+	m_macroCancel->setText(m_backend->text(QStringLiteral("macro.cancel")));
+	setMacroResult(QString(), true);
 }
 
 QWidget* SessionPane::view() const
@@ -1679,6 +1774,13 @@ void SessionPane::fillMacroMenu()
 		m_macroRun->setEnabled(false);
 		if (m_terminal)
 			m_terminal->setFocus();
+		// VNC: Das Makro läuft als Tippen; Fortschritt und Ende über die Sitzungsinfo.
+		if (m_frame)
+		{
+			m_macroCancel->setText(m_backend->text(QStringLiteral("vnc.type.abort")));
+			m_typeTick.start(300);
+			m_frame->setFocus();
+		}
 	};
 	auto label = [this](const QJsonObject& m) {
 		QString t = m.value(QStringLiteral("name")).toString();

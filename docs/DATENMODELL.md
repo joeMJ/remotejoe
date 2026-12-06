@@ -14,7 +14,8 @@ Oberste Ebene:
 
 | Feld | Inhalt |
 |---|---|
-| `schema_version` | Version des Formats (derzeit 3) |
+| `schema_version` | Datenbankversion (derzeit 10); steigt bei jeder Änderung am Datenmodell |
+| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.87); ein älteres Programm meldet das und öffnet sie nicht |
 | `revision` | Zähler, wird bei jedem Speichern erhöht |
 | `root` | Wurzelordner mit dem ganzen Baum |
 | `tunnels` | Tunneldefinitionen (SSH-Kette, System; ältere WireGuard-Einträge bleiben lesbar, ohne Funktion) |
@@ -55,7 +56,8 @@ Beispiel (gekürzt, erfundene Daten):
 
 ```json
 {
-  "schema_version": 3,
+  "schema_version": 10,
+  "min_program": "0.1.87",
   "revision": 7,
   "root": {
     "id": "6f1c0000-0000-4000-8000-000000000000",
@@ -172,13 +174,22 @@ und Schlüsseldatei) abgeleitet, mit den Argon2-Parametern der KDBX (bei AES-KDF
 Dateien im älteren Format `RJINDEX1` (Schlüssel per HKDF-SHA256) werden gelesen und beim
 nächsten Speichern im neuen Format geschrieben.
 
-## Schema-Versionen
+## Datenbankversionen
 
-- Ältere Versionen werden beim Laden schrittweise migriert (Version 1 → 2: Einstellungen in
-  `settings`, Verweise als Objekt statt bloßer UUID; Version 2 → 3: nur neue, optionale Felder).
-- Ist die Version neuer als die des Programms, wird der Index nachsichtig gelesen (unbekannte
-  Felder werden übergangen) und **schreibgeschützt** geöffnet; Speichern wird verweigert, damit
-  ein älteres Programm keine Daten verliert.
+- Ändert sich das Datenmodell, steigt die Datenbankversion (`schema_version`) – auch bei neuen Feldern.
+  Jede gespeicherte Datei trägt die aktuelle Version und in `min_program` die Programmversion, die sie
+  eingeführt hat. Ein älteres Programm öffnet und überschreibt die Datei nicht, sondern meldet, welche
+  Version nötig ist. Keine Ausnahmen; Erweiterungen dürfen in `min_program` nur eine höhere Version verlangen.
+- Erweiterungen nennen beim Zurückschreiben die Datenbankversion, mit der sie gebaut sind. Kennt eine
+  Erweiterung nicht die aktuelle, darf sie lesen, aber nichts ändern; remotejoe meldet das und verlangt
+  ihre Aktualisierung. Deshalb erscheinen die Erweiterungen zusammen mit jeder neuen Datenbankversion.
+- Ältere Versionen werden beim Laden schrittweise migriert (1 → 2: Einstellungen in `settings`, Verweise
+  als Objekt statt bloßer UUID; 2 → 3: Vorlagen, Favoriten; 3 → 4: Zugangswege; 4 → 5: Zugangsdaten an
+  Zugangswegen; 5 → 6: Mindestversion in jeder Datei; 6 → 7: Bildeinstellungen an VNC-Zielen; 7 → 8: Tastenfolge
+  an VNC-Zielen; 8 → 9: Schritt „Klick“ in der Tastenfolge; 9 → 10: „Klick“ in Prozent – jeweils ohne Änderung
+  vorhandener Daten).
+- Ist die Version neuer als die des Programms und fehlt `min_program` (Dateien bis 0.1.86), wird der Index
+  nachsichtig gelesen (unbekannte Felder werden übergangen) und **schreibgeschützt** geöffnet.
 
 ## Speichern und gleichzeitige Änderungen
 

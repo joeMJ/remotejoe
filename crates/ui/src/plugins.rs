@@ -586,15 +586,24 @@ pub fn tree_marks(app: &mut App) -> TreeMarks {
         let m = p.tree_marks(host(app)).unwrap_or_else(|| TreeMarks::collect(p, &app.index));
         out.merge(m);
     }
-    // Symbolvorschläge: nur Dateien, die im Ordner der eigenen Symbole liegen (Groß-/Kleinschreibung egal); je Ziel die
-    // erste vorhandene. Danach steht je Ziel höchstens ein gültiger Dateiname.
+    // Symbolvorschläge: nur Dateien, die im Ordner der eigenen Symbole liegen (Groß-/Kleinschreibung und
+    // Sammlungsendungen wie „-solid-full“ egal, genauer Name geht vor); je Ziel die erste vorhandene. Danach steht je
+    // Ziel höchstens ein gültiger Dateiname. Vorschläge ohne Datei merkt sich der Kern für die Einstellungen.
+    let mut missing = std::collections::BTreeSet::new();
     if !out.symbols.is_empty() {
-        let have: std::collections::HashMap<String, String> = crate::symbols::files().into_iter().map(|f| (f.to_lowercase(), f)).collect();
+        let look = crate::symbols::Lookup::from_dir();
         out.symbols = std::mem::take(&mut out.symbols)
             .into_iter()
-            .filter_map(|(id, list)| list.iter().find_map(|f| have.get(&f.to_lowercase()).cloned()).map(|f| (id, vec![f])))
+            .filter_map(|(id, list)| match list.iter().find_map(|f| look.find(f)) {
+                Some(f) => Some((id, vec![f])),
+                None => {
+                    missing.extend(list.iter().cloned());
+                    None
+                }
+            })
             .collect();
     }
+    crate::symbols::set_missing(missing);
     out
 }
 

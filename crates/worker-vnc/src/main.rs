@@ -21,6 +21,10 @@ struct Options {
     prefer_tls: Option<bool>,
     known_certs: Option<String>,
     extended_clipboard: Option<bool>,
+    encoding: rj_core::VncEncoding,
+    color_depth: rj_core::VncColorDepth,
+    quality: rj_core::VncQuality,
+    compression: rj_core::VncCompression,
 }
 
 fn main() {
@@ -117,7 +121,8 @@ fn run(out: Sender, rx: Receiver<ToWorker>, answers: Arc<Mutex<Receiver<(u32, Ce
                 if let Some(c) = client.as_ref().filter(|_| !view_only) {
                     let _ = match ev {
                         InputEvent::Text(t) => c.type_text(&t),
-                        InputEvent::Key { keysym, down } => c.key(keysym, down),
+                        // Kurze Pause nach jeder Taste: manche Server (macOS) verlieren sonst schnell folgende Tasten.
+                        InputEvent::Key { keysym, down } => c.key(keysym, down).inspect(|_| std::thread::sleep(Duration::from_millis(4))),
                         // Nur RDP (administrativer Tastaturmodus).
                         InputEvent::Bytes(_) | InputEvent::Scancodes(_) => Ok(()),
                         InputEvent::MouseMove { x, y } => c.pointer(buttons, x.max(0) as u16, y.max(0) as u16),
@@ -186,6 +191,10 @@ fn run(out: Sender, rx: Receiver<ToWorker>, answers: Arc<Mutex<Receiver<(u32, Ce
                     .or_else(|| rj_core::config::data_dir().map(|d| KnownCerts::new(d.join("vnc_certs")))),
                 connect_timeout: Duration::from_secs(r.connect_timeout_secs.max(1) as u64),
                 extended_clipboard: o.extended_clipboard.unwrap_or(true),
+                encoding: o.encoding,
+                color_depth: o.color_depth,
+                quality: o.quality,
+                compression: o.compression,
             };
             match VncClient::connect(&p, cert_check(out.clone(), answers.clone())) {
                 Ok(c) => {
@@ -211,6 +220,8 @@ fn run(out: Sender, rx: Receiver<ToWorker>, answers: Arc<Mutex<Receiver<(u32, Ce
                 VncEvent::Resized { width, height } => dirty = Some((0, 0, width, height)),
                 VncEvent::ClipText(t) => send(FromWorker::Clipboard(ClipData::Text(t))),
                 VncEvent::Notice(n) => send(FromWorker::Notice(n)),
+                // Bildzeile (Kodierung, Farbtiefe, Datenmenge) als Hinweis in der Fußzeile der Sitzung.
+                VncEvent::Info(n) => send(FromWorker::Notice(n)),
                 VncEvent::Bell => {}
                 VncEvent::Closed(r) => closed = Some(r),
             }

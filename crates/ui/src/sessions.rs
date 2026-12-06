@@ -29,12 +29,28 @@ pub struct ConnectSpec {
 
 /// Nachrichten an den Worker für einen Schritt der Tastenfolge. Die Werte der Zugangsdaten werden erst hier
 /// eingesetzt und erscheinen nirgends sonst.
-fn auto_step_messages(protocol: Protocol, creds: &CredentialPayload, named: &BTreeMap<String, CredentialPayload>, step: &rj_core::autokeys::KeyStep) -> Result<Vec<ToWorker>, String> {
+/// `frame`: Bildgröße der Gegenstelle (für „Klick“ in Prozent).
+fn auto_step_messages(protocol: Protocol, creds: &CredentialPayload, named: &BTreeMap<String, CredentialPayload>, step: &rj_core::autokeys::KeyStep, frame: Option<(u32, u32)>) -> Result<Vec<ToWorker>, String> {
     use rj_core::autokeys::{expand_text, Key, KeyStep};
     let input = |e: InputEvent| ToWorker::Input(e);
     let mut out = Vec::new();
     match step {
         KeyStep::Pause(_) => {}
+        // Linksklick auf den Bildpunkt der Gegenstelle (Bewegen, Drücken, Loslassen); im Terminal nicht möglich.
+        KeyStep::Click { x, y, percent } => {
+            if protocol.is_terminal() {
+                return Err("Klick gibt es nur bei RDP und VNC".into());
+            }
+            let (x, y) = if *percent {
+                let (w, h) = frame.filter(|(w, h)| *w > 0 && *h > 0).ok_or("Klick in Prozent: Die Bildgröße der Gegenstelle ist noch nicht bekannt")?;
+                ((w.saturating_sub(1) * x / 100) as i32, (h.saturating_sub(1) * y / 100) as i32)
+            } else {
+                (*x as i32, *y as i32)
+            };
+            out.push(input(InputEvent::MouseMove { x, y }));
+            out.push(input(InputEvent::MouseButton { x, y, button: rj_ipc::msg::MouseButton::Left, down: true }));
+            out.push(input(InputEvent::MouseButton { x, y, button: rj_ipc::msg::MouseButton::Left, down: false }));
+        }
         KeyStep::Key(k) => {
             if protocol.is_terminal() {
                 out.push(input(InputEvent::Bytes(k.terminal_bytes().ok_or("Taste im Terminal nicht darstellbar")?)));
@@ -257,7 +273,54 @@ struct Session {
     _demo_frame: Option<rj_ipc::shm::FrameBufferWriter>,
     /// Administrativer Tastaturmodus (nur RDP, vorübergehend): Zeichen als Tastenfolgen.
     admin: Option<crate::adminkeys::AdminKeys>,
+    /// Laufendes Tippen (VNC: Text, Zwischenablage, Makro).
+    typing: Option<TypeJob>,
+    /// Bildgröße der Gegenstelle (RDP/VNC), sobald ein Bildpuffer übergeben wurde.
+    frame_size: Option<(u32, u32)>,
 }
+
+/// Schritt beim Tippen in einer VNC-Sitzung: Text als Tastendrücke, einzelnes Tastenereignis (Tastenfolge) oder Pause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeStep {
+    Text(String),
+    Event(InputEvent),
+    Pause(u64),
+}
+
+/// Tastenfolge nach dem Verbinden für VNC in Tipp-Schritte übersetzen (Zugangsdaten eingesetzt). Sie läuft dann über
+/// das Tippen der Sitzung: Text in kleinen Stücken, Tasten und Pausen in derselben Reihenfolge (die Bildschirmfreigabe
+/// von macOS verlor Zeichen, wenn alles auf einmal kam).
+fn vnc_type_steps(creds: &CredentialPayload, named: &BTreeMap<String, CredentialPayload>, steps: &[rj_core::autokeys::KeyStep], frame: Option<(u32, u32)>) -> Result<Vec<TypeStep>, String> {
+    let mut out = Vec::new();
+    for st in steps {
+        if let rj_core::autokeys::KeyStep::Pause(ms) = st {
+            out.push(TypeStep::Pause(u64::from(*ms)));
+            continue;
+        }
+        for m in auto_step_messages(Protocol::Vnc, creds, named, st, frame)? {
+            match m {
+                ToWorker::Input(InputEvent::Text(t)) => out.push(TypeStep::Text(t)),
+                ToWorker::Input(e) => out.push(TypeStep::Event(e)),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Laufendes Tippen („Text tippen“, Zwischenablage, Makro mit „Senden“ und „Pause“): je Durchlauf ein kleines Stück,
+/// damit „Abbrechen“ greift und die Gegenstelle nachkommt.
+pub struct TypeJob {
+    label: String,
+    steps: std::collections::VecDeque<TypeStep>,
+    pause_until: Option<Instant>,
+    remaining: usize,
+}
+
+/// Zeichen je Durchlauf beim Tippen.
+const TYPE_CHUNK: usize = 8;
+/// Bezeichnung des Tippens, das eine Tastenfolge nach dem Verbinden ausführt (VNC).
+const AUTO_LABEL: &str = "Tastenfolge";
 
 
 /// Einstellungen für das Wiederverbinden.
@@ -438,6 +501,7 @@ impl Manager {
             "user": user,
             "state": x.state,
             "since": since,
+            "typing": x.typing.as_ref().map(|j| serde_json::json!({ "label": j.label, "remaining": j.remaining })),
         }))
     }
 
@@ -503,7 +567,7 @@ impl Manager {
         let id = self.next;
         self.next += 1;
         let view = (spec.protocol.is_terminal()).then(|| blank_view(spec.request.width as usize, spec.request.height as usize, &self.scheme));
-        self.sessions.insert(id, Session { spec, worker: None, view, demo_term: None, state: String::new(), connected_at: None, attempts: 0, reconnect_at: None, osc52_pending: Vec::new(), auto: None, connect_count: 0, auto_reconnect: false, last_activity: Instant::now(), _demo_frame: None, admin: None });
+        self.sessions.insert(id, Session { spec, worker: None, view, demo_term: None, state: String::new(), connected_at: None, attempts: 0, reconnect_at: None, osc52_pending: Vec::new(), auto: None, connect_count: 0, auto_reconnect: false, last_activity: Instant::now(), _demo_frame: None, admin: None, typing: None, frame_size: None });
         self.start(id);
         id
     }
@@ -552,7 +616,7 @@ impl Manager {
         term.set_scheme(self.scheme.clone());
         term.feed(content.as_bytes());
         let spec = demo_spec(title, Protocol::Ssh);
-        self.sessions.insert(id, Session { spec, worker: None, view: None, demo_term: Some(term), state: "connected".into(), connected_at: Some(std::time::SystemTime::now()), attempts: 0, reconnect_at: None, osc52_pending: Vec::new(), auto: None, connect_count: 0, auto_reconnect: false, last_activity: Instant::now(), _demo_frame: None, admin: None });
+        self.sessions.insert(id, Session { spec, worker: None, view: None, demo_term: Some(term), state: "connected".into(), connected_at: Some(std::time::SystemTime::now()), attempts: 0, reconnect_at: None, osc52_pending: Vec::new(), auto: None, connect_count: 0, auto_reconnect: false, last_activity: Instant::now(), _demo_frame: None, admin: None, typing: None, frame_size: None });
         self.pending.push(UiEvent::State { s: id, state: "connected".into(), detail: String::new() });
         self.pending.push(UiEvent::Terminal { s: id });
         id
@@ -599,7 +663,7 @@ impl Manager {
         }
         let fd = fb.share_handle().map(into_raw).unwrap_or(-1);
         let spec = demo_spec(title, Protocol::Rdp);
-        self.sessions.insert(id, Session { spec, worker: None, view: None, demo_term: None, state: "connected".into(), connected_at: Some(std::time::SystemTime::now()), attempts: 0, reconnect_at: None, osc52_pending: Vec::new(), auto: None, connect_count: 0, auto_reconnect: false, last_activity: Instant::now(), _demo_frame: Some(fb), admin: None });
+        self.sessions.insert(id, Session { spec, worker: None, view: None, demo_term: None, state: "connected".into(), connected_at: Some(std::time::SystemTime::now()), attempts: 0, reconnect_at: None, osc52_pending: Vec::new(), auto: None, connect_count: 0, auto_reconnect: false, last_activity: Instant::now(), _demo_frame: Some(fb), admin: None, typing: None, frame_size: None });
         self.pending.push(UiEvent::State { s: id, state: "connected".into(), detail: String::new() });
         self.pending.push(UiEvent::SharedFrame { s: id, fd, w, h });
         self.pending.push(UiEvent::Frame { s: id, x: 0, y: 0, w, h });
@@ -653,7 +717,13 @@ impl Manager {
 
     /// Taste aus der Oberfläche.
     pub fn key(&mut self, s: SessionId, qt_key: u32, modifiers: u32, text: &str, down: bool) {
-        // Esc bricht eine laufende oder wartende Tastenfolge ab (und geht nicht ans Ziel).
+        // Esc bricht eine laufende oder wartende Tastenfolge ab (und geht nicht ans Ziel); bei VNC läuft sie als Tippen.
+        if qt_key == QT_KEY_ESCAPE && self.sessions.get(&s).is_some_and(|x| x.spec.protocol == Protocol::Vnc && x.typing.as_ref().is_some_and(|j| j.label == AUTO_LABEL)) {
+            if down {
+                self.cancel_typing(s);
+            }
+            return;
+        }
         if qt_key == QT_KEY_ESCAPE && self.sessions.get(&s).is_some_and(|x| x.auto.is_some()) {
             if down {
                 self.cancel_auto_keys(s, "Tastenfolge abgebrochen");
@@ -1048,6 +1118,7 @@ impl Manager {
             self.reconnect(s);
         }
         self.run_auto_keys();
+        self.run_typing();
         let now = Instant::now();
         let expired: Vec<(SessionId, u32)> = self.questions.iter().filter(|(_, t)| **t <= now).map(|(k, _)| *k).collect();
         for (s, q) in expired {
@@ -1066,7 +1137,7 @@ impl Manager {
         x.admin = None;
         let (n, automatic) = (x.connect_count, std::mem::take(&mut x.auto_reconnect));
         x.auto = None;
-        if !matches!(x.spec.protocol, Protocol::Rdp | Protocol::Ssh | Protocol::Telnet | Protocol::Serial) {
+        if !matches!(x.spec.protocol, Protocol::Rdp | Protocol::Ssh | Protocol::Telnet | Protocol::Serial | Protocol::Vnc) {
             return;
         }
         let cfg: Option<rj_core::autokeys::AutoKeys> = serde_json::from_str::<serde_json::Value>(&x.spec.request.options_json)
@@ -1087,6 +1158,104 @@ impl Manager {
         }
     }
 
+    /// Startet das Tippen in einer verbundenen VNC-Sitzung; `label` erscheint in der Kopfzeile (z. B. der Makroname).
+    pub fn start_typing(&mut self, s: SessionId, label: String, steps: Vec<TypeStep>) -> Result<(), String> {
+        let x = self.sessions.get_mut(&s).ok_or("Sitzung nicht gefunden")?;
+        if x.spec.protocol != Protocol::Vnc {
+            return Err("Text tippen gibt es nur in VNC-Sitzungen.".into());
+        }
+        if x.state != "connected" {
+            return Err("Die Sitzung ist nicht verbunden.".into());
+        }
+        if x.typing.is_some() {
+            return Err("In dieser Sitzung wird schon getippt.".into());
+        }
+        let remaining: usize = steps.iter().map(|st| match st { TypeStep::Text(t) => t.chars().count(), _ => 0 }).sum();
+        if remaining == 0 && !steps.iter().any(|st| matches!(st, TypeStep::Event(_))) {
+            return Err("Kein Text zum Tippen.".into());
+        }
+        // Nur Art und Umfang, nie der Inhalt (Kennwörter aus Makros).
+        eprintln!("[remotejoe] Tippen Sitzung {s}: {label} ({remaining} Zeichen, {} Schritte)", steps.len());
+        x.typing = Some(TypeJob { label, steps: steps.into(), pause_until: None, remaining });
+        Ok(())
+    }
+
+    /// Bricht das Tippen ab; `true`, wenn etwas lief.
+    pub fn cancel_typing(&mut self, s: SessionId) -> bool {
+        let Some(x) = self.sessions.get_mut(&s) else { return false };
+        if x.typing.take().is_none() {
+            return false;
+        }
+        eprintln!("[remotejoe] Tippen Sitzung {s}: abgebrochen");
+        self.pending.push(UiEvent::Notice { s, text: crate::texts::text("vnc.type.cancelled").to_string() });
+        true
+    }
+
+    /// Laufendes Tippen: Bezeichnung und verbleibende Zeichen.
+    pub fn typing(&self, s: SessionId) -> Option<(String, usize)> {
+        self.sessions.get(&s)?.typing.as_ref().map(|j| (j.label.clone(), j.remaining))
+    }
+
+    /// Sendet je Durchlauf das nächste Stück jedes laufenden Tippens.
+    fn run_typing(&mut self) {
+        let now = Instant::now();
+        let ids: Vec<SessionId> = self.sessions.iter().filter(|(_, x)| x.typing.is_some()).map(|(id, _)| *id).collect();
+        for s in ids {
+            enum Next {
+                Nothing,
+                Send(InputEvent),
+                Done,
+                Lost,
+            }
+            let next = {
+                let Some(x) = self.sessions.get_mut(&s) else { continue };
+                if x.state != "connected" {
+                    x.typing = None;
+                    Next::Lost
+                } else {
+                    let Some(job) = x.typing.as_mut() else { continue };
+                    if job.pause_until.is_some_and(|t| t > now) {
+                        Next::Nothing
+                    } else {
+                        job.pause_until = None;
+                        match job.steps.pop_front() {
+                            None => {
+                                x.typing = None;
+                                Next::Done
+                            }
+                            Some(TypeStep::Pause(ms)) => {
+                                job.pause_until = Some(now + Duration::from_millis(ms));
+                                Next::Nothing
+                            }
+                            Some(TypeStep::Event(e)) => Next::Send(e),
+                            Some(TypeStep::Text(t)) => {
+                                let chunk: String = t.chars().take(TYPE_CHUNK).collect();
+                                let rest: String = t.chars().skip(TYPE_CHUNK).collect();
+                                job.remaining = job.remaining.saturating_sub(chunk.chars().count());
+                                if !rest.is_empty() {
+                                    job.steps.push_front(TypeStep::Text(rest));
+                                }
+                                Next::Send(InputEvent::Text(chunk))
+                            }
+                        }
+                    }
+                }
+            };
+            match next {
+                Next::Nothing => {}
+                Next::Send(e) => self.send(s, &ToWorker::Input(e)),
+                Next::Done => {
+                    eprintln!("[remotejoe] Tippen Sitzung {s}: fertig");
+                    self.pending.push(UiEvent::Notice { s, text: String::new() });
+                }
+                Next::Lost => {
+                    eprintln!("[remotejoe] Tippen Sitzung {s}: beendet, Sitzung nicht mehr verbunden");
+                    self.pending.push(UiEvent::Notice { s, text: crate::texts::text("vnc.type.lost").to_string() });
+                }
+            }
+        }
+    }
+
     /// Bricht die Tastenfolge der Sitzung ab; `message` erscheint kurz in der Fußzeile (leer: nur löschen).
     pub fn cancel_auto_keys(&mut self, s: SessionId, message: &str) {
         eprintln!("[remotejoe] Tastenfolge Sitzung {s}: beendet ({message})");
@@ -1103,11 +1272,26 @@ impl Manager {
         for s in ids {
             let Some(x) = self.sessions.get_mut(&s) else { continue };
             let last = x.last_activity;
+            // VNC: nach dem Auslöser die ganze Folge an das Tippen der Sitzung übergeben (Tempo und Reihenfolge dort).
+            if x.spec.protocol == Protocol::Vnc {
+                if !x.auto.as_mut().is_some_and(|a| a.trigger_reached(now, last)) {
+                    continue;
+                }
+                let rest = x.auto.take().map(|mut a| a.take_rest()).unwrap_or_default();
+                let (creds, named, frame) = (x.spec.credentials.clone(), x.spec.named_credentials.clone(), x.frame_size);
+                eprintln!("[remotejoe] Tastenfolge Sitzung {s}: Auslöser erreicht, {} Schritte an das Tippen übergeben (Bild {frame:?})", rest.len());
+                let r = vnc_type_steps(&creds, &named, &rest, frame).and_then(|steps| self.start_typing(s, AUTO_LABEL.to_string(), steps));
+                match r {
+                    Ok(()) => self.pending.push(UiEvent::Notice { s, text: crate::texts::text("autokeys.running").to_string() }),
+                    Err(e) => self.pending.push(UiEvent::Notice { s, text: format!("{}: {e}", crate::texts::text("autokeys.failed")) }),
+                }
+                continue;
+            }
             let was_running = x.auto.as_ref().is_some_and(|a| a.is_running());
             let Some(run) = x.auto.as_mut() else { continue };
             let (steps, done) = run.poll(now, last);
             let running = run.is_running();
-            let (protocol, creds, named) = (x.spec.protocol, x.spec.credentials.clone(), x.spec.named_credentials.clone());
+            let (protocol, creds, named, frame) = (x.spec.protocol, x.spec.credentials.clone(), x.spec.named_credentials.clone(), x.frame_size);
             if running && !was_running {
                 let since_move = now.saturating_duration_since(last).as_millis();
                 eprintln!("[remotejoe] Tastenfolge Sitzung {s}: Auslöser erreicht nach {} ms (letzte Bildbewegung vor {since_move} ms)", self.sessions.get(&s).and_then(|x| x.auto.as_ref()).map(|a| a.elapsed_ms(now)).unwrap_or(0));
@@ -1120,9 +1304,10 @@ impl Manager {
                     rj_core::autokeys::KeyStep::Key(k) => format!("Taste (Keysym {:#x}, Umschalter {})", k.keysym(), k.mods),
                     rj_core::autokeys::KeyStep::Text(t) => format!("Text ({} Zeichen)", t.chars().count()),
                     rj_core::autokeys::KeyStep::Pause(ms) => format!("Pause {ms} ms"),
+                    rj_core::autokeys::KeyStep::Click { x, y, percent } => format!("Klick ({x}, {y}{})", if *percent { " %" } else { "" }),
                 };
                 eprintln!("[remotejoe] Tastenfolge Sitzung {s}: sende {what}");
-                if let Err(e) = self.send_auto_step(s, protocol, &creds, &named, &step) {
+                if let Err(e) = self.send_auto_step(s, protocol, &creds, &named, &step, frame) {
                     failed = Some(e);
                     break;
                 }
@@ -1140,8 +1325,8 @@ impl Manager {
         }
     }
 
-    fn send_auto_step(&mut self, s: SessionId, protocol: Protocol, creds: &CredentialPayload, named: &BTreeMap<String, CredentialPayload>, step: &rj_core::autokeys::KeyStep) -> Result<(), String> {
-        for m in auto_step_messages(protocol, creds, named, step)? {
+    fn send_auto_step(&mut self, s: SessionId, protocol: Protocol, creds: &CredentialPayload, named: &BTreeMap<String, CredentialPayload>, step: &rj_core::autokeys::KeyStep, frame: Option<(u32, u32)>) -> Result<(), String> {
+        for m in auto_step_messages(protocol, creds, named, step, frame)? {
             self.send(s, &m);
         }
         Ok(())
@@ -1177,6 +1362,9 @@ impl Manager {
                 }
             }
             FromWorker::SharedFrame { handle, width, height } => {
+                if let Some(x) = self.sessions.get_mut(&s) {
+                    x.frame_size = Some((width, height));
+                }
                 // Nur geprüfte Puffer (versiegelt, groß genug) gehen an die Oberfläche.
                 let shared = self.worker_of(s).and_then(|w| self.sup.take_shared(w, handle));
                 match shared.map(|h| rj_ipc::shm::FrameBufferReader::validate(&h, width, height).map(|_| h)) {
@@ -1592,7 +1780,37 @@ mod autokeys_tests {
     }
 
     fn msgs(p: Protocol, line: &str) -> Result<Vec<ToWorker>, String> {
-        auto_step_messages(p, &creds(), &named(), &parse_script(line).unwrap()[0])
+        auto_step_messages(p, &creds(), &named(), &parse_script(line).unwrap()[0], None)
+    }
+
+    /// Klick: Bewegen, Drücken, Loslassen links an derselben Stelle; im Terminal abgelehnt.
+    #[test]
+    fn click_becomes_mouse_events() {
+        let m = msgs(Protocol::Vnc, "Klick 475 593").unwrap();
+        assert_eq!(m, vec![
+            ToWorker::Input(InputEvent::MouseMove { x: 475, y: 593 }),
+            ToWorker::Input(InputEvent::MouseButton { x: 475, y: 593, button: rj_ipc::msg::MouseButton::Left, down: true }),
+            ToWorker::Input(InputEvent::MouseButton { x: 475, y: 593, button: rj_ipc::msg::MouseButton::Left, down: false }),
+        ]);
+        assert!(msgs(Protocol::Ssh, "Klick 1 2").unwrap_err().contains("nur bei RDP und VNC"));
+        // Prozent: braucht die Bildgröße; 50 % von 1001 Bildpunkten = Bildpunkt 500.
+        let step = &parse_script("Klick 50% 100%").unwrap()[0];
+        assert!(auto_step_messages(Protocol::Vnc, &creds(), &named(), step, None).unwrap_err().contains("Bildgröße"));
+        let m = auto_step_messages(Protocol::Vnc, &creds(), &named(), step, Some((1001, 801))).unwrap();
+        assert_eq!(m[0], ToWorker::Input(InputEvent::MouseMove { x: 500, y: 800 }));
+    }
+
+    /// VNC: Tastenfolge wird zu Tipp-Schritten in derselben Reihenfolge (Tasten, Pause, Text mit Zugangsdaten).
+    #[test]
+    fn vnc_sequence_becomes_typing_steps_in_order() {
+        let steps = parse_script("Taste Enter\nPause 500\nText {cred:password}\nTaste Enter").unwrap();
+        let t = vnc_type_steps(&creds(), &named(), &steps, None).unwrap();
+        assert_eq!(t[0], TypeStep::Event(InputEvent::Key { keysym: 0xff0d, down: true }));
+        assert_eq!(t[1], TypeStep::Event(InputEvent::Key { keysym: 0xff0d, down: false }));
+        assert_eq!(t[2], TypeStep::Pause(500));
+        assert!(matches!(&t[3], TypeStep::Text(x) if !x.is_empty() && !x.contains("{cred")));
+        assert_eq!(t[4], TypeStep::Event(InputEvent::Key { keysym: 0xff0d, down: true }));
+        assert_eq!(t.len(), 6);
     }
 
     fn manager_with(auto_keys: serde_json::Value) -> (Manager, SessionId) {

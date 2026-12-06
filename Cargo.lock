@@ -4038,7 +4038,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remotejoe-core"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "libc",
  "serde",
@@ -4052,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-files"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-importer"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "quick-xml",
  "remotejoe-core",
@@ -4080,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-ipc"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "libc",
  "memmap2",
@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-kdbx"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -4115,7 +4115,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-mcp"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "remotejoe-core",
  "serde_json",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-plugin-api"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "libloading",
  "remotejoe-core",
@@ -4135,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-proxmox"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -4150,7 +4150,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-snmp"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "remotejoe-core",
  "remotejoe-testkit",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-supervisor"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "libc",
  "remotejoe-ipc",
@@ -4171,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-tasks"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "regex",
  "remotejoe-core",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-testkit"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "des 0.8.1",
  "libc",
@@ -4192,7 +4192,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-tunnel"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "remotejoe-core",
  "remotejoe-testkit",
@@ -4205,7 +4205,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-ui"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -4249,7 +4249,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-update"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4272,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-update-tool"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "remotejoe-plugin-api",
  "remotejoe-update",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-psrp"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -4299,7 +4299,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-rdp"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "base64 0.22.1",
  "bindgen",
@@ -4322,7 +4322,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-ssh"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-vnc"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -4365,11 +4365,12 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "remotejoe-worker-web"
-version = "0.1.86"
+version = "0.1.87"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -6748,6 +6749,21 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
+]
+
+[[package]]
+name = "zune-core"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
+dependencies = [
+ "zune-core",
 ]
 
 [[package]]

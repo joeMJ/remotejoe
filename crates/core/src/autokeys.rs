@@ -79,7 +79,13 @@ pub enum KeyStep {
     /// Text mit Platzhaltern (unaufgelöst).
     Text(String),
     Pause(u32),
+    /// Linksklick auf einen Bildpunkt der Gegenstelle (nur RDP und VNC), z. B. in ein Kennwortfeld ohne Fokus.
+    /// `percent`: x und y sind Prozent der Bildbreite bzw. -höhe (0 bis 100), unabhängig von der Auflösung.
+    Click { x: u32, y: u32, percent: bool },
 }
+
+/// Größter erlaubter Bildpunkt für „Klick“.
+pub const MAX_CLICK: u32 = 16_384;
 
 pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
@@ -310,8 +316,24 @@ pub fn parse_script(script: &str) -> Result<Vec<KeyStep>, String> {
                 }
                 KeyStep::Pause(ms)
             }
+            "klick" | "click" => {
+                let err = || format!("Zeile {n}: Klick braucht zwei Zahlen, z. B. „Klick 475 593“ (Bildpunkte der Gegenstelle) oder „Klick 50% 91%“ (Prozent des Bildes)");
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                let [px, py] = parts[..] else { return Err(err()) };
+                let percent = px.ends_with('%');
+                if py.ends_with('%') != percent {
+                    return Err(err());
+                }
+                let x: u32 = px.trim_end_matches('%').parse().map_err(|_| err())?;
+                let y: u32 = py.trim_end_matches('%').parse().map_err(|_| err())?;
+                let max = if percent { 100 } else { MAX_CLICK };
+                if x > max || y > max {
+                    return Err(err());
+                }
+                KeyStep::Click { x, y, percent }
+            }
             w if w.starts_with('{') => return Err(format!("Zeile {n}: Es fehlt das Wort „Text“ davor, z. B. „Text {t}“")),
-            other => return Err(format!("Zeile {n}: Unbekannter Schritt „{other}“ (erlaubt: Taste, Text, Pause)")),
+            other => return Err(format!("Zeile {n}: Unbekannter Schritt „{other}“ (erlaubt: Taste, Text, Pause, Klick)")),
         };
         steps.push(step);
         if steps.len() > MAX_STEPS {
@@ -401,6 +423,9 @@ impl AutoKeys {
                         return Err(format!("Schritt {}: diese Taste lässt sich im Terminal nicht senden", i + 1));
                     }
                 }
+                if matches!(s, KeyStep::Click { .. }) {
+                    return Err(format!("Schritt {}: Klick gibt es nur bei RDP und VNC", i + 1));
+                }
             }
         }
         if self.wait_ms > MAX_PAUSE_MS || self.max_ms > 600_000 {
@@ -426,6 +451,19 @@ impl AutoKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_step_needs_two_numbers_and_no_terminal() {
+        assert_eq!(parse_script("Klick 475 593").unwrap(), vec![KeyStep::Click { x: 475, y: 593, percent: false }]);
+        assert_eq!(parse_script("click 0 0").unwrap(), vec![KeyStep::Click { x: 0, y: 0, percent: false }]);
+        assert_eq!(parse_script("Klick 50% 91%").unwrap(), vec![KeyStep::Click { x: 50, y: 91, percent: true }]);
+        for bad in ["Klick", "Klick 5", "Klick 5 x", "Klick 1 2 3", "Klick 99999 1", "Klick 50% 91", "Klick 101% 5%"] {
+            assert!(parse_script(bad).unwrap_err().contains("Klick braucht zwei Zahlen"), "{bad}");
+        }
+        let ak = AutoKeys { enabled: true, script: "Klick 10 20\nText a".into(), ..Default::default() };
+        assert!(ak.validate(false).is_ok());
+        assert!(ak.validate(true).unwrap_err().contains("nur bei RDP und VNC"));
+    }
 
     #[test]
     fn script_with_comments_and_all_steps() {

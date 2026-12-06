@@ -319,6 +319,7 @@ impl App {
             }
             "index" => serde_json::to_value(&self.index).map_err(|e| e.to_string()),
             "index_set" => {
+                check_model_version(&a, "Eine Erweiterung")?;
                 let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
                 rj_core::edit::keep_core_settings_index(&self.index, &mut index);
                 check_index_apply(&self.index, &index)?;
@@ -326,6 +327,7 @@ impl App {
                 Ok(Value::Null)
             }
             "index_apply" => {
+                check_model_version(&a, a["label"].as_str().unwrap_or("Eine Erweiterung"))?;
                 let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
                 // Felder, die nur der Kern setzt, aus dem eigenen Stand (ältere Erweiterungen kennen sie nicht).
                 rj_core::edit::keep_core_settings_index(&self.index, &mut index);
@@ -586,6 +588,20 @@ impl Host for App {
     }
 }
 
+/// Vorgabe des Nutzers: Kein älteres Datenmodell darf die Datenbank überschreiben. Eine Erweiterung nennt beim
+/// Zurückschreiben die Datenbankversion, mit der sie gebaut ist (`datenmodell`); fehlt die Angabe oder ist sie
+/// älter, darf sie lesen, aber nichts ändern – sonst gingen Felder verloren, die sie nicht kennt.
+pub(crate) fn check_model_version(a: &Value, who: &str) -> Result<(), String> {
+    let own = u64::from(rj_core::model::SCHEMA_VERSION);
+    match a.get("datenmodell").and_then(Value::as_u64) {
+        Some(v) if v == own => Ok(()),
+        v => Err(format!(
+            "Erweiterung „{who}“ kennt das aktuelle Datenmodell nicht (Datenbankversion {own}, Erweiterung: {}) und ändert deshalb nichts. Bitte die Erweiterung aktualisieren.",
+            v.map_or("keine Angabe".to_string(), |v| v.to_string())
+        )),
+    }
+}
+
 /// Prüft ein von einer Erweiterung zurückgeschriebenes Verzeichnis gegen das aktuelle: gleiche Wurzel und keine
 /// große Zahl verschwundener Ziele (mehr als 10 und mehr als ein Fünftel). Übliche Änderungen (Ordner anlegen,
 /// Ziele verschieben, einzelne Ziele löschen) bleiben erlaubt.
@@ -618,7 +634,19 @@ pub(crate) fn check_index_apply(current: &rj_core::Index, incoming: &rj_core::In
 
 #[cfg(test)]
 mod index_apply_tests {
-    use super::check_index_apply;
+    use super::{check_index_apply, check_model_version};
+
+    /// Zurückschreiben nur mit der aktuellen Datenbankversion; ohne Angabe oder mit einer älteren klare Ablehnung.
+    #[test]
+    fn write_back_requires_the_current_database_version() {
+        let own = rj_core::model::SCHEMA_VERSION;
+        assert!(check_model_version(&serde_json::json!({ "datenmodell": own }), "x").is_ok());
+        let e = check_model_version(&serde_json::json!({ "datenmodell": own - 1 }), "Standorte").unwrap_err();
+        assert!(e.contains("„Standorte“ kennt das aktuelle Datenmodell nicht") && e.contains("ändert deshalb nichts") && e.contains("aktualisieren"), "{e}");
+        let e = check_model_version(&serde_json::json!({ "index": {} }), "Alt").unwrap_err();
+        assert!(e.contains("keine Angabe"), "{e}");
+        assert!(check_model_version(&serde_json::json!({ "datenmodell": own + 1 }), "x").is_err(), "nur genau die eigene Version");
+    }
     use rj_core::{Folder, Index, Node, Protocol, Target};
 
     fn with_targets(n: usize) -> Index {

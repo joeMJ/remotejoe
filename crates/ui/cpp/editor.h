@@ -628,6 +628,7 @@ private:
 	QLineEdit* m_waitPattern;
 	QSpinBox* m_waitTimeout;
 	QPlainTextEdit* m_waitErrors;
+	QSpinBox* m_pauseMs;
 	QPlainTextEdit* m_json;
 	QLabel* m_jsonError;
 	QLabel* m_linked;

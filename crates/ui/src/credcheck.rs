@@ -226,6 +226,10 @@ fn check_vnc(spec: &JobSpec) -> Outcome {
         known_certs: known,
         connect_timeout: Duration::from_secs(10),
         extended_clipboard: false,
+        encoding: Default::default(),
+        color_depth: Default::default(),
+        quality: Default::default(),
+        compression: Default::default(),
     };
     // Nur gespeicherte Zertifikate gelten (die Prüfung über `known_certs`); Unbekanntes wird abgelehnt – außer mit
     // „Bei Schlüsselfehlern trotzdem fortfahren“ (nur für diese Prüfung, gemeldet).

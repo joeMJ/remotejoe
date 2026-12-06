@@ -10,13 +10,25 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
-/// Aktuelle Schema-Version des Index.
-pub const SCHEMA_VERSION: u32 = 5;
-/// Ohne zusätzliche Zugangswege wird weiter Schema 3 geschrieben, damit ältere Fassungen die Datei weiter
-/// bearbeiten können; erst der erste Zugangsweg hebt die Datei auf Schema 4.
+/// Datenbankversion (Schema des Index). Sie steigt bei jeder Änderung am Datenmodell, auch bei neuen Feldern;
+/// jede gespeicherte Datenbank trägt sie und verlangt mindestens das Programm, das sie eingeführt hat
+/// ([`MODEL_MIN_PROGRAM`]). Kein älteres Programm öffnet oder überschreibt sie. Keine Ausnahmen.
+/// Beim Anheben: [`MODEL_MIN_PROGRAM`] auf die neue Programmversion setzen, [`MODEL_FINGERPRINT`] erneuern
+/// (der Test in `schema.rs` nennt den neuen Wert), eine Migrationsstufe in `schema::migrate_step` ergänzen.
+///
+/// Geschichte: 1–2 Umbau der Einstellungen, 3 Vorlagen/Favoriten, 4 Zugangswege, 5 Zugangsdaten an Wegen,
+/// 6 (0.1.87) jede Datenbank verlangt ihre Programmversion, 7 (0.1.87) Bildeinstellungen an VNC-Zielen,
+/// 8 (0.1.87) Tastenfolge nach dem Verbinden an VNC-Zielen, 9 (0.1.87) Schritt „Klick“ in der Tastenfolge,
+/// 10 (0.1.87) „Klick“ in Prozent des Bildes.
+pub const SCHEMA_VERSION: u32 = 10;
+/// Programmversion, die [`SCHEMA_VERSION`] eingeführt hat: Mindestversion jeder gespeicherten Datenbank.
+pub const MODEL_MIN_PROGRAM: &str = "0.1.87";
+/// Fingerabdruck der Typdefinitionen in dieser Datei zur Datenbankversion (Test `data_model_change_requires_a_higher_database_version`
+/// in `schema.rs`): ändert sich das Datenmodell, schlägt der Test fehl, bis die Datenbankversion steigt und der Wert erneuert ist.
+pub const MODEL_FINGERPRINT: (u32, u64) = (10, 0xc86b_8616_956e_707a);
+/// Bis 0.1.86: Ohne zusätzliche Zugangswege wurde Schema 3 geschrieben, mit Zugangswegen Schema 4. Nur noch für
+/// den Hinweis beim Laden älterer Dateien.
 pub const SCHEMA_VERSION_WITHOUT_WAYS: u32 = 3;
-/// Mit Zugangswegen, aber ohne eigene Zugangsdaten an einem Weg: Schema 4 (bearbeitbar ab 0.1.15).
-pub const SCHEMA_VERSION_WAYS: u32 = 4;
 
 /// Name des Zugangsdatensatzes, wenn das Ziel keinen nennt.
 pub const DEFAULT_CREDENTIAL: &str = "default";
@@ -526,6 +538,86 @@ pub struct VncOptions {
     pub clipboard: ClipboardDirection,
     #[serde(default)]
     pub view_only: bool,
+    /// Bevorzugte Kodierung des Bildes (ab 0.1.87); die Gegenstelle nimmt die erste, die sie beherrscht.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub encoding: VncEncoding,
+    /// Farbtiefe des Bildes (ab 0.1.87).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub color_depth: VncColorDepth,
+    /// Bildqualität bei Tight: verlustfrei oder JPEG in Stufen (ab 0.1.87).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub quality: VncQuality,
+    /// Komprimierungsstufe bei Tight (ab 0.1.87).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub compression: VncCompression,
+    /// Tastenfolge, die nach dem Verbinden automatisch gesendet wird (ab 0.1.87).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_keys: Option<crate::autokeys::AutoKeys>,
+}
+
+/// Bevorzugte Bildkodierung einer VNC-Verbindung.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncEncoding {
+    #[default]
+    Tight,
+    Zrle,
+    Hextile,
+    Raw,
+}
+
+/// Farbtiefe einer VNC-Verbindung: voll (24 Bit), mittel (16 Bit), niedrig (8 Bit).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncColorDepth {
+    #[default]
+    Full,
+    Medium,
+    Low,
+}
+
+/// Bildqualität bei Tight: verlustfrei oder JPEG-Stufe (hoch 9, mittel 6, niedrig 3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncQuality {
+    Lossless,
+    #[default]
+    High,
+    Medium,
+    Low,
+}
+
+impl VncQuality {
+    /// JPEG-Stufe 0–9 für die Pseudo-Kodierung; `None` heißt verlustfrei.
+    pub fn jpeg_level(self) -> Option<u8> {
+        match self {
+            VncQuality::Lossless => None,
+            VncQuality::High => Some(9),
+            VncQuality::Medium => Some(6),
+            VncQuality::Low => Some(3),
+        }
+    }
+}
+
+/// Komprimierungsstufe bei Tight (niedrig 1: wenig Rechenlast, hoch 9: wenig Daten).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VncCompression {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+impl VncCompression {
+    /// Stufe 0–9 für die Pseudo-Kodierung.
+    pub fn level(self) -> u8 {
+        match self {
+            VncCompression::Low => 1,
+            VncCompression::Medium => 5,
+            VncCompression::High => 9,
+        }
+    }
 }
 
 /// Einstellungen einer seriellen Konsole. Alles frei wählbar; die Vorgaben passen zu den meisten Netzgeräten

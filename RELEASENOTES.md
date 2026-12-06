@@ -1,3 +1,17 @@
+## 0.1.87 – VNC: Bildeinstellungen, Text tippen, Makros; neue Datenbankversion
+
+- Wichtig – neue Datenbankversion: Eine Schlüsseldatenbank, die 0.1.87 einmal gespeichert hat, öffnen ältere Fassungen nicht mehr; sie melden, welche Version nötig ist. Bitte alle Rechner zusammen aktualisieren. Erweiterungen müssen zur Datenbankversion passen: Ältere Erweiterungen laufen weiter, ändern aber nichts mehr und melden das.
+- VNC – Bildeinstellungen je Ziel: Bildkodierung (Tight, ZRLE, Hextile, Raw), Farbtiefe (24, 16 oder 8 Bit), Bildqualität und Komprimierung. Tight mit JPEG ist neu und braucht deutlich weniger Daten.
+- VNC – die Fußzeile zeigt nach dem Verbinden Kodierung, Farbtiefe, Bildgröße und die Datenmenge des ersten Bildes.
+- VNC – „Text tippen …“ und „Zwischenablage tippen“ (auch Strg+Umschalt+V) senden Text Zeichen für Zeichen als Tastendrücke, auch an Gegenstellen, die keine Zwischenablage annehmen (z. B. die Bildschirmfreigabe von macOS). „Abbrechen“ hält das Tippen an.
+- VNC – Makros laufen auch in VNC-Sitzungen, mit den Schritten „Senden“ und „Pause“. Makros mit „Warten auf“ werden dort mit einer klaren Meldung abgelehnt.
+- Makros: neuer Schritt „Pause“; „Passt für Sitzungen“ kennt VNC.
+- VNC – Tastenfolge nach dem Verbinden jetzt auch für VNC-Ziele.
+- Tastenfolge: neuer Schritt „Klick x y“ (Bildpunkte) bzw. „Klick 50% 91%“ (Prozent des Bildes) für RDP und VNC, z. B. um am Sperrbildschirm von macOS ins Kennwortfeld zu klicken; dazu ein Hinweis in den VNC-Einstellungen.
+- Automatische Symbole: Dateien mit Endungen wie „-solid-full“ oder „-regular“ im Namen werden zugeordnet, ein genau passender Name geht vor. Unter Darstellung → Symbole steht, welche vorgeschlagenen Dateien im Ordner fehlen.
+- macOS: Im Abbild (.dmg) liegt „Installieren.txt“ (deutsch und englisch) mit den Schritten für Installation und ersten Start.
+- Handbuch: Kapitel zur Installation unter macOS; Abschnitte zu den VNC-Einstellungen, VNC-Sitzungen, Makro-Pause und Symbolnamen.
+
 ## 0.1.86 – Makros mit Schlagwörtern, einheitliche Kopfkarten, automatische Symbole
 
 - Makros mit Schlagwörtern: Makros bekommen Schlagwörter (mit Vorschlägen beim Tippen) und die Angabe „Passt für“, getrennt nach Sitzungsart (SSH, Telnet, seriell) und Geräteart (Server, Switch, Netzwerkgerät).

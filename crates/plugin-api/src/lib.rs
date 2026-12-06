@@ -310,14 +310,16 @@ pub trait HostExt {
     fn busy(&mut self, key: &str) -> Option<u64> {
         self.call_json("busy", json!({ "key": key })).ok().and_then(|v| v.as_u64())
     }
-    /// Geänderten Index übernehmen (Rückgängig-Eintrag `label`, Ablage im Tresor, Baum neu laden).
+    /// Geänderten Index übernehmen (Rückgängig-Eintrag `label`, Ablage im Tresor, Baum neu laden). Die Erweiterung
+    /// nennt dabei die Datenbankversion, mit der sie gebaut ist (`datenmodell`); kennt sie nicht die aktuelle, lehnt
+    /// der Kern das Zurückschreiben ab, damit keine Felder verloren gehen.
     fn index_apply(&mut self, index: &Index, label: &str) -> Result<(), String> {
-        self.call_json("index_apply", json!({ "index": index, "label": label })).map(|_| ())
+        self.call_json("index_apply", json!({ "index": index, "label": label, "datenmodell": rj_core::model::SCHEMA_VERSION })).map(|_| ())
     }
     /// Geänderten Index einsetzen, ohne Rückgängig-Eintrag: innerhalb einer Operation des Kerns, die danach selbst
-    /// übernimmt (z. B. Eigenschaften eines Ordners speichern).
+    /// übernimmt (z. B. Eigenschaften eines Ordners speichern). Mit Datenbankversion wie [`Host::index_apply`].
     fn index_set(&mut self, index: &Index) -> Result<(), String> {
-        self.call_json("index_set", json!({ "index": index })).map(|_| ())
+        self.call_json("index_set", json!({ "index": index, "datenmodell": rj_core::model::SCHEMA_VERSION })).map(|_| ())
     }
     /// Bearbeitungsbefehl des Kerns (wie aus der Oberfläche).
     fn edit(&mut self, cmd: Value) -> Result<Value, String> {

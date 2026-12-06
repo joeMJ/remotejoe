@@ -80,6 +80,10 @@ pub enum Step {
     Send {
         text: String,
     },
+    /// Wartet die angegebene Zeit (Ausgabe wird dabei weiter mitgelesen).
+    Pause {
+        ms: u64,
+    },
     ExpectAny {
         branches: Vec<Branch>,
         #[serde(default = "default_timeout")]
@@ -263,6 +267,18 @@ impl Runner<'_> {
                     let (bytes, logged) = expand(text, self.creds)?;
                     self.log.push(format!("sende {logged:?}"));
                     self.io.send(bytes.as_bytes()).map_err(|e| MacroError::Io(e.to_string()))?;
+                }
+                Step::Pause { ms } => {
+                    self.log.push(format!("Pause {ms} ms"));
+                    let end = Instant::now() + Duration::from_millis(*ms);
+                    while Instant::now() < end {
+                        let left = end.saturating_duration_since(Instant::now());
+                        match self.io.recv(left.min(Duration::from_millis(200))) {
+                            Ok(Some(b)) => self.feed(&b),
+                            Ok(None) => {}
+                            Err(e) => return Err(MacroError::Io(e.to_string())),
+                        }
+                    }
                 }
                 Step::Wait { pattern, errors, timeout_ms } => {
                     let mut ms = vec![pattern.compile()?];

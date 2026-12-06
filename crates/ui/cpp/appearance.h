@@ -64,6 +64,7 @@ private:
 	class QToolButton* m_newFolderIcon = nullptr;
 	QString m_newFolderSpec;
 	class QLabel* m_symbolsDir = nullptr;
+	class QLabel* m_symbolsMissing = nullptr;
 	void refreshNewFolderIcon();
 	class QSpinBox* m_flyOpen = nullptr;
 	class QSpinBox* m_flyClose = nullptr;
