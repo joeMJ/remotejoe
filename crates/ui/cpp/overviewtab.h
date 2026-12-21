@@ -4,6 +4,8 @@
 
 #include "editor.h"
 
+#include <QtCore/QPointer>
+#include <QtWidgets/QFrame>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtGui/QIcon>
@@ -41,6 +43,12 @@ public:
 	/// die Prüfung der Dienste. `icon`: Symbol wie im Baum.
 	void showSubject(const QJsonObject& subject, const QIcon& icon = QIcon());
 	QString targetName() const override { return m_name; }
+	/// Gespeicherte Angaben neu anzeigen (z. B. nach dem Umbenennen), ohne neue Prüfung am Gerät.
+	void refresh()
+	{
+		if (!m_subject.isEmpty())
+			load();
+	}
 	/// Ergebnis einer Hintergrundaufgabe (`ov_probe`, `ov_query`).
 	void handleResult(const QString& kind, const QString& target, const QJsonObject& r);
 
@@ -71,7 +79,8 @@ private:
 	void applyInventorySwitch(const QJsonObject& r);
 	void renderWays(const QJsonObject& r);
 	void probe(bool force);
-	void query();
+	/// Inventar abfragen; `once`: geänderten Host-Schlüssel mit diesem Fingerabdruck nur dafür annehmen.
+	void query(const QString& once = QString());
 	void startCheck(const QString& kind);
 	void pollRun();
 	void saveNotes();
@@ -116,6 +125,9 @@ private:
 	QCheckBox* m_inventoryOn;
 	QLabel* m_inventoryRule;
 	QLabel* m_queryState;
+	/// Warnung „Host-Schlüssel geändert“ unter dem Stand der Abfrage.
+	QPointer<QFrame> m_hostKey;
+	QVBoxLayout* m_inventoryLay = nullptr;
 	QLabel* m_servicesInfo;
 	rjui::FlowBox* m_chipsBox;
 	rjui::FlowLayout* m_chips;

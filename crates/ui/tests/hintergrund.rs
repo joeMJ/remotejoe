@@ -26,7 +26,7 @@ fn env() -> &'static std::path::Path {
 }
 
 fn workers() -> std::path::PathBuf {
-    std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf()
+    rj_testkit::worker_dir()
 }
 
 /// Gegenstelle, die Verbindungen annimmt und nie antwortet.
@@ -210,7 +210,7 @@ fn lock_removes_plaintext_passwords_from_memory() {
     }
     let before = find_in_memory(&entry_mask);
     assert!(!before.is_empty(), "Prüfung findet das Kennwort vor dem Sperren nicht (Suche wirkungslos?)");
-    app.lock(false);
+    app.lock(false).unwrap();
     for _ in 0..5 {
         app.poll();
     }

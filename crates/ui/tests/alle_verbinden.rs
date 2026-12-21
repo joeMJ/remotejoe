@@ -53,7 +53,7 @@ fn connect_all_ten_targets_staggered() {
     let mut app = App::new(false);
     app.index = idx;
     app.vault = Some(vault);
-    let workers = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+    let workers = rj_testkit::worker_dir();
     app.sessions = Manager::new(workers, Reconnect { auto: false, max: Duration::from_secs(60) });
 
     let r = app.edit(&serde_json::json!({ "op": "connect_all", "id": fid, "parallel": 4 }).to_string());
@@ -119,7 +119,7 @@ fn connect_selected_targets_opens_each_of_them() {
     let mut app = App::new(false);
     app.index = idx;
     app.vault = Some(vault);
-    let workers = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+    let workers = rj_testkit::worker_dir();
     app.sessions = Manager::new(workers, Reconnect { auto: false, max: Duration::from_secs(60) });
 
     let chosen = [ids[0], ids[2]];

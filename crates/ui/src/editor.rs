@@ -355,7 +355,7 @@ impl App {
             "parent": edit::parent_of(&self.index, id),
             "folders": edit::folder_list(&self.index).into_iter()
                 .filter(|(f, _)| *f != id && !matches!(&node, Some(Node::Folder(x)) if edit::folder(&self.index, *f).is_some() && x_contains(x, *f)))
-                .map(|(f, p)| json!({ "id": f, "path": if p.is_empty() { "(Wurzel)".to_string() } else { p } })).collect::<Vec<_>>(),
+                .map(|(f, p)| json!({ "id": f, "path": if p.is_empty() { "(Wurzel)".to_string() } else { p }, "templates": crate::sitesetup::in_templates(&self.index, f) })).collect::<Vec<_>>(),
             "favorite": self.index.favorites.contains(&id),
             "unlocked": self.vault.is_some(),
             "tunnels": self.index.tunnels.iter().map(|t| json!({ "id": t.id, "name": t.name })).collect::<Vec<_>>(),
@@ -539,7 +539,14 @@ impl App {
     /// Führt einen Bearbeitungsbefehl aus.
     pub fn edit(&mut self, cmd: &str) -> String {
         let Ok(mut c) = serde_json::from_str::<Value>(cmd) else { return err("Befehl ist kein gültiges JSON") };
-        let r = self.edit_value(&c);
+        // Zustimmung zu einem geänderten Host-Schlüssel nur für diesen Vorgang (Fingerabdruck); siehe `hostkeys`.
+        let einmal = c["hostkey_once"].as_str().map(str::to_string);
+        // Umbenennen: Name vorher merken, damit eigene Einträge in der Schlüsseldatenbank mitgehen.
+        let vorher = matches!(str_of(&c, "op"), Some("rename") | Some("update")).then(|| id_of(&c, "id")).flatten().and_then(|id| edit::node(&self.index, id).map(|n| (id, n.name().to_string())));
+        let r = crate::hostkeys::einmal(einmal.as_deref(), || self.edit_value(&c));
+        if let Some((id, alt)) = vorher {
+            self.eintrag_titel_nachfuehren(id, &alt);
+        }
         // Ein mitgegebenes Kennwort überschreiben, sobald es verarbeitet ist.
         if let Some(Value::String(pw)) = c.get_mut("credential").and_then(|x| x.get_mut("password")) {
             zeroize::Zeroize::zeroize(pw);
@@ -553,6 +560,42 @@ impl App {
             }
         }
         r
+    }
+
+    /// Nach dem Umbenennen eines Ziels bzw. Ordners: Titel seiner eigenen Einträge in der Schlüsseldatenbank nachführen,
+    /// solange sie noch den alten Namen (oder „Neues Ziel“) tragen. Geteilte und von Hand benannte Einträge bleiben.
+    fn eintrag_titel_nachfuehren(&mut self, id: Uuid, alt: &str) {
+        let Some(node) = edit::node(&self.index, id) else { return };
+        let neu = node.name().to_string();
+        if neu == alt || neu.trim().is_empty() {
+            return;
+        }
+        let (settings, ways) = match node {
+            Node::Target(t) => (&t.settings, t.ways.iter().filter_map(|w| w.own.as_ref().map(|r| r.entry)).collect::<Vec<_>>()),
+            Node::Folder(f) => (&f.settings, Vec::new()),
+        };
+        let eintraege: Vec<Uuid> = settings.credentials.values().map(|r| r.entry).chain(ways).filter(|e| !rj_core::shared::is_shared(&self.index, *e)).collect();
+        let Some(vault) = self.vault.as_mut() else { return };
+        let mut geaendert = Vec::new();
+        for e in eintraege {
+            let Some(cr) = vault.credential(e).filter(|_| vault.is_own_entry(e)) else { continue };
+            if cr.data.title != alt && cr.data.title != "Neues Ziel" {
+                continue;
+            }
+            if vault.update_credential(e, CredentialData { title: neu.clone(), ..cr.data }).is_ok() {
+                geaendert.push(e);
+            }
+        }
+        if geaendert.is_empty() {
+            return;
+        }
+        // Angezeigter Titel im Verweis.
+        if let Some(s) = rj_core::inherit::settings_mut(&mut self.index, id) {
+            for r in s.credentials.values_mut().filter(|r| geaendert.contains(&r.entry)) {
+                r.last_title = Some(neu.clone());
+            }
+        }
+        self.push_index();
     }
 
     /// Offene Sitzungen der Ziele unter den Knoten (ein Ziel selbst oder ein Ordner samt Unterbaum).
@@ -595,7 +638,7 @@ impl App {
                 },
             };
         }
-        if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("patchday") | Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
+        if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("patchday") | Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("terminal_save") | Some("hostkey_question") | Some("hostkey_accept") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
             return err("Der Index ist schreibgeschützt (neuere Programmversion)");
         }
         let op = str_of(&c, "op").unwrap_or_default().to_string();
@@ -642,7 +685,7 @@ impl App {
                 "logins": self.logins_list(),
                 "root": self.index.root.id,
                 "folders": edit::folder_list(&self.index).into_iter()
-                    .map(|(f, p)| json!({ "id": f, "path": if p.is_empty() { "(Wurzel)".to_string() } else { p } })).collect::<Vec<_>>(),
+                    .map(|(f, p)| json!({ "id": f, "path": if p.is_empty() { "(Wurzel)".to_string() } else { p }, "templates": crate::sitesetup::in_templates(&self.index, f) })).collect::<Vec<_>>(),
                 "unlocked": self.vault.is_some(),
             })),
             "login_save" => self.login_save(&c),
@@ -917,6 +960,12 @@ impl App {
             "ov_probe" => self.overview_probe(&c),
             "inventory_many" => Ok(self.inventory_many(&c)),
             "ov_query" => self.overview_query(&c),
+            // Inhalt eines Terminals speichern: ohne Zugangsdaten. Linux und macOS: nur für den eigenen Benutzer
+            // lesbar; Windows: Rechte des gewählten Ordners (siehe `save_masked`).
+            "terminal_save" => crate::redact::save_masked(std::path::Path::new(c["path"].as_str().unwrap_or_default()), c["text"].as_str().unwrap_or_default()).map(|()| json!({ "ok": true })).map_err(|e| e.to_string()),
+            // Geänderter Host-Schlüssel einer Hintergrundabfrage: Angaben zu einem Fehlertext; übernehmen.
+            "hostkey_question" => Ok(json!({ "frage": crate::hostkeys::frage(c["text"].as_str().unwrap_or_default()) })),
+            "hostkey_accept" => crate::hostkeys::uebernehmen(&self.known_hosts_ref(), c["host"].as_str().unwrap_or_default(), c["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(22), c["fingerprint"].as_str().unwrap_or_default()).map(|()| json!({ "ok": true })),
             "templates_folder_create" => self.templates_folder_create(),
             "ov_field" => self.overview_field(&c),
             "ov_run" => self.overview_run(&c),
@@ -1776,6 +1825,12 @@ impl App {
         if self.index != before {
             self.commit("Eigenschaften ändern", before);
         }
+        // Umbenannt: eigene Einträge mitnehmen, bevor gespeichert wird.
+        if let Some(Node::Target(alt)) = &node {
+            self.eintrag_titel_nachfuehren(id, &alt.name.clone());
+        } else if let Some(Node::Folder(alt)) = &node {
+            self.eintrag_titel_nachfuehren(id, &alt.name.clone());
+        }
         if c.get("save").and_then(Value::as_bool).unwrap_or(false) {
             return serde_json::from_str(&self.save_with(None)).map_err(|e| e.to_string());
         }
@@ -2437,6 +2492,11 @@ impl App {
     }
 
     pub fn save_with(&mut self, choice: Option<&str>) -> String {
+        self.save_as(choice, true)
+    }
+
+    /// Wie [`App::save_with`]; `backup`: danach eine Sicherung der Datei anlegen.
+    pub(crate) fn save_as(&mut self, choice: Option<&str>, backup: bool) -> String {
         let choice = match choice {
             Some("mine") => Some(ConflictChoice::KeepMine),
             Some("theirs") => Some(ConflictChoice::LoadTheirs),
@@ -2456,7 +2516,8 @@ impl App {
         match v.save(choice) {
             Ok(saved) => {
                 self.index = v.index().index.clone();
-                if saved {
+                self.autosave.clear();
+                if saved && backup {
                     let _ = self.backup_start(None, false);
                 }
                 json!({ "saved": saved }).to_string()
@@ -2750,6 +2811,25 @@ impl App {
 pub(crate) mod tests {
     use super::*;
     use rj_kdbx::{KdfChoice, MasterKey, Vault};
+
+    /// Eigene Zugangsdaten eines neuen Ziels heißen nach dem Umbenennen wie das Ziel, nicht weiter „Neues Ziel“.
+    #[test]
+    fn eintragstitel_folgt_dem_umbenennen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _path, _key) = app_with_vault(dir.path());
+        let root = app.index.root.id;
+        let id = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "ssh" }))["id"].as_str().unwrap().to_string();
+        let r = cmd(&mut app, json!({ "op": "update", "id": id, "fields": {}, "credential": { "mode": "direct", "username": "admin", "password": "x" } }));
+        assert!(r.get("error").is_none(), "{r}");
+        let uid = Uuid::parse_str(&id).unwrap();
+        let entry = |app: &App| app.target(uid).unwrap().settings.credentials.values().next().unwrap().entry;
+        let titel = |app: &App| app.vault.as_ref().unwrap().credential(entry(app)).unwrap().data.title;
+        assert_eq!(titel(&app), "Neues Ziel");
+        cmd(&mut app, json!({ "op": "rename", "id": id, "name": "sw-test" }));
+        assert_eq!(titel(&app), "sw-test");
+        cmd(&mut app, json!({ "op": "update", "id": id, "fields": { "name": "sw-neu" } }));
+        assert_eq!(titel(&app), "sw-neu");
+    }
 
     #[test]
     fn rdp_file_clipboard_and_share_options_are_validated() {

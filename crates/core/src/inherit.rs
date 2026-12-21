@@ -115,7 +115,10 @@ fn resolve_links(links: &[(&Settings, Origin)], own_name: Option<&str>) -> Crede
     // Abgeschaltete Zugangsdaten schneiden die Kette ab.
     let cut = links.iter().position(|(s, _)| s.credentials_off);
     let links = &links[..cut.unwrap_or(links.len())];
-    let explicit = own_name.map(str::to_string).or_else(|| links.iter().find_map(|(s, _)| s.credential_name.clone()));
+    // Die nächstgelegene Festlegung gilt: ein Name oder ein dort selbst eingetragener Datensatz (`default`). Sonst
+    // überginge der Name eines Ordners die Zugangsdaten, die direkt am Ziel oder an einem Ordner darunter stehen.
+    let set_here = |s: &Settings| s.credential_name.clone().or_else(|| s.credentials.contains_key(DEFAULT_CREDENTIAL).then(|| DEFAULT_CREDENTIAL.to_string()));
+    let explicit = own_name.map(str::to_string).or_else(|| links.iter().find_map(|(s, _)| set_here(s)));
     let name = explicit.clone().unwrap_or_else(|| DEFAULT_CREDENTIAL.to_string());
     if let Some(found) = find_named(links, &name) {
         return CredentialResolution::Found(found);
@@ -144,7 +147,7 @@ fn resolve_links(links: &[(&Settings, Origin)], own_name: Option<&str>) -> Crede
 }
 
 /// Sucht den Zugangsdatensatz für ein Ziel (Name des Ziels, sonst der
-/// nächstgelegene Name eines Ordners, sonst `default`).
+/// nächstgelegene Festlegung: Name eines Ordners oder dort bzw. am Ziel selbst eingetragener Datensatz, sonst `default`).
 pub fn resolve_credential(index: &Index, target_id: Uuid) -> Result<CredentialResolution, UnknownTarget> {
     let c = chain(index, target_id)?;
     Ok(resolve_links(&c.links, c.target.credential.as_deref()))
@@ -692,6 +695,30 @@ mod tests {
         let r = found(resolve_credential(&f.index, f.target).unwrap());
         assert_eq!(r.name, "admin");
         assert_eq!(r.reference.entry, f.e_folder);
+    }
+
+    /// Direkt eingetragene Zugangsdaten gehen dem benannten Datensatz eines Ordners darüber vor, am Ziel wie an einem
+    /// Unterordner; ohne eigene gilt weiter der Datensatz des Ordners.
+    #[test]
+    fn own_entry_wins_over_named_credential_of_a_folder() {
+        let mut f = fixture();
+        let s = settings_mut(&mut f.index, f.folder).unwrap();
+        s.credentials.insert("admin".into(), cref(f.e_folder, "Admin"));
+        s.credential_name = Some("admin".into());
+        assert_eq!(found(resolve_credential(&f.index, f.target).unwrap()).reference.entry, f.e_folder, "ohne eigene Angabe vom Ordner");
+        let (e_sub, e_own) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(set_credential_mode(&mut f.index, f.sub, CredentialMode::Entry { name: DEFAULT_CREDENTIAL.into(), reference: cref(e_sub, "Unterordner") }));
+        let r = found(resolve_credential(&f.index, f.target).unwrap());
+        assert_eq!((r.reference.entry, r.origin), (e_sub, Origin::Folder(f.sub)));
+        assert!(set_credential_mode(&mut f.index, f.target, CredentialMode::Entry { name: DEFAULT_CREDENTIAL.into(), reference: cref(e_own, "Ziel") }));
+        let r = found(resolve_credential(&f.index, f.target).unwrap());
+        assert_eq!((r.reference.entry, r.origin), (e_own, Origin::Target));
+        // Ausdrücklich der Datensatz des Ordners: bleibt möglich. Zurück auf „vom Ordner“ ebenso.
+        assert!(set_credential_mode(&mut f.index, f.target, CredentialMode::Named("admin".into())));
+        assert_eq!(found(resolve_credential(&f.index, f.target).unwrap()).reference.entry, f.e_folder);
+        assert!(set_credential_mode(&mut f.index, f.target, CredentialMode::Inherit));
+        assert!(set_credential_mode(&mut f.index, f.sub, CredentialMode::Inherit));
+        assert_eq!(found(resolve_credential(&f.index, f.target).unwrap()).reference.entry, f.e_folder);
     }
 
     #[test]

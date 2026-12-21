@@ -645,10 +645,12 @@ pub fn upsert_template(index: &mut Index, tpl: Template) {
     }
 }
 
-/// Verlauf zum Rückgängigmachen: Zustand des Index vor jeder Aktion.
+/// Verlauf zum Rückgängigmachen: Zustand des Index vor jeder Aktion. Die Stände liegen als kompaktes JSON im Speicher,
+/// nicht als Strukturkopie: Strukturen belegen im Speicher ein Vielfaches ihres JSON (gemessen rund das 13-Fache), und
+/// bei großen Indizes mit vielen Angaben von Erweiterungen würden 50 Kopien sonst Hunderte MB belegen.
 #[derive(Debug, Default, Clone)]
 pub struct History {
-    stack: Vec<(String, Index)>,
+    stack: Vec<(String, Vec<u8>)>,
 }
 
 impl History {
@@ -656,10 +658,18 @@ impl History {
 
     /// Merkt den Zustand vor einer Aktion.
     pub fn record(&mut self, label: &str, before: &Index) {
-        self.stack.push((label.to_string(), before.clone()));
+        let Ok(json) = serde_json::to_vec(before) else {
+            return;
+        };
+        self.stack.push((label.to_string(), json));
         if self.stack.len() > Self::MAX {
             self.stack.remove(0);
         }
+    }
+
+    /// Belegter Speicher der gemerkten Stände in Bytes.
+    pub fn bytes(&self) -> usize {
+        self.stack.iter().map(|(l, j)| l.len() + j.len()).sum()
     }
 
     /// Bezeichnung der letzten Aktion.
@@ -670,7 +680,8 @@ impl History {
     /// Stellt den Zustand vor der letzten Aktion her. Die Revision bleibt die
     /// des aktuellen Index, damit die Konflikterkennung beim Speichern stimmt.
     pub fn undo(&mut self, current: &mut Index) -> Option<String> {
-        let (label, mut before) = self.stack.pop()?;
+        let (label, json) = self.stack.pop()?;
+        let mut before: Index = serde_json::from_slice(&json).ok()?;
         before.revision = current.revision;
         *current = before;
         Some(label)
@@ -840,6 +851,54 @@ mod tests {
         // Kopie steht direkt hinter dem Original.
         let kids: Vec<_> = folder(&idx, a).unwrap().children.iter().map(|n| n.id()).collect();
         assert_eq!(kids[1..], [b, copy]);
+    }
+
+    fn node_mut(idx: &mut Index, id: Uuid) -> Option<&mut Node> {
+        fn walk(f: &mut Folder, id: Uuid) -> Option<&mut Node> {
+            for n in f.children.iter_mut() {
+                if n.id() == id {
+                    return Some(n);
+                }
+                if let Node::Folder(sub) = n {
+                    if let Some(x) = walk(sub, id) {
+                        return Some(x);
+                    }
+                }
+            }
+            None
+        }
+        walk(&mut idx.root, id)
+    }
+
+    #[test]
+    fn target_extra_moves_and_is_copied_with_the_target() {
+        let (mut idx, a, b, _a1, b1, c) = sample();
+        if let Some(Node::Target(t)) = node_mut(&mut idx, b1) {
+            t.extra.insert("beispiel".into(), serde_json::json!({ "wert": 21 }));
+        }
+        move_node(&mut idx, b1, c, None).unwrap();
+        let Some(Node::Target(moved)) = node(&idx, b1) else { panic!() };
+        assert_eq!(moved.extra["beispiel"]["wert"], 21, "Verschieben behält die Angaben");
+        let copy = duplicate(&mut idx, b1, " (Kopie)").unwrap();
+        let Some(Node::Target(t)) = node(&idx, copy) else { panic!() };
+        assert_eq!(t.extra["beispiel"]["wert"], 21, "Kopieren übernimmt die Angaben");
+        let _ = (a, b);
+    }
+
+    #[test]
+    fn history_keeps_states_as_json_and_restores_them() {
+        let (mut idx, _a, _b, _a1, b1, _c) = sample();
+        let mut h = History::default();
+        h.record("Ziel ändern", &idx);
+        if let Some(Node::Target(t)) = node_mut(&mut idx, b1) {
+            t.extra.insert("beispiel".into(), serde_json::json!({ "wert": 1 }));
+            t.name = "neu".into();
+        }
+        assert!(h.bytes() > 0 && h.bytes() < 64 * 1024, "kompakter Stand statt Strukturkopie");
+        assert_eq!(h.undo(&mut idx).as_deref(), Some("Ziel ändern"));
+        let Some(Node::Target(t)) = node(&idx, b1) else { panic!() };
+        assert!(t.extra.is_empty() && t.name != "neu", "Zustand vor der Aktion wiederhergestellt");
+        assert_eq!(h.undo(&mut idx), None);
     }
 
     #[test]

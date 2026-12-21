@@ -316,6 +316,10 @@ fn console_bridge_carries_rfb() {
         known_certs: None,
         connect_timeout: Duration::from_secs(15),
         extended_clipboard: false,
+        encoding: Default::default(),
+        color_depth: Default::default(),
+        quality: Default::default(),
+        compression: Default::default(),
     };
     let vnc = VncClient::connect(&p, Arc::new(|_| false.into())).unwrap();
     assert_eq!(vnc.name, "vm100");
@@ -345,6 +349,10 @@ fn vnc_params(port: u16, password: Secret) -> VncParams {
         known_certs: None,
         connect_timeout: Duration::from_secs(15),
         extended_clipboard: false,
+        encoding: Default::default(),
+        color_depth: Default::default(),
+        quality: Default::default(),
+        compression: Default::default(),
     }
 }
 

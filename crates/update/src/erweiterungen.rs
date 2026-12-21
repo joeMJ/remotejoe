@@ -12,6 +12,20 @@ pub const INDEX_FILE: &str = "index.json";
 /// Kennung und Anzeigename. remotejoe nimmt ihn für Lizenzen ohne Modulliste (alle Erweiterungen) und für Namen
 /// noch nicht installierter Erweiterungen; der Kern selbst nennt keine.
 pub const KATALOG_FILE: &str = "katalog.json";
+/// Releasenotes der Erweiterungen neben dem Katalog; gehören mit in dessen signierte `SHA256SUMS`.
+pub const NOTES_FILE: &str = "RELEASENOTES-ERWEITERUNGEN.md";
+
+/// Einträge der `SHA256SUMS` neben dem Katalog: `katalog.json` (Text `katalog`) und, falls im Ordner vorhanden, die
+/// Releasenotes – sonst fallen sie beim Neuschreiben des Katalogs heraus und remotejoe lehnt sie ab.
+pub fn katalog_summen(dir: &std::path::Path, katalog: &str) -> std::io::Result<Vec<(String, String)>> {
+    let mut out = vec![(KATALOG_FILE.to_string(), crate::sign::sha256_hex(katalog.as_bytes()))];
+    match std::fs::read(dir.join(NOTES_FILE)) {
+        Ok(b) => out.push((NOTES_FILE.to_string(), crate::sign::sha256_hex(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KatalogEintrag {
@@ -93,6 +107,18 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Die Summen neben dem Katalog enthalten die Releasenotes, sobald sie im Ordner liegen.
+    #[test]
+    fn katalog_summen_mit_releasenotes() {
+        let d = tempfile::tempdir().unwrap();
+        let ohne = katalog_summen(d.path(), "{}").unwrap();
+        assert_eq!(ohne.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec![KATALOG_FILE]);
+        std::fs::write(d.path().join(NOTES_FILE), "## Notizen\n").unwrap();
+        let mit = katalog_summen(d.path(), "{}").unwrap();
+        assert_eq!(mit.len(), 2);
+        assert_eq!(mit[1], (NOTES_FILE.to_string(), crate::sign::sha256_hex(b"## Notizen\n")));
+    }
 
     /// Der Index liefert die neueste Fassung, die zu Schnittstelle und Programmversion passt; `put` ersetzt und
     /// sortiert; Text und zurück bleibt gleich.

@@ -114,7 +114,7 @@ impl Xrdp {
             .spawn()
             .map_err(|e| Skip(format!("xrdp: {e}")))?;
         let mut x = Xrdp { port, dir, xrdp: Some(xrdp), sesman: Some(sesman), _exclusive: exclusive };
-        if !wait_for_port(port, Duration::from_secs(10)) || !wait_for_port(3350, Duration::from_secs(10)) {
+        if !wait_for_port(port, Duration::from_secs(10)) || !wait_for_sesman(Duration::from_secs(10)) {
             x.stop();
             return Err(Skip("xrdp oder sesman startet nicht".into()));
         }
@@ -159,6 +159,22 @@ impl Xrdp {
         }
         cleanup_sessions();
     }
+}
+
+/// Wartet auf sesman: ältere Versionen lauschen auf TCP-Port 3350, neuere (ab 0.10) auf einem Unix-Socket.
+fn wait_for_sesman(timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if std::net::TcpStream::connect(("127.0.0.1", 3350)).is_ok() {
+            return true;
+        }
+        #[cfg(unix)]
+        if std::os::unix::net::UnixStream::connect("/run/xrdp/sockdir/sesman.socket").is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
 }
 
 /// Beendet einen Prozess samt aller Nachfahren.

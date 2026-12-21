@@ -33,6 +33,11 @@ pub fn pin_templates(index: &mut Index) {
     }
 }
 
+/// Ist der Ordner der Vorlagenordner oder liegt er darin?
+pub(crate) fn in_templates(index: &Index, folder: Uuid) -> bool {
+    let is = |n: &Node| matches!(n, Node::Folder(f) if f.role == Some(FolderRole::Templates));
+    index.path_to(folder).is_some_and(|p| p.iter().copied().any(is))
+}
 
 /// Ordner der Anmelde-Vorlagen (`Templates/Loginobjects`), falls vorhanden.
 pub(crate) fn login_templates_folder(index: &Index) -> Option<Uuid> {

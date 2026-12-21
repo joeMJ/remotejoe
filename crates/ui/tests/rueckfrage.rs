@@ -54,7 +54,7 @@ fn host_key_question_rejects_on_timeout_and_on_close() {
     let mut app = App::new(false);
     app.index = idx;
     app.vault = Some(vault);
-    let workers = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+    let workers = rj_testkit::worker_dir();
     app.sessions = Manager::new(workers, Reconnect { auto: false, max: Duration::from_secs(60) });
     app.sessions.question_timeout = Duration::from_secs(2);
     let kh = rj_ssh::known_hosts::KnownHosts::default_location().unwrap();

@@ -65,13 +65,19 @@ pub fn direct_uses(index: &Index) -> BTreeMap<Uuid, Vec<Use>> {
 }
 
 /// Einträge mit mehr als einem direkten Verweis.
+/// Geteilt ist ein Eintrag erst, wenn ihn mehrere Ziele bzw. Ordner nutzen. Derselbe Eintrag unter zwei Namen am selben
+/// Ziel (z. B. als Vorgabe und als benannter Datensatz) ändert sich nirgends sonst mit.
+fn mehrere_knoten(u: &[Use]) -> bool {
+    u.iter().skip(1).any(|x| x.node() != u[0].node())
+}
+
 pub fn shared(index: &Index) -> Vec<(Uuid, Vec<Use>)> {
-    direct_uses(index).into_iter().filter(|(_, u)| u.len() > 1).collect()
+    direct_uses(index).into_iter().filter(|(_, u)| mehrere_knoten(u)).collect()
 }
 
 /// Ist `entry` mehr als einmal direkt eingetragen?
 pub fn is_shared(index: &Index, entry: Uuid) -> bool {
-    direct_uses(index).get(&entry).is_some_and(|u| u.len() > 1)
+    direct_uses(index).get(&entry).is_some_and(|u| mehrere_knoten(u))
 }
 
 /// Verweis an einer Stelle auf einen anderen Eintrag umstellen.
@@ -106,6 +112,24 @@ mod tests {
         let mut s = Settings::default();
         s.credentials.insert(DEFAULT_CREDENTIAL.into(), CredentialRef { entry, last_title: None });
         s
+    }
+
+    /// Derselbe Eintrag zweimal am selben Ziel ist nicht geteilt; an zwei Zielen schon.
+    #[test]
+    fn zweimal_am_selben_ziel_ist_nicht_geteilt() {
+        let mut idx = Index::default();
+        let root = idx.root.id;
+        let a = crate::edit::new_target(&idx, root, crate::Protocol::Ssh, "a", None);
+        let (aid, e) = (a.id, Uuid::new_v4());
+        crate::edit::insert(&mut idx, root, Node::Target(a), None).unwrap();
+        let s = crate::inherit::settings_mut(&mut idx, aid).unwrap();
+        s.credentials.insert("default".into(), CredentialRef { entry: e, last_title: None });
+        s.credentials.insert("geraet".into(), CredentialRef { entry: e, last_title: None });
+        assert!(!is_shared(&idx, e) && shared(&idx).is_empty());
+        let mut b = crate::edit::new_target(&idx, root, crate::Protocol::Ssh, "b", None);
+        b.settings.credentials.insert("default".into(), CredentialRef { entry: e, last_title: None });
+        crate::edit::insert(&mut idx, root, Node::Target(b), None).unwrap();
+        assert!(is_shared(&idx, e));
     }
 
     #[test]

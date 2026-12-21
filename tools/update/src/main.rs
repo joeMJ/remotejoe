@@ -213,9 +213,10 @@ fn pack_plugin(lib: &Path, manifest: &Path, platform: &str, out: &Path, opts: &[
     Ok(())
 }
 
-/// Katalog der Erweiterungen in den Ordner schreiben (`katalog.json` und SHA256SUMS ohne Signatur).
+/// Katalog der Erweiterungen in den Ordner schreiben (`katalog.json` und SHA256SUMS ohne Signatur; liegen die
+/// Releasenotes der Erweiterungen im Ordner, stehen sie mit in den SHA256SUMS).
 fn katalog(out: &Path, entries: &[String]) -> Result<(), UpdateError> {
-    use rj_update::erweiterungen::{Katalog, KatalogEintrag, KATALOG_FILE};
+    use rj_update::erweiterungen::{katalog_summen, Katalog, KatalogEintrag, KATALOG_FILE, NOTES_FILE};
     let mut k = Katalog::default();
     for e in entries {
         let (id, name) = e.split_once('=').ok_or_else(|| UpdateError::Parse(format!("„{e}“: erwartet <kennung>=<Anzeigename>")))?;
@@ -227,9 +228,11 @@ fn katalog(out: &Path, entries: &[String]) -> Result<(), UpdateError> {
     fs::create_dir_all(out)?;
     let text = k.to_text();
     fs::write(out.join(KATALOG_FILE), &text)?;
-    fs::write(out.join(SUMS), sign::sums_text(&[(KATALOG_FILE.to_string(), sign::sha256_hex(text.as_bytes()))]))?;
+    let sums = katalog_summen(out, &text)?;
+    fs::write(out.join(SUMS), sign::sums_text(&sums))?;
     let _ = fs::remove_file(out.join(SIG));
-    println!("{KATALOG_FILE} mit {} Erweiterungen und {SUMS} in {} – jetzt „signieren“", k.erweiterungen.len(), out.display());
+    let notes = if sums.iter().any(|(n, _)| n == NOTES_FILE) { format!(" (mit {NOTES_FILE})") } else { format!(" (ohne {NOTES_FILE} – nicht im Ordner)") };
+    println!("{KATALOG_FILE} mit {} Erweiterungen und {SUMS}{notes} in {} – jetzt „signieren“", k.erweiterungen.len(), out.display());
     Ok(())
 }
 

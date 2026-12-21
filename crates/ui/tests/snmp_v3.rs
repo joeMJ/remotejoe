@@ -33,7 +33,7 @@ fn v3_separate_passwords_roundtrip_and_query() {
     ))
     .unwrap();
     assert_eq!(r["save"]["saved"], true, "{r}");
-    app.lock(false);
+    app.lock(false).unwrap();
 
     // Neu öffnen: beide Kennwörter getrennt und byte-genau gespeichert.
     let v = Vault::open(&path, key, rj_core::config::IndexStorage::KdbxCustomData).unwrap();

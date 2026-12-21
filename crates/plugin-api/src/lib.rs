@@ -55,16 +55,39 @@ pub struct TreeMarks {
     /// Der Kern liefert keine Dateien; liegt keine passende im Ordner, bleibt das bisherige Symbol.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub symbols: std::collections::HashMap<Uuid, Vec<String>>,
+    /// Ordner, die eine Erweiterung als einzelnen Eintrag zeigt (ab 0.1.88): Ordner-ID → Symbol aus der eingebauten
+    /// Sammlung (`fa:<Name>`). Der Baum zeigt den Ordner mit diesem Symbol (ohne eigenes Symbol des Anwenders) und
+    /// nimmt nichts per Ablegen auf; ein Klick geht wie bei jedem Ordner zuerst an die Erweiterungen. Ältere
+    /// Fassungen kennen das Feld nicht und zeigen einen gewöhnlichen Ordner.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub folder_symbols: std::collections::HashMap<Uuid, String>,
+    /// Nur Symbol (ab 0.1.88): Ordner-ID → Symbol aus der eingebauten Sammlung (`fa:<Name>`). Der Ordner bleibt ein
+    /// gewöhnlicher Ordner (aufklappbar, nimmt Abgelegtes auf) und zeigt das Symbol in der Farbe der Vorlagenordner,
+    /// solange der Anwender kein eigenes gesetzt hat. Gemeldet über [`Plugin::tree_marks`].
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub folder_icons: std::collections::HashMap<Uuid, String>,
+    /// Farbe des Ordnersymbols (ab 0.1.88): Ordner-ID → Name aus [`rj_core::ICON_COLORS`]. Gilt nur für die Anzeige und
+    /// geht der Farbe des Anwenders vor; die gespeicherte Farbe bleibt und gilt wieder, sobald die Meldung entfällt.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub folder_colors: std::collections::HashMap<Uuid, String>,
+    /// Zusatztext hinter dem Ordnernamen (ab 0.1.88), nur Anzeige: kurz und ohne Umbruch.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub folder_notes: std::collections::HashMap<Uuid, String>,
 }
 
 impl TreeMarks {
-    /// Aus den Methoden je Ordner (`folder_marked`, `folder_virtual_children`, `folder_devices`) über den ganzen
-    /// Index, ohne Aufrufe über eine Grenze. `folder_devices` nur für Ordner mit Angaben von Erweiterungen
-    /// (`extra` nicht leer), wie bisher.
+    /// Aus den Methoden je Ordner (`folder_marked`, `folder_virtual_children`, `folder_devices`, `folder_symbol`)
+    /// über den ganzen Index, ohne Aufrufe über eine Grenze. `folder_devices` und `folder_symbol` nur für Ordner mit
+    /// Angaben von Erweiterungen (`extra` nicht leer).
     pub fn collect<P: Plugin + ?Sized>(p: &P, index: &Index) -> TreeMarks {
         fn walk<P: Plugin + ?Sized>(p: &P, f: &Folder, out: &mut TreeMarks) {
             if p.folder_marked(f) {
                 out.marked.insert(f.id);
+            }
+            if !f.extra.is_empty() {
+                if let Some(s) = p.folder_symbol(f).filter(|s| s.starts_with("fa:") && rj_core::icon_valid(s)) {
+                    out.folder_symbols.insert(f.id, s);
+                }
             }
             let v = p.folder_virtual_children(f);
             if !v.is_empty() {
@@ -93,10 +116,26 @@ impl TreeMarks {
         for (k, v) in other.symbols {
             self.symbols.entry(k).or_default().extend(v);
         }
+        // Erste Meldung gilt (Ladereihenfolge der Erweiterungen).
+        for (k, v) in other.folder_symbols {
+            self.folder_symbols.entry(k).or_insert(v);
+        }
+        for (k, v) in other.folder_icons.into_iter().filter(|(_, v)| v.starts_with("fa:") && rj_core::icon_valid(v)) {
+            self.folder_icons.entry(k).or_insert(v);
+        }
+        for (k, v) in other.folder_colors.into_iter().filter(|(_, v)| rj_core::ICON_COLORS.contains(&v.as_str())) {
+            self.folder_colors.entry(k).or_insert(v);
+        }
+        for (k, v) in other.folder_notes {
+            let v: String = v.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+            if !v.is_empty() {
+                self.folder_notes.entry(k).or_insert(v);
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.marked.is_empty() && self.virtual_children.is_empty() && self.devices.is_empty() && self.symbols.is_empty()
+        self.marked.is_empty() && self.virtual_children.is_empty() && self.devices.is_empty() && self.symbols.is_empty() && self.folder_symbols.is_empty() && self.folder_icons.is_empty() && self.folder_colors.is_empty() && self.folder_notes.is_empty()
     }
 }
 
@@ -238,11 +277,14 @@ pub struct CliOptions {
     /// (`PS1`) und arbeitet mit ihr weiter – für Shells mit Leerzeichen oder Farben in der Eingabeaufforderung oder
     /// nur `# `. Ältere Kerne kennen das Feld nicht. Ab 0.1.85.
     pub set_prompt: bool,
+    /// Auftrag (`job_begin`), zu dem der Lauf gehört: Wird er abgebrochen (z. B. in der Statusleiste), endet auch der
+    /// laufende Dialog und die Verbindung wird getrennt. 0 = keiner. Ältere Kerne kennen das Feld nicht. Ab 0.1.88.
+    pub job: u64,
 }
 
 impl Default for CliOptions {
     fn default() -> Self {
-        CliOptions { legacy_retry: true, telnet: false, marks: false, cols: 200, limit_secs: 30, switch_cli: true, fresh: false, host: None, telnet_only: false, prompt_gt: false, newline_cr: false, rows: 0, pager: String::new(), prompt_dollar: false, set_prompt: false }
+        CliOptions { legacy_retry: true, telnet: false, marks: false, cols: 200, limit_secs: 30, switch_cli: true, fresh: false, host: None, telnet_only: false, prompt_gt: false, newline_cr: false, rows: 0, pager: String::new(), prompt_dollar: false, set_prompt: false, job: 0 }
     }
 }
 
@@ -560,6 +602,12 @@ impl InvView {
     }
 }
 
+/// Stammt ein Fehlertext von einem geänderten Host-Schlüssel? Dann wurde nicht verbunden und kein Kennwort gesendet; die
+/// Oberfläche zeigt dazu die Warnkarte aus `rjhostkey.h`.
+pub fn host_key_changed(error: &str) -> bool {
+    error.contains("Host-Schlüssel von ") && error.contains("hat sich geändert")
+}
+
 /// Typisierte Hilfen über dem nebenläufigen Zugang.
 pub trait HostSharedExt {
     fn call_json(&self, op: &str, args: Value) -> Result<Value, String>;
@@ -585,6 +633,15 @@ pub trait HostSharedExt {
     }
     fn job_end(&self, id: u64) {
         let _ = self.call_json("job_end", json!({ "id": id }));
+    }
+    /// Text eines laufenden Auftrags nachführen (Fortschritt in der Statuszeile).
+    fn job_label(&self, id: u64, label: &str) {
+        let _ = self.call_json("job_label", json!({ "id": id, "label": label }));
+    }
+    /// Laufenden Dialog über diesen Schein abbrechen (die Verbindung wird getrennt, `cli_run` kehrt mit einem Fehler
+    /// zurück). Ohne Wirkung, wenn gerade nichts läuft; ältere Kerne kennen den Aufruf nicht. Ab 0.1.88.
+    fn cli_abort(&self, ticket: CliTicket) {
+        let _ = self.call_json("cli_abort", json!({ "ticket": ticket.0 }));
     }
     fn job_cancelled(&self, id: u64) -> bool {
         self.call_json("job_cancelled", json!({ "id": id })).ok().and_then(|v| v.as_bool()).unwrap_or(false)
@@ -711,7 +768,8 @@ pub struct ModuleInfo {
 }
 
 /// Fassung dieser Schnittstelle (Kern und Erweiterung müssen übereinstimmen).
-pub const API_VERSION: u32 = 1;
+/// Geschichte: 1 erste Fassung; 2 Beitrag zur Objektübersicht mit einer Stelle direkt nach dem Kopf.
+pub const API_VERSION: u32 = 2;
 
 /// Datei mit dem Manifest im Ordner einer Erweiterung (im Paket, von den signierten Prüfsummen erfasst).
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -834,6 +892,11 @@ pub trait Plugin: Sync + Send {
     fn folder_devices(&self, _f: &Folder) -> Vec<(Uuid, String)> {
         Vec::new()
     }
+    /// Zeigt die Erweiterung diesen Ordner als einzelnen Eintrag? Dann das Symbol (`fa:<Name>`, siehe
+    /// [`TreeMarks::folder_symbols`]). Aufgerufen nur für Ordner mit Angaben von Erweiterungen.
+    fn folder_symbol(&self, _f: &Folder) -> Option<String> {
+        None
+    }
     /// Angaben für die Eigenschaften eines Ordners ergänzen.
     fn folder_editor_json(&self, _host: &mut dyn Host, _f: &Folder, _v: &mut Value) {}
     /// Formular der Eigenschaften eines Ordners übernehmen.
@@ -895,4 +958,88 @@ pub trait Plugin: Sync + Send {
     }
     /// Beim Sperren: Geheimnisse und laufende Stände verwerfen.
     fn wipe(&self) {}
+}
+
+#[cfg(test)]
+mod tree_marks_tests {
+    use super::*;
+
+    struct Probe;
+    impl Plugin for Probe {
+        fn info(&self) -> PluginInfo {
+            PluginInfo { id: "probe".into(), modules: Vec::new(), api: 0 }
+        }
+        fn configure(&self, _active: &[String], _demo: bool) {}
+        fn active_modules(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn handle(&self, _host: &mut dyn Host, _op: &str, _c: &Value) -> Option<Result<Value, String>> {
+            None
+        }
+        fn folder_symbol(&self, f: &Folder) -> Option<String> {
+            f.extra.get("probe").and_then(Value::as_str).map(str::to_string)
+        }
+    }
+
+    /// Ordnersymbole: nur Ordner mit Angaben von Erweiterungen, nur eingebaute Symbole (`fa:`); beim Zusammenführen
+    /// gilt die erste Meldung; die Form ohne das Feld bleibt lesbar.
+    #[test]
+    fn folder_symbols_collected_and_merged() {
+        let mut idx = Index::default();
+        let mut a = Folder::new("a");
+        a.extra.insert("probe".into(), Value::from("fa:wifi"));
+        let mut b = Folder::new("b");
+        b.extra.insert("probe".into(), Value::from("eigen:x.svg"));
+        let mut c = Folder::new("c");
+        c.extra.insert("probe".into(), Value::from("fa:../x"));
+        let d = Folder::new("d");
+        let (ia, ib, ic, id) = (a.id, b.id, c.id, d.id);
+        let mut top = Folder::new("oben");
+        top.children.extend([rj_core::Node::Folder(a), rj_core::Node::Folder(b), rj_core::Node::Folder(c), rj_core::Node::Folder(d)]);
+        idx.root.children.push(rj_core::Node::Folder(top));
+        let m = TreeMarks::collect(&Probe, &idx);
+        assert_eq!(m.folder_symbols.get(&ia).map(String::as_str), Some("fa:wifi"));
+        assert!(!m.folder_symbols.contains_key(&ib) && !m.folder_symbols.contains_key(&ic) && !m.folder_symbols.contains_key(&id));
+        let mut all = TreeMarks::default();
+        all.merge(m.clone());
+        let mut later = TreeMarks::default();
+        later.folder_symbols.insert(ia, "fa:server".into());
+        all.merge(later);
+        assert_eq!(all.folder_symbols[&ia], "fa:wifi", "erste Meldung gilt");
+        assert!(!all.is_empty());
+        let old: TreeMarks = serde_json::from_str(r#"{"marked":[],"virtual_children":{},"devices":[]}"#).unwrap();
+        assert!(old.folder_symbols.is_empty());
+        assert!(!serde_json::to_string(&TreeMarks::default()).unwrap().contains("folder_symbols"));
+        // Nur Symbol: beim Zusammenführen nur eingebaute Symbole, erste Meldung gilt.
+        let mut icons = TreeMarks::default();
+        icons.folder_icons.insert(ia, "fa:layer-group".into());
+        icons.folder_icons.insert(ib, "eigen:x.svg".into());
+        let mut zweite = TreeMarks::default();
+        zweite.folder_icons.insert(ia, "fa:server".into());
+        let mut alle = TreeMarks::default();
+        alle.merge(icons);
+        alle.merge(zweite);
+        assert_eq!(alle.folder_icons.get(&ia).map(String::as_str), Some("fa:layer-group"));
+        assert!(!alle.folder_icons.contains_key(&ib));
+        assert!(old.folder_icons.is_empty());
+    }
+
+    /// Symbolfarbe und Zusatztext: nur bekannte Farben, kurzer Text ohne Umbruch, erste Meldung gilt.
+    #[test]
+    fn folder_colors_and_notes_merged() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut eins = TreeMarks::default();
+        eins.folder_colors.extend([(a, "red".to_string()), (b, "#ff0000".to_string())]);
+        eins.folder_notes.extend([(a, "Muster\n Text ".to_string()), (b, "  ".to_string())]);
+        let mut zwei = TreeMarks::default();
+        zwei.folder_colors.insert(a, "blue".into());
+        zwei.folder_notes.insert(a, "spaeter".into());
+        assert!(!zwei.is_empty());
+        let mut alle = TreeMarks::default();
+        alle.merge(eins);
+        alle.merge(zwei);
+        assert_eq!((alle.folder_colors.len(), alle.folder_colors[&a].as_str()), (1, "red"));
+        assert_eq!((alle.folder_notes.len(), alle.folder_notes[&a].as_str()), (1, "Muster Text"));
+        assert!(!serde_json::to_string(&TreeMarks::default()).unwrap().contains("folder_notes"));
+    }
 }

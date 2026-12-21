@@ -184,6 +184,15 @@ fn migrate_step(from: u32, value: Value) -> Result<Value, SchemaError> {
         8 => Ok(value),
         // 9 → 10 (0.1.87): „Klick“ in Prozent des Bildes; vorhandene Daten bleiben unverändert.
         9 => Ok(value),
+        // 10 → 11 (0.1.88): Angaben von Erweiterungen an Zielen (neues, optionales Feld wie an Ordnern); vorhandene
+        // Daten bleiben unverändert.
+        10 => Ok(value),
+        // 11 → 12 (0.1.88): Angaben von Erweiterungen an Ordnern und Zielen vererben sich über die Ebenen; die
+        // Erweiterung liest ihre bisherige Form weiter. Vorhandene Daten bleiben unverändert.
+        11 => Ok(value),
+        // 12 → 13 (0.1.88): Angaben von Erweiterungen an Ordnern tragen eigene Vorgabewerte. Vorhandene Daten bleiben
+        // unverändert.
+        12 => Ok(value),
         _ => Err(SchemaError::Migration {
             from,
             reason: "keine Migration bekannt".into(),

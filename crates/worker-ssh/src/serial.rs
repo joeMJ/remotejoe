@@ -1,6 +1,6 @@
 //! Serielle Konsole: Terminal über eine serielle Schnittstelle (Konsolenkabel), als Datenstrom für dieselbe
 //! Terminal-Zustandsmaschine wie SSH und Telnet. Der Port wird exklusiv geöffnet (ein zweiter Zugriff scheitert mit
-//! einer verständlichen Meldung). Auf Wunsch schreibt die Sitzung alles Empfangene in eine Mitschrieb-Datei.
+//! einer verständlichen Meldung).
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,13 +22,11 @@ pub struct SerialParams {
     pub stop_bits: u8,
     pub flow: String,
     pub line_end: String,
-    /// Mitschrieb-Datei (vom Hauptprogramm bestimmt); leer = kein Mitschrieb.
-    pub log_path: Option<String>,
 }
 
 impl Default for SerialParams {
     fn default() -> Self {
-        SerialParams { baud: 115200, data_bits: 8, parity: "none".into(), stop_bits: 1, flow: "none".into(), line_end: "cr".into(), log_path: None }
+        SerialParams { baud: 115200, data_bits: 8, parity: "none".into(), stop_bits: 1, flow: "none".into(), line_end: "cr".into() }
     }
 }
 
@@ -108,26 +106,6 @@ pub fn open(name: &str, p: &SerialParams) -> Result<Shell, String> {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<StreamCmd>();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<ShellEvent>();
     let stop = Arc::new(AtomicBool::new(false));
-    // Mitschrieb: Kopfzeile mit Zeit, dann alles Empfangene roh (Steuerzeichen bleiben erhalten).
-    let mut log = match p.log_path.as_deref().filter(|s| !s.is_empty()) {
-        Some(path) => {
-            let pb = std::path::Path::new(path);
-            if let Some(dir) = pb.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            match std::fs::OpenOptions::new().create(true).append(true).open(pb) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "### remotejoe Konsole {name} {} – Beginn {}", p_summary(p), now_text());
-                    Some(f)
-                }
-                Err(e) => {
-                    let _ = ev_tx.send(ShellEvent::Data(format!("\r\n[Mitschrieb nicht möglich: {e}]\r\n").into_bytes()));
-                    None
-                }
-            }
-        }
-        None => None,
-    };
     let line_end = p.line_end.clone();
     let stop_w = stop.clone();
     std::thread::Builder::new()
@@ -161,9 +139,6 @@ pub fn open(name: &str, p: &SerialParams) -> Result<Shell, String> {
                 match reader.read(&mut buf) {
                     Ok(0) => {}
                     Ok(n) => {
-                        if let Some(f) = log.as_mut() {
-                            let _ = f.write_all(&buf[..n]);
-                        }
                         if ev_tx.send(ShellEvent::Data(buf[..n].to_vec())).is_err() {
                             break;
                         }
@@ -172,37 +147,10 @@ pub fn open(name: &str, p: &SerialParams) -> Result<Shell, String> {
                     Err(_) => break,
                 }
             }
-            if let Some(f) = log.as_mut() {
-                let _ = writeln!(f, "\n### Ende {}", now_text());
-            }
             let _ = ev_tx.send(ShellEvent::Closed);
         })
         .map_err(|e| e.to_string())?;
     Ok(Shell::from_stream(cmd_tx, ev_rx))
-}
-
-fn p_summary(p: &SerialParams) -> String {
-    let par = match p.parity.as_str() { "even" => 'E', "odd" => 'O', _ => 'N' };
-    format!("{} {}{par}{} Fluss {}", p.baud, p.data_bits, p.stop_bits, p.flow)
-}
-
-fn now_text() -> String {
-    // Ohne Zeitzonenbibliothek: Sekunden seit 1970 als lesbares UTC-Datum.
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let days = secs / 86400;
-    let (h, m, s) = ((secs % 86400) / 3600, (secs % 3600) / 60, secs % 60);
-    // Tage seit 1970-01-01 → Datum (Algorithmus nach Howard Hinnant).
-    let z = days as i64 + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if mo <= 2 { y + 1 } else { y };
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} UTC")
 }
 
 /// Vorhandene Schnittstellen als `(Name, Beschreibung)`; Beschreibung z. B. „USB: FTDI FT232R USB UART“.
@@ -239,11 +187,6 @@ mod tests {
         assert_eq!(map_line_end(b"ab\rc\r", "crlf"), b"ab\r\nc\r\n");
     }
 
-    #[test]
-    fn date_text_is_sane() {
-        let t = now_text();
-        assert!(t.starts_with("20") && t.ends_with("UTC") && t.len() == 23, "{t}");
-    }
 
     #[test]
     fn missing_port_gives_a_readable_error() {
@@ -252,7 +195,7 @@ mod tests {
         assert!(e.contains(name), "{e}");
     }
 
-    /// Mit socat (nur Linux, wenn vorhanden): ein virtuelles Portpaar, Echo-Gegenstelle, Mitschrieb.
+    /// Mit socat (nur Linux, wenn vorhanden): ein virtuelles Portpaar, Echo-Gegenstelle.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn session_against_a_virtual_port_pair() {
@@ -274,8 +217,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let log = dir.path().join("mitschrieb.txt");
-        let params = SerialParams { baud: 9600, line_end: "crlf".into(), log_path: Some(log.display().to_string()), ..Default::default() };
+        let params = SerialParams { baud: 9600, line_end: "crlf".into(), ..Default::default() };
         let mut shell = open(a.to_str().unwrap(), &params).unwrap();
         // Gegenstelle: liest an B und antwortet mit Prompt.
         let mut peer = serialport::new(b.to_str().unwrap(), 9600).timeout(Duration::from_millis(200)).open().unwrap();
@@ -302,7 +244,5 @@ mod tests {
         shell.close().await;
         drop(shell);
         let _ = socat.kill();
-        let text = std::fs::read_to_string(&log).unwrap();
-        assert!(text.contains("### remotejoe Konsole") && text.contains("Switch# "), "{text}");
     }
 }

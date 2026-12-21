@@ -14,8 +14,8 @@ Oberste Ebene:
 
 | Feld | Inhalt |
 |---|---|
-| `schema_version` | Datenbankversion (derzeit 10); steigt bei jeder Änderung am Datenmodell |
-| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.87); ein älteres Programm meldet das und öffnet sie nicht |
+| `schema_version` | Datenbankversion (derzeit 13); steigt bei jeder Änderung am Datenmodell |
+| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.88); ein älteres Programm meldet das und öffnet sie nicht |
 | `revision` | Zähler, wird bei jedem Speichern erhöht |
 | `root` | Wurzelordner mit dem ganzen Baum |
 | `tunnels` | Tunneldefinitionen (SSH-Kette, System; ältere WireGuard-Einträge bleiben lesbar, ohne Funktion) |
@@ -56,8 +56,8 @@ Beispiel (gekürzt, erfundene Daten):
 
 ```json
 {
-  "schema_version": 10,
-  "min_program": "0.1.87",
+  "schema_version": 13,
+  "min_program": "0.1.88",
   "revision": 7,
   "root": {
     "id": "6f1c0000-0000-4000-8000-000000000000",

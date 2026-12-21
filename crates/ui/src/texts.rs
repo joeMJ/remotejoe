@@ -21,10 +21,11 @@ fn table() -> &'static HashMap<String, String> {
             t.extend(part);
         }
         // macOS: Qt legt Strg-Kürzel auf die Befehlstaste; Texte nach Mac-Gewohnheit (⌥⇧⌘). Bausteine, die eine
-        // Tastenfolge an das Ziel schicken (Steuerzeichen wie Strg+C), bleiben wörtlich.
+        // Tastenfolge an das Ziel schicken (Steuerzeichen wie Strg+C), bleiben wörtlich; ebenso die Erklärung und die
+        // Beispiele der Tastenfolge nach dem Verbinden (dort ist „Ctrl+Alt+T“ Schreibweise des Skripts).
         #[cfg(target_os = "macos")]
         for (k, v) in t.iter_mut() {
-            if !k.starts_with("macro.send.") {
+            if !k.starts_with("macro.send.") && !k.starts_with("edit.autokeys.") {
                 *v = mac_keys(v);
             }
         }

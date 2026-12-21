@@ -23,7 +23,7 @@
 class RjHostOverview;
 
 /// Fassung dieser Oberflächen-Schnittstelle; Kern und Erweiterung müssen übereinstimmen.
-inline constexpr int RJ_HOST_UI_VERSION = 2;
+inline constexpr int RJ_HOST_UI_VERSION = 3;
 
 /// Rollen der Baumeinträge (QStandardItemModel des Kerns).
 namespace rjrole {
@@ -45,6 +45,16 @@ inline constexpr int OtherWay = Qt::UserRole + 40;
 inline constexpr int Site = Qt::UserRole + 41;
 /// Virtueller Switch (Name; kein Ziel).
 inline constexpr int VSwitch = Qt::UserRole + 42;
+/// Ordner, den eine Erweiterung als einzelnen Eintrag zeigt (Symbol der Erweiterung, nimmt nichts per Ablegen auf).
+inline constexpr int Single = Qt::UserRole + 47;
+/// Name eines Ordners ohne den Zusatztext, den eine Erweiterung dahinter zeigt (leer: kein Zusatztext).
+inline constexpr int PlainName = Qt::UserRole + 48;
+/// Name eines Eintrags ohne Zusatztext.
+inline QString plainName(const QModelIndex& i)
+{
+	const QString p = i.data(PlainName).toString();
+	return p.isEmpty() ? i.data(Qt::DisplayRole).toString() : p;
+}
 } // namespace rjrole
 
 /// Der Kern (Rust) aus Sicht der Erweiterung: Texte, Bearbeitungsbefehle als JSON, Freischaltung, Symbole.

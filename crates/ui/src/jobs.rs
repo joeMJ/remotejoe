@@ -60,6 +60,13 @@ impl ExternalJobs {
         self.list.retain(|j| j.id != id);
     }
 
+    /// Text eines laufenden Auftrags nachführen (Fortschritt in der Statuszeile).
+    pub fn set_label(&mut self, id: u64, label: &str) {
+        if let Some(j) = self.list.iter_mut().find(|j| j.id == id) {
+            j.label = label.to_string();
+        }
+    }
+
     pub fn cancelled(&self, id: u64) -> bool {
         self.list.iter().find(|j| j.id == id).is_none_or(|j| j.cancelled)
     }

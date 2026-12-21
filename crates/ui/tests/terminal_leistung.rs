@@ -54,7 +54,7 @@ fn measure(bytes: u64) -> Option<Report> {
         }
     };
     rj_ssh::known_hosts::KnownHosts::default_location().unwrap().remember_openssh("127.0.0.1", sshd.port, &sshd.host_key_pub()).unwrap();
-    let workers = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+    let workers = rj_testkit::worker_dir();
     let mut m = Manager::new(workers, Reconnect { auto: false, max: Duration::from_secs(60) });
     let s = m.open(ConnectSpec {
         target: Uuid::new_v4(),

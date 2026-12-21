@@ -15,8 +15,9 @@ use crate::patch::JobSpec;
 
 enum Ticket {
     /// SSH (bei Bedarf Telnet) zu einer Adresse mit aufgelösten Zugangsdaten; `cred`: Eintrag der Zugangsdaten in
-    /// der Schlüsseldatenbank (Kennung, kein Geheimnis – zum Erkennen gleicher Zugangsdaten).
-    Cli { spec: JobSpec, known: KnownHosts, cred: Option<uuid::Uuid> },
+    /// der Schlüsseldatenbank (Kennung, kein Geheimnis – zum Erkennen gleicher Zugangsdaten); `einmal`: Fingerabdruck
+    /// eines geänderten Host-Schlüssels, dem für dieses Ticket zugestimmt wurde.
+    Cli { spec: JobSpec, known: KnownHosts, cred: Option<uuid::Uuid>, einmal: Option<String> },
     /// Offene SSH-Verbindung des Kerns (Inventar): Befehle laufen darauf, der Kern trennt danach. Mit den Angaben
     /// für eine frische Verbindung (Geräte, die nach einem Befehl den Kanal schließen).
     Open { open: OpenSsh },
@@ -44,6 +45,8 @@ pub struct CliService {
     next: AtomicU64,
     /// Gestartete externe Programme (Prozessnummer → Kind), zum Beenden und für den Zustand.
     children: Mutex<HashMap<u32, std::process::Child>>,
+    /// Abbruch je laufendem Schein (siehe [`CliService::abort`]).
+    aborts: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -59,7 +62,7 @@ impl CliService {
 
     /// Schein für SSH/Telnet mit aufgelösten Zugangsdaten (`cred`: Eintrag in der Schlüsseldatenbank).
     pub fn issue(&self, spec: JobSpec, known: KnownHosts, cred: Option<uuid::Uuid>) -> CliTicket {
-        self.put(Ticket::Cli { spec, known, cred })
+        self.put(Ticket::Cli { spec, known, cred, einmal: crate::hostkeys::zugestimmt() })
     }
 
     /// Schein für eine offene Verbindung (der Aufrufer holt sie mit [`take_open`](Self::take_open) zurück).
@@ -97,6 +100,23 @@ impl CliService {
             Some(Ticket::Open { open }) => Some(open),
             _ => None,
         }
+    }
+
+    /// Laufenden Dialog über diesen Schein abbrechen.
+    pub fn abort(&self, t: CliTicket) {
+        if let Some(f) = lock(&self.aborts).get(&t.0) {
+            f.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Wie [`CliService::run`], abbrechbar über [`CliService::abort`] und über den Auftrag `o.job` (`cancelled`).
+    pub fn run_abbrechbar(&self, t: CliTicket, steps: &[DialogStep], o: &CliOptions, job_cancelled: impl Fn(u64) -> bool + Send + Sync + 'static) -> Result<CliOutput, String> {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        lock(&self.aborts).insert(t.0, flag.clone());
+        let job = o.job;
+        let r = crate::cli::mit_abbruch(Arc::new(move || flag.load(Ordering::SeqCst) || (job != 0 && job_cancelled(job))), || self.run(t, steps, o));
+        lock(&self.aborts).remove(&t.0);
+        r
     }
 
     pub fn revoke(&self, t: CliTicket) {
@@ -192,16 +212,17 @@ impl CliService {
         };
         let steps = steps.as_slice();
         let (result, back) = match taken {
-            Ticket::Cli { spec, known, cred } => {
+            Ticket::Cli { spec, known, cred, einmal } => {
                 let used = match &o.host {
                     Some(h) if !h.is_empty() => JobSpec { protocol: spec.protocol, host: h.clone(), port: spec.port, credentials: spec.credentials.clone(), transport: spec.transport.clone(), legacy: spec.legacy },
                     _ => JobSpec { protocol: spec.protocol, host: spec.host.clone(), port: spec.port, credentials: spec.credentials.clone(), transport: spec.transport.clone(), legacy: spec.legacy },
                 };
-                let r = if o.switch_cli { switch_session(&used, &known, steps, o, limit) } else { shell_session(&used, known.clone(), steps, o, limit) };
-                (r, Some(Ticket::Cli { spec, known, cred }))
+                let r = crate::hostkeys::einmal(einmal.as_deref(), || if o.switch_cli { switch_session(&used, &known, steps, o, limit) } else { shell_session(&used, known.clone(), steps, o, limit) });
+                (r, Some(Ticket::Cli { spec, known, cred, einmal }))
             }
             Ticket::Open { mut open } => {
-                if o.fresh {
+                // Manche Geräte trennen die ganze Verbindung, sobald eine Sitzung bzw. ein Befehl endet: dann neu verbinden.
+                if o.fresh || open.conn.is_closed() {
                     open.rt.block_on(open.conn.disconnect());
                     match open.rt.block_on(rj_ssh::client::SshConnection::connect(&open.params, open.known.clone(), open.ask.clone())) {
                         Ok(c) => open.conn = c,
@@ -211,7 +232,16 @@ impl CliService {
                         }
                     }
                 }
-                let r = open_session(&open, steps, o, limit);
+                let mut r = open_session(&open, steps, o, limit);
+                // Hat das Gerät die Verbindung inzwischen getrennt (manche tun das nach jeder Sitzung, erkennbar erst
+                // nach einem Moment), einmal neu verbinden und wiederholen.
+                if r.as_ref().is_err_and(|e| verbindung_weg(e)) && !crate::cli::abgebrochen() {
+                    if let Ok(c) = open.rt.block_on(rj_ssh::client::SshConnection::connect(&open.params, open.known.clone(), open.ask.clone())) {
+                        open.rt.block_on(open.conn.disconnect());
+                        open.conn = c;
+                        r = open_session(&open, steps, o, limit);
+                    }
+                }
                 (r, Some(Ticket::Open { open }))
             }
             Ticket::Snmp { device, lenient } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Snmp { device, lenient })),
@@ -256,8 +286,8 @@ impl CliService {
             }
         };
         let (result, back) = match taken {
-            Ticket::Cli { spec, known, cred } => {
-                let r = match rj_files::Scheme::parse(protocol) {
+            Ticket::Cli { spec, known, cred, einmal } => {
+                let r = crate::hostkeys::einmal(einmal.as_deref(), || match rj_files::Scheme::parse(protocol) {
                     Some(scheme) => ftp_op(&spec, scheme, op, path, depth, remote, &local),
                     None if protocol.eq_ignore_ascii_case("sftp") => crate::overview::remote::ssh_open(&spec, spec.port, known.clone()).and_then(|(rt, conn, _, _, _)| {
                         let r = sftp_on(&rt, &conn);
@@ -265,8 +295,8 @@ impl CliService {
                         r
                     }),
                     None => Err(format!("Unbekanntes Protokoll „{protocol}“ (sftp, ftp, ftps)")),
-                };
-                (r, Some(Ticket::Cli { spec, known, cred }))
+                });
+                (r, Some(Ticket::Cli { spec, known, cred, einmal }))
             }
             Ticket::Open { open } => {
                 let r = if protocol.eq_ignore_ascii_case("sftp") { sftp_on(&open.rt, &open.conn) } else { Err("Offene Verbindung: nur sftp".into()) };
@@ -396,6 +426,12 @@ fn json_inner(s: &str) -> String {
     j[1..j.len().saturating_sub(1)].to_string()
 }
 
+/// Fehler, nach dem die Verbindung selbst weg ist (nicht nur der Befehl gescheitert).
+fn verbindung_weg(e: &str) -> bool {
+    let l = e.to_lowercase();
+    ["disconnected", "channel send error", "channel closed", "connection closed", "broken pipe", "connection reset"].iter().any(|m| l.contains(m))
+}
+
 /// Schritte auf einer offenen Verbindung: Switch-Engine (Begrüßung, Seitenumbruch) oder einfache Shell.
 fn open_session(open: &OpenSsh, steps: &[DialogStep], o: &CliOptions, limit: Duration) -> Result<CliOutput, String> {
     if o.switch_cli {
@@ -433,8 +469,8 @@ fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &
         };
         return match r {
             Ok(s) => Ok(CliOutput { outputs: s.outputs, times: s.times, timed_out: s.timed_out, log, note: None, via: "telnet".into() }),
-            Err(CliError::Auth) => Err(format!("Anmeldung abgelehnt\n{log}")),
-            Err(CliError::Other(e)) => Err(if log.is_empty() { e } else { format!("{e}\n{log}") }),
+            Err(CliError::Auth) => Err(mit_protokoll("Anmeldung abgelehnt", &log)),
+            Err(CliError::Other(e)) => Err(if log.is_empty() { e } else { mit_protokoll(&e, &log) }),
         };
     }
     let mut r = ssh_try_steps(ip, &cred, spec.legacy, known, &st, limit, &mut log);
@@ -461,7 +497,7 @@ fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &
         }
     }
     let m = msg(&r);
-    if o.telnet && (m.contains("refused") || m.contains("verbind") || m.contains("connect")) {
+    if o.telnet && telnet_statt_ssh(&m) {
         if o.marks {
             log.push_str("\n----- Telnet -----\n");
         }
@@ -475,9 +511,21 @@ fn switch_session(spec: &JobSpec, known: &KnownHosts, steps: &[DialogStep], o: &
     }
     match r {
         Ok(s) => Ok(CliOutput { outputs: s.outputs, times: s.times, timed_out: s.timed_out, log, note: None, via: via.into() }),
-        Err(CliError::Auth) => Err(format!("Anmeldung abgelehnt\n{log}")),
-        Err(CliError::Other(e)) => Err(if log.is_empty() { e } else { format!("{e}\n{log}") }),
+        Err(CliError::Auth) => Err(mit_protokoll("Anmeldung abgelehnt", &log)),
+        Err(CliError::Other(e)) => Err(if log.is_empty() { e } else { mit_protokoll(&e, &log) }),
     }
+}
+
+/// Fehlermeldung mit dem, was das Gerät bis dahin geantwortet hat. Fehlertexte landen in Ansichten, Berichten und
+/// Protokollen; deshalb schon hier ohne Zugangsdaten.
+fn mit_protokoll(e: &str, log: &str) -> String {
+    format!("{e}\n{}", crate::redact::mask_output(log))
+}
+
+/// Darf nach diesem SSH-Fehler (in Kleinbuchstaben) Telnet versucht werden? Nur, wenn keine Verbindung zustande kam. Nach
+/// einem abgelehnten Host-Schlüssel nie: Das Kennwort ginge im Klartext an dieses Gerät.
+fn telnet_statt_ssh(m: &str) -> bool {
+    !m.contains("host-schlüssel") && (m.contains("refused") || m.contains("verbind") || m.contains("connect"))
 }
 
 /// Einfache Shell mit Eingabeaufforderung (Controller, AP): Verbindung öffnen, Schritte, trennen.
@@ -547,4 +595,23 @@ fn cli_steps(steps: &[DialogStep]) -> Vec<crate::cli::Step> {
             crate::cli::Step { command: s.command.clone(), answers }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fehlertext_ohne_zugangsdaten() {
+        let t = mit_protokoll("Verbindung getrennt", "host-1# show running-config\nserver 192.0.2.5 key \"GEHEIM01\"\ncommunity GEHEIM02 ro\nhost-1#");
+        assert!(t.starts_with("Verbindung getrennt\nhost-1# show running-config") && !t.contains("GEHEIM"), "{t}");
+    }
+
+    #[test]
+    fn nach_geaendertem_hostschluessel_kein_telnet() {
+        assert!(telnet_statt_ssh("verbindung zu 192.0.2.5:22 fehlgeschlagen: connection refused"));
+        let q = rj_ssh::known_hosts::HostKeyQuestion { host: "192.0.2.5".into(), port: 22, algorithm: "ssh-rsa".into(), fingerprint: "SHA256:x".into(), status: rj_ssh::known_hosts::HostKeyStatus::Unknown, key: String::new() };
+        let text = crate::hostkeys::fehlertext(&q).to_lowercase();
+        assert!(!telnet_statt_ssh(&text) && !telnet_statt_ssh(&format!("{text} verbinden")));
+    }
 }

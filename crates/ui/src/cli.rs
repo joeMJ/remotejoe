@@ -1,5 +1,5 @@
 //! Befehlszeilen-Sitzungen zu Netzgeräten: Anmeldung per SSH oder Telnet, Befehle in einer interaktiven CLI mit
-//! Eingabeaufforderung. Herstellerneutral; die Erweiterungen nutzen sie über den Dienst mit Zugangsscheinen
+//! Eingabeaufforderung. Herstellerneutral; die Erweiterungen nutzen sie über den Dienst mit Tickets
 //! (`cli_service.rs`), ohne Zugangsdaten zu sehen.
 //!
 //! Die Sitzung kennt die Eigenheiten gängiger Switch-Befehlszeilen: Begrüßung „Press any key to continue“,
@@ -11,6 +11,27 @@ use std::time::{Duration, Instant};
 pub use rj_plugin_api::cli::{is_partial_prompt, is_prompt, lock, parse_help, raw_cut, raw_short, CliError, Session, HELP, WAIT};
 
 
+
+thread_local! {
+    /// Abbruchbedingung des laufenden Dialogs in diesem Faden (siehe [`mit_abbruch`]).
+    static ABBRUCH: std::cell::RefCell<Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Text, mit dem ein abgebrochener Dialog endet.
+pub const ABGEBROCHEN: &str = "Abgebrochen";
+
+/// `run` mit einer Abbruchbedingung: Die Dialogschleifen in diesem Faden fragen sie regelmäßig ab und enden dann.
+pub fn mit_abbruch<R>(bedingung: std::sync::Arc<dyn Fn() -> bool + Send + Sync>, run: impl FnOnce() -> R) -> R {
+    let vorher = ABBRUCH.with(|a| a.replace(Some(bedingung)));
+    let r = run();
+    ABBRUCH.with(|a| *a.borrow_mut() = vorher);
+    r
+}
+
+/// Soll der laufende Dialog in diesem Faden enden?
+pub fn abgebrochen() -> bool {
+    ABBRUCH.with(|a| a.borrow().as_ref().is_some_and(|f| f()))
+}
 
 /// Frist je Hilfeabfrage.
 const HELP_LIMIT: Duration = Duration::from_secs(8);
@@ -64,21 +85,26 @@ fn learn_prompt(line: &str) -> Option<String> {
     ok.then(|| base.to_string())
 }
 
-/// Eingabeaufforderung: wie [`is_prompt`] oder der gelernte Gerätename mit Leerzeichen, auch im Untermodus
-/// („SW1 Halle(config)#“).
-fn prompt_with(line: &str, learned: Option<&str>) -> bool {
+/// Gerätename aus einer Eingabeaufforderung ohne Leerzeichen („geraet-1#“ → „geraet-1“), damit Untermodi mit Leerzeichen
+/// erkannt werden („geraet-1 (config) # “, „geraet-1 (Profil "x") # “).
+pub(crate) fn prompt_base(line: &str) -> Option<String> {
+    let l = line.trim();
+    let base = l.strip_suffix('#').or_else(|| l.strip_suffix('>'))?;
+    (!base.is_empty() && !base.contains(['(', ')', '#', '>'])).then(|| base.to_string())
+}
+
+/// Eingabeaufforderung: wie [`is_prompt`] oder der gelernte Gerätename, auch im Untermodus mit Klammerteil, mit oder
+/// ohne Leerzeichen davor und danach („SW1 Halle(config)#“, „geraet-1 (config) #“, „geraet-1 (Regel "x") #“).
+pub(crate) fn prompt_with(line: &str, learned: Option<&str>) -> bool {
     if is_prompt(line) {
         return true;
     }
     let Some(base) = learned else { return false };
     let l = line.trim();
     let Some(rest) = l.strip_prefix(base) else { return false };
-    let rest = rest.strip_suffix('#').or_else(|| rest.strip_suffix('>'));
-    match rest {
-        Some("") => true,
-        Some(r) => r.starts_with('(') && r.ends_with(')') && !r[1..r.len() - 1].contains(char::is_whitespace),
-        None => false,
-    }
+    let Some(rest) = rest.strip_suffix('#').or_else(|| rest.strip_suffix('>')) else { return false };
+    let r = rest.trim();
+    r.is_empty() || (r.len() >= 2 && r.starts_with('(') && r.ends_with(')') && !r.contains('#'))
 }
 
 
@@ -212,6 +238,10 @@ pub fn run_steps_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, steps:
     // Beginn der laufenden Hilfeabfrage (Frist 8 s; danach weiter mit dem, was da ist).
     let mut help_since = Instant::now();
     loop {
+        if abgebrochen() {
+            log.push_str(&clean(&buf));
+            return Err(CliError::Other(ABGEBROCHEN.into()));
+        }
         if Instant::now() >= deadline {
             timed_out = true;
             break;
@@ -270,8 +300,10 @@ pub fn run_steps_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, steps:
                 continue;
             }
             // Eingabeaufforderung mit Leerzeichen im Namen: nach der Anmeldung lernen, danach wie jede andere behandeln.
-            if learned.is_none() && !is_prompt(last_line(&text)) {
-                learned = learn_prompt(last_line(&text));
+            // Ohne Leerzeichen (z. B. „geraet-1#“): den Namen ebenso lernen, damit Untermodi wie „geraet-1 (config) #“ gelten.
+            if learned.is_none() {
+                let l = last_line(&text);
+                learned = if is_prompt(l) { prompt_base(l) } else { learn_prompt(l) };
             }
             let prompt = prompt_with(last_line(&text), learned.as_deref());
             if prompt || quiet_since.elapsed() > Duration::from_secs(4) {
@@ -392,8 +424,10 @@ pub fn run_steps_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, steps:
     let text = clean(&buf);
     log.push_str(&text);
     if let Some(path) = std::env::var_os("RJ_CLI_DUMP") {
-        let mut dump = format!("\n===== Switch-Sitzung {} (Befehle: {}; idx {idx}, timed_out {timed_out})\n", chrono_like_now(), cmds.join(" | "));
-        dump.push_str(&text);
+        let mut dump = format!("\n===== Switch-Sitzung {} (Befehle: {}; idx {idx}, timed_out {timed_out})\n", chrono_like_now(), cmds.iter().map(|c| crate::redact::mask_output(c)).collect::<Vec<_>>().join(" | "));
+        // Werte, die diese Sitzung selbst kennt (Anmeldung, geheime Antworten), und alles hinter Schlüsselwörtern.
+        let known = login.iter().map(|(_, p)| p.to_string()).chain(steps.iter().flat_map(|s| s.answers.iter().filter(|a| a.secret).map(|a| a.answer.clone())));
+        dump.push_str(&crate::redact::mask_output(&known.filter(|k| k.chars().count() >= 4).fold(text.clone(), |t, k| t.replace(&k, "[entfernt]"))));
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             use std::io::Write as _;
             let _ = f.write_all(dump.as_bytes());
@@ -557,6 +591,8 @@ pub fn ssh_try_steps(ip: std::net::Ipv4Addr, c: &Cred, legacy: bool, known: &rj_
             }
             Err(e) => Err(CliError::Other(e.to_string())),
         },
+        // Zuerst: Im Fingerabdruck können beliebige Buchstabenfolgen stehen.
+        Err(e) if rj_plugin_api::host_key_changed(&e) => Err(CliError::Other(e)),
         Err(e) if e.to_lowercase().contains("anmeld") || e.to_lowercase().contains("auth") => Err(CliError::Auth),
         Err(e) => Err(CliError::Other(e)),
     }
@@ -606,6 +642,34 @@ mod tests {
         }
     }
 
+    /// Ein hängender Dialog endet sofort, wenn der Lauf abgebrochen wird (nicht erst an der Gesamtfrist).
+    #[test]
+    fn abbruch_beendet_haengenden_dialog() {
+        struct Stumm;
+        impl Chan for Stumm {
+            fn recv(&mut self, t: Duration) -> Result<Option<Vec<u8>>, String> {
+                std::thread::sleep(t.min(Duration::from_millis(50)));
+                Ok(None)
+            }
+            fn send(&mut self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let start = Instant::now();
+        let ab = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let a2 = ab.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            a2.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut log = String::new();
+        let steps = [Step { command: "show version".into(), answers: Vec::new() }];
+        let r = mit_abbruch(std::sync::Arc::new(move || ab.load(std::sync::atomic::Ordering::SeqCst)), || run_steps_logged(&mut Stumm, None, &steps, Duration::from_secs(60), &mut log));
+        assert!(matches!(&r, Err(CliError::Other(e)) if e == ABGEBROCHEN), "{r:?}");
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(!abgebrochen(), "die Bedingung gilt nur während des Laufs");
+    }
+
     #[test]
     fn prompt_with_spaces_in_the_switch_name_is_learned() {
         let s = run(&mut Switch::new(), None, &["no page", "show version", "show system"], Duration::from_secs(20)).unwrap();
@@ -623,6 +687,62 @@ mod tests {
         assert!(!prompt_with("Name  IP Address  Serial #", Some("SW1 Halle")), "Tabellenkopf bleibt keine Eingabeaufforderung");
         assert!(!prompt_with("SW1 Halle uptime #", Some("SW1 Halle")));
         assert!(!prompt_with("Name  IP Address  Serial #", None));
+        // Untermodi mit Leerzeichen vor und im Klammerteil.
+        assert_eq!(prompt_base("geraet-1# ").as_deref(), Some("geraet-1"));
+        assert!(prompt_with("geraet-1 (config) # ", Some("geraet-1")));
+        assert!(prompt_with("geraet-1 (Regel \"gast\") # ", Some("geraet-1")));
+        assert!(prompt_with("geraet-1 (Profil \"gast\") #", Some("geraet-1")));
+        assert!(!prompt_with("geraet-1 uptime #", Some("geraet-1")));
+        assert!(!prompt_with("Name  IP Address  Serial #", Some("geraet-1")));
+    }
+
+    /// Nachgestelltes Gerät mit Leerzeichen in der Eingabeaufforderung der Untermodi: „name# “, im Konfigurationsmodus
+    /// „name (config) # “, im Profil „name (Profil "x") # “. Vor der Korrektur lief jede Sitzung nach `configure terminal`
+    /// in die Zeitgrenze.
+    struct LeerzeichenGeraet {
+        out: VecDeque<Vec<u8>>,
+        line: String,
+        mode: String,
+    }
+
+    impl Chan for LeerzeichenGeraet {
+        fn recv(&mut self, _timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.out.pop_front())
+        }
+        fn send(&mut self, data: &[u8]) -> Result<(), String> {
+            self.line.push_str(&String::from_utf8_lossy(data));
+            if let Some(cmd) = self.line.strip_suffix('\r').or_else(|| self.line.strip_suffix('\n')).map(|c| c.trim().to_string()) {
+                self.line.clear();
+                let body = if cmd == "configure terminal" {
+                    self.mode = " (config)".into();
+                    "Hinweis des Geräts zum Konfigurationsmodus.\r\n"
+                } else if let Some(p) = cmd.strip_prefix("profil ") {
+                    self.mode = format!(" (Profil \"{p}\")");
+                    ""
+                } else if cmd == "exit" {
+                    self.mode = " (config)".into();
+                    ""
+                } else if cmd == "end" {
+                    self.mode.clear();
+                    ""
+                } else {
+                    ""
+                };
+                let prompt = if self.mode.is_empty() { "geraet-1# ".to_string() } else { format!("geraet-1{} # ", self.mode) };
+                self.out.push_back(format!("{cmd}\r\n{body}{prompt}").into_bytes());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn prompt_with_spaces_in_config_modes_ends_each_command() {
+        let mut vc = LeerzeichenGeraet { out: VecDeque::from([b"\r\ngeraet-1# ".to_vec()]), line: String::new(), mode: String::new() };
+        let cmds = ["configure terminal", "profil gast", "wert 30", "exit", "end"];
+        let s = run(&mut vc, None, &cmds, Duration::from_secs(20)).unwrap();
+        assert!(!s.timed_out, "jede Antwort endet mit einer erkannten Eingabeaufforderung: {:?}", s.outputs);
+        assert_eq!(s.outputs.len(), cmds.len());
+        assert!(s.outputs[0].contains("Konfigurationsmodus"), "{:?}", s.outputs);
     }
 }
 

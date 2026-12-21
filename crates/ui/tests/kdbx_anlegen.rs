@@ -34,12 +34,12 @@ fn create_open_lock_unlock_and_never_overwrite() {
     assert!(path.exists());
 
     // 2. Sperren und mit demselben Kennwort wieder entsperren.
-    app.lock(false);
+    app.lock(false).unwrap();
     app.unlock(path.display().to_string(), Secret::from_str_exact("Prüf-Kennwort ß 1234"), None, false);
     assert!(matches!(warte(&mut app), UiEvent::Unlocked { .. }));
 
     // 3. Falsches Kennwort schlägt fehl.
-    app.lock(false);
+    app.lock(false).unwrap();
     app.unlock(path.display().to_string(), Secret::from_str_exact("falsch"), None, false);
     assert!(matches!(warte(&mut app), UiEvent::UnlockFailed { .. }));
 
@@ -65,7 +65,7 @@ fn create_with_generated_key_file_needs_both() {
     assert!(matches!(warte(&mut app), UiEvent::Unlocked { .. }));
     assert!(key.exists());
 
-    app.lock(false);
+    app.lock(false).unwrap();
     // Ohne Schlüsseldatei geht es nicht, mit ihr schon.
     app.unlock(path.display().to_string(), Secret::from_str_exact("Kennwort 1"), None, false);
     assert!(matches!(warte(&mut app), UiEvent::UnlockFailed { .. }));
@@ -89,7 +89,7 @@ fn key_file_is_remembered_and_a_missing_one_is_reported_without_echo() {
     assert_eq!(app.key_file_for("/anderswo/andere.kdbx"), None);
 
     // Versehentlich das Kennwort ins Feld der Schlüsseldatei getippt: klare Meldung, der Text taucht nicht auf.
-    app.lock(false);
+    app.lock(false).unwrap();
     app.unlock(p.clone(), Secret::from_str_exact("Kennwort 2"), Some("Kennwort 2".into()), false);
     match warte(&mut app) {
         UiEvent::UnlockFailed { reason } => {
@@ -105,7 +105,7 @@ fn key_file_is_remembered_and_a_missing_one_is_reported_without_echo() {
 
     // Eine KDBX ohne Schlüsseldatei entfernt die gemerkte Angabe.
     let plain = dir.path().join("ohne.kdbx").display().to_string();
-    app.lock(false);
+    app.lock(false).unwrap();
     app.create_vault(plain.clone(), Secret::from_str_exact("Kennwort 3"), None, false, false);
     assert!(matches!(warte(&mut app), UiEvent::Unlocked { .. }));
     assert_eq!(app.key_file_for(&plain), None);

@@ -10,7 +10,7 @@ use rj_ssh::known_hosts::KnownHosts;
 use super::inventory::format_bytes;
 use crate::patch::JobSpec;
 
-/// Zugang der Erweiterungen aus Aufgaben-Fäden (nebenläufiger Host und Dienst für Zugangsscheine).
+/// Zugang der Erweiterungen aus Aufgaben-Fäden (nebenläufiger Host und Dienst für Tickets).
 #[derive(Clone)]
 pub struct PluginCtx {
     pub shared: std::sync::Arc<dyn rj_plugin_api::HostShared>,
@@ -208,7 +208,7 @@ pub fn ssh_inventory(spec: &JobSpec, port: u16, ip: Option<&str>, known: KnownHo
 pub(crate) type AskSender = tokio::sync::mpsc::UnboundedSender<(rj_ssh::known_hosts::HostKeyQuestion, tokio::sync::oneshot::Sender<rj_ssh::client::HostKeyAnswer>)>;
 
 /// SSH-Verbindung für lesende Abfragen mit den Zugangsdaten des Ziels: unbekannter Host-Schlüssel wird übernommen und
-/// gemeldet, ein geänderter nie; ältere Verfahren nur, wenn das Gerät nichts anderes anbietet. Liefert die Laufzeit,
+/// gemeldet, ein geänderter nie ohne Zustimmung ([`crate::hostkeys`]); ältere Verfahren nur, wenn das Gerät nichts anderes anbietet. Liefert die Laufzeit,
 /// die Verbindung und einen Hinweis (übernommener Schlüssel, ältere Verfahren).
 #[allow(clippy::type_complexity)]
 pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::runtime::Runtime, SshConnection, Option<String>, rj_ssh::client::SshParams, AskSender), String> {
@@ -218,10 +218,15 @@ pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::
     let (ask, mut q) = tokio::sync::mpsc::unbounded_channel::<(rj_ssh::known_hosts::HostKeyQuestion, tokio::sync::oneshot::Sender<rj_ssh::client::HostKeyAnswer>)>();
     let seen: std::sync::Arc<std::sync::Mutex<Option<rj_ssh::known_hosts::HostKeyQuestion>>> = Default::default();
     let seen2 = seen.clone();
+    crate::hostkeys::vergessen(&spec.host, port);
+    // Zustimmung „nur dieses Mal“: gilt für diesen Vorgang und genau diesen Fingerabdruck.
+    let einmal = crate::hostkeys::zugestimmt();
     rt.spawn(async move {
         while let Some((question, r)) = q.recv().await {
             let answer = if question.status == rj_ssh::known_hosts::HostKeyStatus::Unknown {
                 rj_ssh::client::HostKeyAnswer::Accept
+            } else if einmal.as_ref() == Some(&question.fingerprint) {
+                rj_ssh::client::HostKeyAnswer::AcceptOnce
             } else if crate::keyerrors::accept() {
                 crate::keyerrors::warn(crate::keyerrors::text("hostkey", &question.host, question.port, &question.algorithm, &question.fingerprint, true));
                 rj_ssh::client::HostKeyAnswer::AcceptOnce
@@ -261,10 +266,10 @@ pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::
     let note = (!notes.is_empty()).then(|| notes.join(". "));
     let conn = connected.map_err(|e| {
         let msg = match (e, question.as_ref()) {
-            (rj_ssh::client::SshError::HostKeyRejected, Some(q)) => format!(
-                "Host-Schlüssel von {}:{} hat sich geändert ({} {}) – nicht übernommen. Bitte beim direkten Verbinden oder über „Schlüssel und Zertifikate prüfen“ klären.",
-                q.host, q.port, q.algorithm, q.fingerprint
-            ),
+            (rj_ssh::client::SshError::HostKeyRejected, Some(q)) => {
+                crate::hostkeys::abgelehnt(q);
+                crate::hostkeys::fehlertext(q)
+            }
             (rj_ssh::client::SshError::HostKeyRejected, None) => "Host-Schlüssel abgelehnt".to_string(),
             (e, _) => e.to_string(),
         };
@@ -306,8 +311,18 @@ fn ssh_inventory_on(
             }
         }
     }
-    // Erweiterungen (z. B. Netzgeräte mit eigener Befehlszeile): die offene Verbindung als Zugangsschein.
+    // Erweiterungen (z. B. Netzgeräte mit eigener Befehlszeile): die offene Verbindung als Ticket. Manche Geräte
+    // lehnen einzelne Befehle über SSH ab und trennen dann die Verbindung: in dem Fall einmal neu verbinden, sonst
+    // bekäme die Erweiterung eine geschlossene Verbindung („Disconnected“).
     if crate::plugins::any_active() {
+        let conn = if conn.is_closed() {
+            rt.block_on(SshConnection::connect(&params, known.clone(), ask.clone())).map_err(|e| match &note {
+                Some(n) => format!("{e}. {n}"),
+                None => e.to_string(),
+            })?
+        } else {
+            conn
+        };
         let open = crate::cli_service::OpenSsh { rt, conn, params, known, ask };
         return match crate::plugins::ssh_inventory(&px.shared, &px.cli, open, ip) {
             Ok((f, src, n)) => Ok((f, src, n.or(note))),
@@ -463,11 +478,22 @@ fn cursor_breaks(seg: &str) -> String {
 }
 
 fn command_done_with(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String> {
-    // Rückfall nur, wenn die Zeilen selbst nichts ergeben: Cursor-Setzen als Zeilenumbruch (Pseudokonsole).
-    command_done_lines(seg, cmd, style).or_else(|| if seg.contains("\u{1b}[") { command_done_lines(&cursor_breaks(seg), cmd, style) } else { None })
+    command_done_learned(seg, cmd, style, None)
 }
 
-fn command_done_lines(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String> {
+/// Eingabeaufforderung nach Stil oder zum gelernten Gerätenamen, auch in Untermodi mit Leerzeichen
+/// („name (config) # “, siehe [`crate::cli::prompt_with`]).
+fn prompt_line(line: &str, style: &ShellStyle, learned: Option<&str>) -> bool {
+    is_prompt_with(line, style) || learned.is_some_and(|b| crate::cli::prompt_with(line, Some(b)))
+}
+
+/// Wie [`command_done_with`], mit dem zu Beginn gelernten Gerätenamen.
+fn command_done_learned(seg: &str, cmd: &str, style: &ShellStyle, learned: Option<&str>) -> Option<String> {
+    // Rückfall nur, wenn die Zeilen selbst nichts ergeben: Cursor-Setzen als Zeilenumbruch (Pseudokonsole).
+    command_done_lines(seg, cmd, style, learned).or_else(|| if seg.contains("\u{1b}[") { command_done_lines(&cursor_breaks(seg), cmd, style, learned) } else { None })
+}
+
+fn command_done_lines(seg: &str, cmd: &str, style: &ShellStyle, learned: Option<&str>) -> Option<String> {
     let cleaned: String;
     let seg = if style.pager.is_empty() {
         seg
@@ -480,7 +506,7 @@ fn command_done_lines(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String
     let plain: Vec<String> = lines.iter().map(|l| strip_escapes(l)).collect();
     let echo = plain.iter().position(|l| l.contains(cmd))?;
     let last = plain.iter().rposition(|l| !l.trim().is_empty())?;
-    (last > echo && is_prompt_with(&plain[last], style)).then(|| lines[echo + 1..last].join("\n"))
+    (last > echo && prompt_line(&plain[last], style, learned)).then(|| lines[echo + 1..last].join("\n"))
 }
 
 /// Interaktive Shell: auf die Eingabeaufforderung warten, dann
@@ -524,18 +550,29 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
     let mut mark = 0;
     // Position nach der letzten beantworteten Blätter-Rückfrage.
     let mut pager_mark = 0;
+    // Gerätename aus der ersten Eingabeaufforderung („name#“): gilt danach auch in Untermodi mit Leerzeichen.
+    let mut learned: Option<String> = None;
     while idx < cmds.len() {
         let now = tokio::time::Instant::now();
         let until = if waiting { first_wait.min(deadline) } else { deadline };
         if now >= deadline {
             break;
         }
+        if crate::cli::abgebrochen() {
+            // Was das Gerät bis dahin geantwortet hat (z. B. eine offene Rückfrage), ohne Zugangsdaten anhängen.
+            let bisher = crate::redact::mask_output(&String::from_utf8_lossy(&buf));
+            return Err(if bisher.trim().is_empty() { crate::cli::ABGEBROCHEN.into() } else { format!("{}\n{bisher}", crate::cli::ABGEBROCHEN) });
+        }
+        // Höchstens 300 ms am Stück warten, damit ein Abbruch schnell ankommt.
+        let until = until.min(now + Duration::from_millis(300));
         match tokio::time::timeout(until.saturating_duration_since(now), sh.events.recv()).await {
+            Err(_) if tokio::time::Instant::now() < if waiting { first_wait.min(deadline) } else { deadline } => continue,
             Ok(Some(ShellEvent::Data(d))) => {
                 buf.extend_from_slice(&d);
                 let text = String::from_utf8_lossy(&buf[mark..]).into_owned();
                 if waiting {
-                    if seg_lines(&text).iter().map(|l| strip_escapes(l)).rev().find(|l| !l.trim().is_empty()).is_some_and(|l| is_prompt_with(&l, style)) {
+                    if let Some(l) = seg_lines(&text).iter().map(|l| strip_escapes(l)).rev().find(|l| !l.trim().is_empty()).filter(|l| is_prompt_with(l, style)) {
+                        learned = crate::cli::prompt_base(&l);
                         waiting = false;
                         sh.write(format!("{}{nl}", cmds[0]).as_bytes()).await.map_err(|e| e.to_string())?;
                         mark = buf.len();
@@ -544,7 +581,7 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
                     // Gerät blättert: weiter mit der Leertaste (die Zeile entfällt in der Ausgabe).
                     sh.write(b" ").await.map_err(|e| e.to_string())?;
                     pager_mark = buf.len();
-                } else if let Some(out) = command_done_with(&text, cmds[idx], style) {
+                } else if let Some(out) = command_done_learned(&text, cmds[idx], style, learned.as_deref()) {
                     outputs.push(out);
                     idx += 1;
                     answered = false;
@@ -587,11 +624,11 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
         outputs.push(lines[start..].join("\n"));
     }
     let raw = String::from_utf8_lossy(&buf).into_owned();
-    // Diagnose: Rohantwort der Sitzung anhängen (nur mit RJ_CLI_DUMP=<Datei>; enthält keine Kennwörter).
+    // Diagnose: Antwort der Sitzung anhängen (nur mit RJ_CLI_DUMP=<Datei>), ohne Geheimnisse.
     if let Some(path) = std::env::var_os("RJ_CLI_DUMP") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "===== {} {} von {} Befehlen fertig, {} Bytes =====\n{raw}", crate::overview::inventory::now(), outputs.len().min(idx), cmds.len(), buf.len());
+            let _ = writeln!(f, "===== {} {} von {} Befehlen fertig, {} Bytes =====\n{}", crate::overview::inventory::now(), outputs.len().min(idx), cmds.len(), buf.len(), crate::redact::mask_output(&raw));
         }
     }
     Ok(CliResult { raw, outputs })
@@ -622,6 +659,14 @@ mod tests {
         assert!(!is_prompt_with("> eine lange Zeile, die mit einem Pfeil beginnt", gt));
         assert!(!is_prompt_with("router>", &ShellStyle::default()));
         assert!(is_prompt_with("sw1#", &ShellStyle::default()));
+        // Untermodi mit Leerzeichen zum gelernten Namen (Weg der Erweiterungen ohne Switch-Engine).
+        let st = ShellStyle::default();
+        let seg = "configure terminal\r\nHinweis des Geräts.\r\ngeraet-1 (config) # ";
+        assert_eq!(command_done_learned(seg, "configure terminal", &st, None), None, "ohne gelernten Namen nicht erkannt");
+        assert_eq!(command_done_learned(seg, "configure terminal", &st, Some("geraet-1")).as_deref(), Some("Hinweis des Geräts."));
+        let seg2 = "profil gast\r\ngeraet-1 (Profil \"gast\") # ";
+        assert!(command_done_learned(seg2, "profil gast", &st, Some("geraet-1")).is_some());
+        assert_eq!(crate::cli::prompt_base("geraet-1# ").as_deref(), Some("geraet-1"));
         // Blätter-Rückfrage wird aus der Ausgabe entfernt.
         let pg = ShellStyle { prompt_gt: true, newline_cr: true, rows: 0, pager: "-- weiter --".into(), prompt_dollar: false, set_prompt: false };
         let paged = ">(ro) show a\r\nZeile 1\r\n-- weiter --\rZeile 2\r\n\r\nuser@GW:/\r\n>(ro) ";

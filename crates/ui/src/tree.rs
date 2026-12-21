@@ -62,6 +62,12 @@ pub struct UiNode {
     /// Virtueller Switch (kein Ziel; öffnet den Tab „Virtueller Switch“).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub vswitch: bool,
+    /// Ordner, den eine Erweiterung als einzelnen Eintrag zeigt (Symbol der Erweiterung, nimmt nichts per Ablegen auf).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub single: bool,
+    /// Symbol einer Erweiterung (Einzeleintrag oder nur Symbol): in der Farbe der Vorlagenordner gezeichnet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ext_icon: bool,
     /// Rolle eines Ordners (eigenes Symbol): templates, login_templates, network, servers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<&'static str>,
@@ -79,6 +85,9 @@ pub struct UiNode {
     /// Farbe des Symbols (Name, Ton je Design).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<String>,
+    /// Zusatztext einer Erweiterung hinter dem Namen des Ordners.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Von Ordnern weitergegebenes Symbol und Farbe.
@@ -162,7 +171,15 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                     // Bei einem Ordnertreffer alle Kinder liefern (aufklappbar), aber nicht als Treffer markiert.
                     let children = if hit && !q.is_empty() { build(sub, &[], lights, logins, marks, &down) } else { children };
                     // Ordner zeigen nur ihr eigenes Symbol (weitergegeben wird nur an Ziele); eigene Farbe färbt den Ordner.
-                    let (fi, fc) = own_icon(&sub.settings, &(None, None));
+                    let (mut fi, fc) = own_icon(&sub.settings, &(None, None));
+                    // Einzelner Eintrag einer Erweiterung: deren Symbol, solange der Anwender kein eigenes gesetzt hat.
+                    let single = marks.folder_symbols.get(&sub.id).filter(|s| rj_core::icon_valid(s));
+                    // Sonst nur ein Symbol der Erweiterung; der Ordner bleibt gewöhnlich.
+                    let ext = single.or_else(|| marks.folder_icons.get(&sub.id).filter(|s| rj_core::icon_valid(s)));
+                    let ext_icon = fi.is_none() && ext.is_some();
+                    if fi.is_none() {
+                        fi = ext.cloned();
+                    }
                     out.push(UiNode {
                         id: sub.id,
                         name: mark_visible(&sub.name, false).into_owned(),
@@ -182,11 +199,15 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         site: marks.marked.contains(&sub.id),
                         grouped: false,
                         vswitch: false,
+                        single: single.is_some(),
+                        ext_icon,
                         role: sub.role.map(|r| r.as_str()),
                         hit: hit && !q.is_empty(),
                         nested: 0,
                         icon: fi,
-                        icon_color: fc,
+                        // Meldet eine Erweiterung eine Farbe, gilt sie nur in der Anzeige vor der eigenen.
+                        icon_color: marks.folder_colors.get(&sub.id).filter(|c| rj_core::ICON_COLORS.contains(&c.as_str())).cloned().or(fc),
+                        note: marks.folder_notes.get(&sub.id).map(|t| mark_visible(t, false).into_owned()),
                     });
                 }
             }
@@ -216,11 +237,14 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                         site: false,
                         grouped: false,
                         vswitch: false,
+                        single: false,
+                        ext_icon: false,
                         role: None,
                         hit: !q.is_empty(),
                         nested: 0,
                         icon: ti,
                         icon_color: tc,
+                        note: None,
                     });
                 }
             }
@@ -249,11 +273,14 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 site: false,
                 grouped: false,
                 vswitch: true,
+                single: false,
+                ext_icon: false,
                 role: None,
                 hit: !q.is_empty(),
                 nested: 0,
                 icon: None,
                 icon_color: None,
+                note: None,
             });
         }
     }
@@ -279,11 +306,14 @@ fn build(f: &Folder, q: &[String], lights: &dyn Fn(Uuid) -> Option<Light>, login
                 site: false,
                 grouped: false,
                 vswitch: false,
+                single: false,
+                ext_icon: false,
                 role: None,
                 hit: !q.is_empty(),
                 nested: 0,
                 icon: None,
                 icon_color: None,
+                note: None,
             });
         }
     }
@@ -468,6 +498,27 @@ mod tests {
         assert_eq!(l[0].icon.as_deref(), Some("fa:server"));
     }
 
+    /// Farbe und Zusatztext einer Erweiterung: nur Anzeige. Die eigene Farbe des Anwenders bleibt gespeichert und gilt
+    /// wieder, sobald die Meldung entfällt.
+    #[test]
+    fn reported_color_and_note_leave_the_stored_color_alone() {
+        let mut idx = Index::default();
+        let mut f = Folder::new("Ordner");
+        f.settings.icon_color = Some("teal".into());
+        let id = f.id;
+        idx.root.children.push(Node::Folder(f));
+        let mut marks = TreeMarks::default();
+        marks.folder_colors.insert(id, "red".into());
+        marks.folder_notes.insert(id, "Zusatz".into());
+        let t = tree(&idx, "", &|_| None, &marks);
+        assert_eq!((t[0].icon_color.as_deref(), t[0].note.as_deref(), t[0].name.as_str()), (Some("red"), Some("Zusatz"), "Ordner"));
+        assert_eq!(listed(&idx, &[id], "", &|_| None, &marks)[0].note.as_deref(), Some("Zusatz"), "auch in der flachen Liste");
+        let t = tree(&idx, "", &|_| None, &TreeMarks::default());
+        assert_eq!((t[0].icon_color.as_deref(), t[0].note.as_deref()), (Some("teal"), None));
+        marks.folder_colors.insert(id, "ungueltig".into());
+        assert_eq!(tree(&idx, "", &|_| None, &marks)[0].icon_color.as_deref(), Some("teal"));
+    }
+
     /// Symbolvorschlag einer Erweiterung: gilt nur ohne eigenes bzw. weitergegebenes Symbol; ungültige Namen nicht.
     #[test]
     fn suggested_symbols_apply_only_without_own_icon() {
@@ -489,6 +540,42 @@ mod tests {
         assert_eq!(icon(pa).as_deref(), Some("eigen:system-a.svg"));
         assert_eq!(icon(pb).as_deref(), Some("fa:server"), "eigenes Symbol geht vor");
         assert_eq!(icon(pc), None, "ungültiger Name gilt nicht");
+    }
+
+    /// Ordner als einzelner Eintrag einer Erweiterung: Symbol der Erweiterung ohne eigenes Symbol des Anwenders,
+    /// sonst das eigene; ungültige Angaben gelten nicht; gewöhnliche Ordner bleiben unverändert.
+    #[test]
+    fn folder_symbols_mark_single_entries() {
+        let mut idx = Index::default();
+        let mut top = Folder::new("Oben");
+        let plain = Folder::new("a");
+        let mut own = Folder::new("b");
+        own.settings.icon = Some("fa:server".into());
+        let bad = Folder::new("c");
+        let other = Folder::new("d");
+        let (pa, pb, pc, pd) = (plain.id, own.id, bad.id, other.id);
+        top.children.extend([Node::Folder(plain), Node::Folder(own), Node::Folder(bad), Node::Folder(other)]);
+        idx.root.children.push(Node::Folder(top));
+        let mut marks = TreeMarks::default();
+        marks.folder_symbols.insert(pa, "fa:wifi".into());
+        marks.folder_symbols.insert(pb, "fa:wifi".into());
+        marks.folder_symbols.insert(pc, "../x".into());
+        let t = tree(&idx, "", &|_| None, &marks);
+        let node = |id: Uuid| t[0].children.iter().find(|x| x.id == id).cloned().unwrap();
+        assert_eq!((node(pa).icon.as_deref(), node(pa).single, node(pa).folder), (Some("fa:wifi"), true, true));
+        assert_eq!((node(pb).icon.as_deref(), node(pb).single), (Some("fa:server"), true), "eigenes Symbol geht vor");
+        assert_eq!((node(pc).icon.as_deref(), node(pc).single), (None, false), "ungültige Angabe gilt nicht");
+        assert_eq!((node(pd).icon.as_deref(), node(pd).single), (None, false));
+        assert!(!serde_json::to_string(&node(pd)).unwrap().contains("single"), "gewöhnlicher Ordner ohne Feld");
+        assert!(node(pa).ext_icon && !node(pb).ext_icon, "Farbe der Vorlagenordner nur für das Symbol der Erweiterung");
+        // Nur Symbol: der Ordner bleibt gewöhnlich (kein Einzeleintrag), trägt aber das Symbol der Erweiterung.
+        let mut marks = TreeMarks::default();
+        marks.folder_icons.insert(pd, "fa:layer-group".into());
+        marks.folder_icons.insert(pb, "fa:layer-group".into());
+        let t = tree(&idx, "", &|_| None, &marks);
+        let node = |id: Uuid| t[0].children.iter().find(|x| x.id == id).cloned().unwrap();
+        assert_eq!((node(pd).icon.as_deref(), node(pd).single, node(pd).ext_icon), (Some("fa:layer-group"), false, true));
+        assert_eq!((node(pb).icon.as_deref(), node(pb).ext_icon), (Some("fa:server"), false), "eigenes Symbol geht vor");
     }
 
     #[test]

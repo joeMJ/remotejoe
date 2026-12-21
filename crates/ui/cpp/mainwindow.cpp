@@ -9,6 +9,7 @@
 #include <QtGui/QTextBlock>
 #include <cmath>
 #include <QtWidgets/QWidgetAction>
+#include "rjhostkey.h"
 #include "rjpluginui.h"
 #include "kbcapture.h"
 #include "titlebar.h"
@@ -313,6 +314,13 @@ namespace
 /// Gäste von Hypervisoren beim Aufklappen live abfragen (Darstellung; je Ziel überschreibbar).
 bool s_liveGuests = true;
 
+/// Name eines Eintrags ohne Zusatztext.
+QString plainName(const QModelIndex& i)
+{
+	const QString p = i.data(RolePlainName).toString();
+	return p.isEmpty() ? i.data(Qt::DisplayRole).toString() : p;
+}
+
 void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 {
 	for (const QJsonValue& v : nodes)
@@ -333,7 +341,12 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 		                         : role == QLatin1String("credentials") ? QStringLiteral("credfolder")
 		                         : !role.isEmpty()                  ? QStringLiteral("tplfolder")
 		                                                            : QString();
-		const QString iconKind = site && n.value(QStringLiteral("grouped")).toBool()                          ? QStringLiteral("sitegroup")
+		// Ordner, den eine Erweiterung als einzelnen Eintrag zeigt bzw. dem sie nur ein Symbol gibt: ihr Symbol in der
+		// Farbe der Vorlagenordner.
+		const bool single = folder && n.value(QStringLiteral("single")).toBool();
+		const bool tinted = folder && n.value(QStringLiteral("ext_icon")).toBool();
+		const QString iconKind = tinted                                                                      ? QStringLiteral("tplfolder")
+		                         : site && n.value(QStringLiteral("grouped")).toBool()                          ? QStringLiteral("sitegroup")
 		                         : site                                                                      ? QStringLiteral("site")
 		                         : !roleKind.isEmpty()                                                       ? roleKind
 		                         : device == QLatin1String("switch")                                           ? QStringLiteral("switch")
@@ -351,7 +364,12 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 			item->setData(custom, RoleCustomIcon);
 		if (!slot.isEmpty())
 			item->setData(slot, RoleIconColor);
-		item->setIcon(protocolIcon(iconKind, n.value(QStringLiteral("light")).toString(), (folder && !site && roleKind.isEmpty()) || (folder && !custom.isEmpty()), 0, custom, slot));
+		item->setIcon(protocolIcon(iconKind, n.value(QStringLiteral("light")).toString(), !tinted && ((folder && !site && roleKind.isEmpty()) || (folder && !custom.isEmpty())), 0, custom, slot));
+		if (single)
+		{
+			item->setData(true, RoleSingle);
+			item->setDropEnabled(false); // nimmt nichts per Ablegen auf
+		}
 		item->setData(n.value(QStringLiteral("light")).toString(), RoleLight);
 		if (n.value(QStringLiteral("vswitch")).toBool())
 		{
@@ -381,6 +399,12 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 		// Ziele, die nur in der Anzeige darunter stehen (von einer Erweiterung gemeldet): Anzahl neben dem Namen.
 		if (const int nested = n.value(QStringLiteral("nested")).toInt(); nested > 0)
 			item->setText(item->text() + QStringLiteral(" (%1)").arg(nested));
+		// Zusatztext einer Erweiterung hinter dem Ordnernamen (nur Anzeige).
+		if (const QString note = n.value(QStringLiteral("note")).toString(); !note.isEmpty())
+		{
+			item->setData(item->text(), RolePlainName);
+			item->setText(item->text() + QStringLiteral(" · ") + note);
+		}
 		parent->appendRow(item);
 		addNodes(item, n.value(QStringLiteral("children")).toArray());
 		const QJsonValue live = n.value(QStringLiteral("live_guests"));
@@ -1348,6 +1372,9 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 		if (src.data(RoleGuest).isValid() || src.data(RolePlaceholder).toBool() || dst.data(RoleGuest).isValid() || dst.data(RolePlaceholder).toBool() ||
 		    src.data(RoleMacro).toInt() || dst.data(RoleMacro).toInt())
 			return;
+		// Einzelner Eintrag einer Erweiterung: nichts hinein ablegen (davor und danach bleibt möglich).
+		if (pos == 0 && dst.data(RoleSingle).toBool())
+			return;
 		QString parent;
 		QJsonValue at;
 		if (!dst.isValid() || pos == 3)
@@ -1458,7 +1485,16 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 
 	auto* split = new QSplitter(Qt::Horizontal, this);
 	split->addWidget(left);
-	split->addWidget(m_tabs);
+	// Unter den Tabs (darüber liegt die Titelleiste): Warnungen zu geänderten Host-Schlüsseln von Hintergrundabfragen, die keine Ansicht zeigt.
+	auto* right = new QWidget(split);
+	auto* rightLay = new QVBoxLayout(right);
+	rightLay->setContentsMargins(0, 0, 0, 0);
+	rightLay->setSpacing(0);
+	m_hostKeys = new QVBoxLayout;
+	m_hostKeys->setContentsMargins(8, 0, 8, 8);
+	rightLay->addWidget(m_tabs, 1);
+	rightLay->addLayout(m_hostKeys);
+	split->addWidget(right);
 	split->setStretchFactor(1, 1);
 	split->setSizes({ 300, 980 });
 	// Breiterer Trenner zwischen Baum und Tabs: leichter zu treffen, beim Darüberfahren hervorgehoben.
@@ -3389,6 +3425,30 @@ RjPluginUi* MainWindow::pluginUi(const QString& id)
 	return nullptr;
 }
 
+void MainWindow::showHostKeyChanged(const QJsonObject& info)
+{
+	m_hostKeyQueue.append(info);
+	if (!m_hostKeyCard)
+		nextHostKey();
+}
+
+void MainWindow::nextHostKey()
+{
+	// Eine Warnung nach der anderen: Jeder Schlüssel wird einzeln entschieden.
+	if (m_hostKeyQueue.isEmpty())
+		return;
+	const QJsonObject q = m_hostKeyQueue.takeFirst();
+	const QString host = q.value(QStringLiteral("host")).toString();
+	RjHostKeyOptions o;
+	o.accept = QStringLiteral("hostkey.accept");
+	o.cancel = [this] { nextHostKey(); };
+	m_hostKeyCard = rjHostKeyCardFor(rjHostBackend(m_backend), q, m_tabs->parentWidget(), o, [this, host](const QString&) {
+		statusBar()->showMessage(T(m_backend, "hostkey.accepted").arg(host), 15000);
+		nextHostKey();
+	});
+	m_hostKeys->addWidget(m_hostKeyCard);
+}
+
 void MainWindow::ask(const QString& text, const QStringList& buttons, const std::function<void(int)>& done)
 {
 	m_bar->ask(text, buttons, done);
@@ -4751,6 +4811,8 @@ void MainWindow::handleEvents(const QString& json)
 				if (e.value(QStringLiteral("reason")).toString() == QLatin1String("timeout"))
 					statusBar()->showMessage(T(m_backend, "security.timed_out"), 8000);
 			}
+			else if (t == QLatin1String("host_key_changed"))
+				showHostKeyChanged(e.value(QStringLiteral("info")).toObject());
 			else if (t == QLatin1String("key_warning"))
 			{
 				// Schlüsselfehler, über den ohne Rückfrage hinweggegangen wurde: rot in der Fußzeile – an der Sitzung,
@@ -5046,6 +5108,10 @@ void MainWindow::handleEvents(const QString& json)
 				lockNow(true);
 				statusBar()->showMessage(T(m_backend, "status.locked.idle"));
 			}
+			else if (t == QLatin1String("lock_refused"))
+				statusBar()->showMessage(T(m_backend, "status.lock.refused").arg(e.value(QStringLiteral("error")).toString()));
+			else if (t == QLatin1String("autosave_failed"))
+				statusBar()->showMessage(T(m_backend, "status.autosave.failed").arg(e.value(QStringLiteral("error")).toString()));
 			else if (t == QLatin1String("resumed"))
 				statusBar()->showMessage(T(m_backend, "status.resumed"), 8000);
 		}
@@ -5286,7 +5352,17 @@ void MainWindow::systemResumed()
 void MainWindow::lockNow(bool alreadyLocked)
 {
 	if (!alreadyLocked)
-		m_backend->lock();
+	{
+		// Ungespeichertes speichert der Kern vorher; gelingt das nicht, bleibt die Schlüsseldatenbank offen.
+		const QString refused = m_backend->lock();
+		if (!refused.isEmpty())
+		{
+			const QString text = T(m_backend, "status.lock.refused").arg(refused);
+			statusBar()->showMessage(text);
+			QMessageBox::warning(this, T(m_backend, "status.lock.refused.title"), text);
+			return;
+		}
+	}
 	// Abgerissene Fenster zeigen Sitzungsbilder: ebenfalls verbergen.
 	for (auto& w : m_windows)
 		if (w)
@@ -5856,6 +5932,9 @@ void MainWindow::showEditResult(const QJsonObject& r, const QString& okMessage)
 	for (auto* ed : findChildren<PropertiesTab*>())
 		if (!ed->isDirty())
 			ed->reload();
+	// Offene Übersicht nachziehen (z. B. Name und Reitertitel nach dem Umbenennen); liest nur Gespeichertes.
+	if (auto* o = findChild<OverviewTab*>())
+		o->refresh();
 }
 
 QString MainWindow::currentId() const
@@ -6045,7 +6124,7 @@ void MainWindow::openFolderOverview(const QModelIndex& folder, bool activate)
 			continue;
 		FolderOverviewTab::Item it;
 		it.id = c.data(RoleId).toString();
-		it.name = c.data(Qt::DisplayRole).toString();
+		it.name = plainName(c);
 		it.folder = c.data(RoleFolder).toBool();
 		it.type = typeName(c.data(RoleIconKind).toString());
 		it.host = c.data(Qt::ToolTipRole).toString().section(QLatin1Char('\n'), 0, 0);
@@ -6054,7 +6133,7 @@ void MainWindow::openFolderOverview(const QModelIndex& folder, bool activate)
 	}
 	QStringList path;
 	for (QModelIndex p = folder; p.isValid(); p = p.parent())
-		path.prepend(p.data(Qt::DisplayRole).toString());
+		path.prepend(plainName(p));
 	auto* t = findChild<FolderOverviewTab*>();
 	if (!t)
 	{
@@ -6074,7 +6153,7 @@ void MainWindow::openFolderOverview(const QModelIndex& folder, bool activate)
 		});
 		addToolTab(t, QString());
 	}
-	t->showFolder(folder.data(RoleId).toString(), folder.data(Qt::DisplayRole).toString(), path.join(QStringLiteral(" › ")), items);
+	t->showFolder(folder.data(RoleId).toString(), plainName(folder), path.join(QStringLiteral(" › ")), items);
 	const int i = m_tabs->indexOf(t);
 	m_tabs->setTabText(i, t->title());
 	if (activate)
@@ -6305,9 +6384,16 @@ void MainWindow::moveSelected()
 	}
 	else
 		e = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("editor") }, { QStringLiteral("id"), id } }));
+	// Vorlagen sind kein Ablageort: angeboten werden sie nur für das, was schon dort liegt.
+	const QJsonArray folders = e.value(QStringLiteral("folders")).toArray();
+	bool inTemplates = false;
+	for (const QJsonValue& f : folders)
+		if (f.toObject().value(QStringLiteral("id")) == e.value(QStringLiteral("parent")))
+			inTemplates = f.toObject().value(QStringLiteral("templates")).toBool();
 	QList<QPair<QString, QString>> items;
-	for (const QJsonValue& f : e.value(QStringLiteral("folders")).toArray())
-		items.append({ f.toObject().value(QStringLiteral("path")).toString(), f.toObject().value(QStringLiteral("id")).toString() });
+	for (const QJsonValue& f : folders)
+		if (inTemplates || !f.toObject().value(QStringLiteral("templates")).toBool())
+			items.append({ f.toObject().value(QStringLiteral("path")).toString(), f.toObject().value(QStringLiteral("id")).toString() });
 	m_bar->choose(T(m_backend, "bar.move").arg(m_tree->currentIndex().data().toString()), items, [this, id](const QString& parent) {
 		showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("move") }, { QStringLiteral("id"), id }, { QStringLiteral("parent"), parent } })));
 		selectId(id);

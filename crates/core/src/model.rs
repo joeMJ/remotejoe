@@ -19,13 +19,15 @@ use uuid::Uuid;
 /// Geschichte: 1–2 Umbau der Einstellungen, 3 Vorlagen/Favoriten, 4 Zugangswege, 5 Zugangsdaten an Wegen,
 /// 6 (0.1.87) jede Datenbank verlangt ihre Programmversion, 7 (0.1.87) Bildeinstellungen an VNC-Zielen,
 /// 8 (0.1.87) Tastenfolge nach dem Verbinden an VNC-Zielen, 9 (0.1.87) Schritt „Klick“ in der Tastenfolge,
-/// 10 (0.1.87) „Klick“ in Prozent des Bildes.
-pub const SCHEMA_VERSION: u32 = 10;
+/// 10 (0.1.87) „Klick“ in Prozent des Bildes, 11 (0.1.88) Angaben von Erweiterungen an Zielen (`Target::extra`),
+/// 12 (0.1.88) Angaben von Erweiterungen an Ordnern und Zielen in neuer Form (Vererbung über Ordnerebenen),
+/// 13 (0.1.88) Angaben von Erweiterungen an Ordnern mit eigenen Vorgabewerten.
+pub const SCHEMA_VERSION: u32 = 13;
 /// Programmversion, die [`SCHEMA_VERSION`] eingeführt hat: Mindestversion jeder gespeicherten Datenbank.
-pub const MODEL_MIN_PROGRAM: &str = "0.1.87";
+pub const MODEL_MIN_PROGRAM: &str = "0.1.88";
 /// Fingerabdruck der Typdefinitionen in dieser Datei zur Datenbankversion (Test `data_model_change_requires_a_higher_database_version`
 /// in `schema.rs`): ändert sich das Datenmodell, schlägt der Test fehl, bis die Datenbankversion steigt und der Wert erneuert ist.
-pub const MODEL_FINGERPRINT: (u32, u64) = (10, 0xc86b_8616_956e_707a);
+pub const MODEL_FINGERPRINT: (u32, u64) = (13, 0xfb12_7571_49c4_2cd3);
 /// Bis 0.1.86: Ohne zusätzliche Zugangswege wurde Schema 3 geschrieben, mit Zugangswegen Schema 4. Nur noch für
 /// den Hinweis beim Laden älterer Dateien.
 pub const SCHEMA_VERSION_WITHOUT_WAYS: u32 = 3;
@@ -298,6 +300,11 @@ pub struct Target {
     /// Weg beim Doppelklick: fehlt er, der Hauptweg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_with: Option<Uuid>,
+    /// Angaben von Erweiterungen (Plugins) an diesem Ziel, je Schlüssel ein JSON-Wert – wie `Folder::extra`. Der Kern
+    /// deutet sie nicht; sie bleiben beim Laden, Speichern, Kopieren und Verschieben unverändert erhalten, auch ohne die
+    /// Erweiterung. Neu ab Datenbankversion 11.
+    #[serde(default, flatten, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// Weiterer Zugangsweg eines Ziels: eigenes Protokoll, eigene Adresse bzw. URL, eigene Zugangsdaten.
@@ -371,6 +378,7 @@ impl Target {
             meta: Meta::default(),
             ways: Vec::new(),
             open_with: None,
+            extra: std::collections::BTreeMap::new(),
         }
     }
 
@@ -637,7 +645,7 @@ pub struct SerialOptions {
     pub flow: String,
     /// Zeilenende beim Senden von Enter: `cr`, `lf`, `crlf`.
     pub line_end: String,
-    /// Mitschrieb der Sitzung in den Datenordner (`protokolle/konsole/`).
+    /// Früher: Mitschrieb der Sitzung in den Datenordner. Ohne Wirkung; bleibt für ältere Fassungen in den Angaben.
     pub log: bool,
     /// Tastenfolge nach dem Verbinden (wie bei SSH).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1414,6 +1422,24 @@ mod extra_tests {
         assert_eq!(x.extra["site"]["root"], "192.0.2.1");
         assert_eq!(x.extra["fremd"], 7);
         assert!(serde_json::to_string(&Node::Folder(x)).unwrap().contains("\"fremd\":7"));
+    }
+
+    #[test]
+    fn target_extra_survives_a_round_trip_and_plain_targets_stay_unchanged() {
+        let mut t = Target::new("ziel-a", Protocol::Ssh, "192.0.2.10");
+        t.extra.insert("beispiel".into(), serde_json::json!({ "werte": { "a": 1 }, "liste": ["198.51.100.0/24"] }));
+        let json = serde_json::to_string(&Node::Target(t.clone())).unwrap();
+        assert!(json.contains("\"beispiel\":{"), "{json}");
+        let Node::Target(back) = serde_json::from_str::<Node>(&json).unwrap() else { panic!("kein Ziel") };
+        assert_eq!(back, t);
+        // Gewöhnliches Ziel: keine Zusatzfelder.
+        let plain = serde_json::to_string(&Node::Target(Target::new("b", Protocol::Ssh, "192.0.2.11"))).unwrap();
+        assert!(!plain.contains("beispiel") && !plain.contains("extra"));
+        // Ziel aus einem Index der Version 10 (ohne Zusatzfelder) lädt unverändert; unbekannte Felder bleiben erhalten.
+        let old = r#"{"kind":"target","id":"00000000-0000-0000-0000-000000000002","name":"X","protocol":"ssh","host":"192.0.2.12","fremd":{"x":7}}"#;
+        let Node::Target(x) = serde_json::from_str::<Node>(old).unwrap() else { panic!() };
+        assert_eq!((x.host.as_str(), x.extra["fremd"]["x"].as_i64()), ("192.0.2.12", Some(7)));
+        assert!(serde_json::to_string(&Node::Target(x)).unwrap().contains("\"fremd\":{\"x\":7}"));
     }
 
     #[test]

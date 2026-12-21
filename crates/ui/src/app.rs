@@ -99,6 +99,8 @@ pub struct App {
     pub(crate) job_results: std::collections::HashMap<u64, Result<SessionId, String>>,
     /// Sperre nach Leerlauf und Erkennung des Aufwachens.
     pub idle: crate::idle::IdleWatch,
+    /// Änderungen aus Erweiterungen, die noch von selbst zu speichern sind.
+    pub(crate) autosave: crate::autosave::Autosave,
     /// Gesperrt (von Hand oder nach Leerlauf).
     pub locked: bool,
     /// Proxmox-Konsolen: Ziel und Gast je Sitzung (zum Neuöffnen).
@@ -144,6 +146,7 @@ impl App {
         // nach einem Neustart nicht mehr (eine Instanz je Benutzer).
         if !demo {
             crate::files::clean_view_dir();
+            crate::redact::clean_old_console_logs();
         }
         let config_path = rj_core::config::default_config_path();
         let config = config_path.as_deref().map(Config::load).and_then(Result::ok).unwrap_or_default();
@@ -187,6 +190,7 @@ impl App {
             cfgstores: Default::default(),
             job_results: Default::default(),
             idle,
+            autosave: Default::default(),
             locked: false,
             console_sources: Default::default(),
             known_hosts,
@@ -259,6 +263,11 @@ impl App {
         self.unlock_key_file = Some(key_file.as_deref().filter(|k| !k.is_empty()).map(PathBuf::from));
         let (tx, rx) = mpsc::channel();
         self.unlocking = Some(rx);
+        // Eine noch offene Schlüsseldatenbank wird gleich ersetzt: Ungespeichertes vorher speichern.
+        if let Err(e) = self.save_before_closing() {
+            let _ = tx.send(Err(e));
+            return;
+        }
         let outcome = self.keyring_result.clone();
         std::thread::spawn(move || {
             let r = open_vault(&path, password.clone(), key_file.clone(), storage);
@@ -520,8 +529,11 @@ impl App {
 
     /// Sperren: KDBX-Schlüssel und alle Kennwortpuffer verwerfen
     /// (überschrieben beim Freigeben). Laufende Sitzungen bleiben verbunden,
-    /// außer `disconnect` ist gesetzt.
-    pub fn lock(&mut self, disconnect: bool) {
+    /// außer `disconnect` ist gesetzt. Ungespeichertes wird vorher gespeichert; gelingt das nicht, bleibt
+    /// die Schlüsseldatenbank offen und der Grund kommt zurück.
+    pub fn lock(&mut self, disconnect: bool) -> Result<(), String> {
+        self.save_before_closing()?;
+        self.autosave.clear();
         for r in &self.macro_runs {
             r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -551,6 +563,7 @@ impl App {
         if !self.demo {
             self.index = Index::default();
         }
+        Ok(())
     }
 
     /// Nach dem Entsperren: Zugangsdaten der laufenden Sitzungen wieder
@@ -1017,15 +1030,11 @@ impl App {
             ProtocolOptions::Ssh(o) => serde_json::to_value(o).unwrap_or_default(),
             ProtocolOptions::Vnc(o) => serde_json::to_value(o).unwrap_or_default(),
             ProtocolOptions::Web(o) => serde_json::to_value(o).unwrap_or_default(),
-            // Serielle Konsole: Parameter für den Worker, Mitschrieb-Datei im Datenordner (je Sitzung eine Datei).
+            // Serielle Konsole: Parameter für den Worker. Mitgeschrieben wird nicht: Auf die Platte kommt der
+            // Inhalt eines Terminals nur über „Ausgabe speichern“, ohne Zugangsdaten.
             ProtocolOptions::Serial(o) => {
                 let mut v = serde_json::to_value(o).unwrap_or_default();
                 v["serial"] = json!(true);
-                if o.log {
-                    if let Some(p) = Self::serial_log_path(&t.name) {
-                        v["log_path"] = json!(p.display().to_string());
-                    }
-                }
                 v
             }
             ProtocolOptions::Files(o) => serde_json::to_value(o).unwrap_or_default(),
@@ -1043,14 +1052,6 @@ impl App {
             v["telnet"] = json!(true);
         }
         v.to_string()
-    }
-
-    /// Mitschrieb-Datei einer seriellen Konsole: `daten/protokolle/konsole/<Name>-<Zeit>.txt`.
-    pub(crate) fn serial_log_path(name: &str) -> Option<std::path::PathBuf> {
-        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let safe = if safe.is_empty() { "konsole".to_string() } else { safe.chars().take(60).collect() };
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        Some(rj_core::config::data_dir()?.join("protokolle").join("konsole").join(format!("{safe}-{secs}.txt")))
     }
 
     /// Verbindet ein Ziel. Ergebnis als JSON: `{"session":n}`,
@@ -1424,14 +1425,11 @@ impl App {
     /// Öffnet eine Sitzung samt Tab; `tunnel` merkt die Tunnelnutzung.
     pub(crate) fn open_session(&mut self, spec: ConnectSpec, tunnel: Option<(Uuid, String, u16)>) -> SessionId {
         let title = rj_core::charset::mark_visible(&spec.title, false).into_owned();
-        // Serielle Konsole: Mitschrieb-Datei und Parameter in der Fußzeile des Tabs.
+        // Serielle Konsole: Parameter in der Fußzeile des Tabs.
         let serial_note = (spec.protocol == Protocol::Serial).then(|| {
             let o: serde_json::Value = serde_json::from_str(&spec.request.options_json).unwrap_or_default();
-            let params = serde_json::from_value::<rj_core::SerialOptions>(o.clone()).unwrap_or_default().summary();
-            match o["log_path"].as_str() {
-                Some(p) => format!("{} · {params} · Mitschrieb: {p}", spec.request.host),
-                None => format!("{} · {params} · kein Mitschrieb", spec.request.host),
-            }
+            let params = serde_json::from_value::<rj_core::SerialOptions>(o).unwrap_or_default().summary();
+            format!("{} · {params}", spec.request.host)
         });
         let s = self.sessions.open(spec);
         self.workspace.open(s, &title);
@@ -1705,6 +1703,7 @@ impl App {
     pub fn poll(&mut self) -> Vec<UiEvent> {
         let mut out = self.sessions.poll(Duration::from_millis(0));
         out.extend(crate::keyerrors::take().into_iter().map(|text| UiEvent::KeyWarning { s: 0, text }));
+        out.extend(crate::hostkeys::faellig().into_iter().map(|info| UiEvent::HostKeyChanged { info }));
         self.process_probe(&mut out);
         // Eingaben laufender Makros an die Sitzungen weitergeben, beendete Makros melden.
         while let Ok((s, bytes)) = self.macro_input_rx.try_recv() {
@@ -1762,11 +1761,20 @@ impl App {
         // Leerlauf und Aufwachen.
         match self.idle.tick(std::time::Instant::now(), std::time::SystemTime::now()) {
             crate::idle::IdleEvent::Lock if !self.locked && (self.vault.is_some() || self.demo) => {
-                self.lock(self.config.security.disconnect_on_lock);
-                out.push(UiEvent::Locked { reason: "idle".into() });
+                match self.lock(self.config.security.disconnect_on_lock) {
+                    Ok(()) => out.push(UiEvent::Locked { reason: "idle".into() }),
+                    Err(error) => {
+                        // Nach derselben Zeit ohne Eingabe erneut versuchen.
+                        self.idle.activity(std::time::Instant::now());
+                        out.push(UiEvent::LockRefused { error });
+                    }
+                }
             }
             crate::idle::IdleEvent::Resumed => out.extend(self.on_resume()),
             _ => {}
+        }
+        if let Some(error) = self.autosave_tick(std::time::Instant::now()) {
+            out.push(UiEvent::AutosaveFailed { error });
         }
         if let Some(before) = self.stagger.as_ref().map(|s| s.results.len()) {
             self.stagger_tick();

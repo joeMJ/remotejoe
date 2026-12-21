@@ -22,7 +22,7 @@ fn env() -> &'static std::path::Path {
 }
 
 fn workers() -> std::path::PathBuf {
-    std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf()
+    rj_testkit::worker_dir()
 }
 
 fn cmd(app: &mut App, v: Value) -> Value {

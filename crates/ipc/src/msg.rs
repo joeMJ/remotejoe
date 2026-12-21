@@ -218,6 +218,8 @@ pub enum TermCmd {
     SetOsc52(Osc52Rule),
     /// Antwort auf eine Leseanfrage (OSC 52); `None`: abgelehnt.
     ClipboardAnswer { id: u32, text: Option<String> },
+    /// Ganzen Inhalt anfordern (Rücklauf und Bildschirm); Antwort als `TermNotice::AllText`.
+    AllText,
 }
 
 /// Nachrichten des Terminals im Worker.
@@ -236,6 +238,8 @@ pub enum TermNotice {
     ClipboardLoad { id: u32 },
     Title(String),
     Bell,
+    /// Ganzer Inhalt des Terminals (Rücklauf und Bildschirm), Antwort auf `TermCmd::AllText`.
+    AllText(String),
 }
 
 /// Lauf gleicher Darstellung innerhalb einer Zeile.
@@ -351,6 +355,7 @@ mod tests {
             TermCmd::SetOsc52(Osc52Rule { allow_write: true, allow_read_with_prompt: false }),
             TermCmd::ClipboardAnswer { id: 7, text: Some("ä".into()) },
             TermCmd::ClipboardAnswer { id: 8, text: None },
+            TermCmd::AllText,
         ] {
             round(ToWorker::Term(c));
         }
@@ -360,6 +365,7 @@ mod tests {
             TermMsg::Event(TermNotice::ClipboardLoad { id: 3 }),
             TermMsg::Event(TermNotice::Title("Titel".into())),
             TermMsg::Event(TermNotice::Bell),
+            TermMsg::Event(TermNotice::AllText("zeile ä\nzweite".into())),
         ] {
             round(FromWorker::Term(m));
         }

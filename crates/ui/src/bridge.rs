@@ -212,6 +212,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "selectText"]
         fn select_text(self: Pin<&mut RjBackend>, session: u64, r0: u32, c0: u32, r1: u32, c1: u32) -> QString;
+        /// Ganzen Inhalt des Terminals anfordern (Rücklauf und Bildschirm); er steht nach dem nächsten Auffrischen
+        /// der Ansicht über `terminalAllText` bereit.
+        #[qinvokable]
+        #[cxx_name = "requestTerminalAllText"]
+        fn request_terminal_all_text(self: Pin<&mut RjBackend>, session: u64);
+        /// Der angeforderte ganze Inhalt als JSON `{"ready":bool,"text":"…"}`; einmalig, danach wieder `ready:false`.
+        #[qinvokable]
+        #[cxx_name = "terminalAllText"]
+        fn terminal_all_text(self: Pin<&mut RjBackend>, session: u64) -> QString;
         #[qinvokable]
         fn disconnect(self: Pin<&mut RjBackend>, session: u64);
         #[qinvokable]
@@ -236,7 +245,7 @@ pub mod qobject {
         #[cxx_name = "keyringNote"]
         fn keyring_note(self: Pin<&mut RjBackend>) -> QString;
         #[qinvokable]
-        fn lock(self: Pin<&mut RjBackend>);
+        fn lock(self: Pin<&mut RjBackend>) -> QString;
         /// Eingabe des Benutzers (Leerlauf-Zeitgeber).
         #[qinvokable]
         fn activity(self: Pin<&mut RjBackend>);
@@ -702,6 +711,17 @@ impl qobject::RjBackend {
         q(self.app_mut().and_then(|a| a.sessions.select(session, (r0 as usize, c0 as usize), (r1 as usize, c1 as usize))).unwrap_or_default())
     }
 
+    fn request_terminal_all_text(self: Pin<&mut Self>, session: u64) {
+        if let Some(a) = self.app_mut() {
+            a.sessions.request_all_text(session);
+        }
+    }
+
+    fn terminal_all_text(self: Pin<&mut Self>, session: u64) -> QString {
+        let text = self.app_mut().and_then(|a| a.sessions.take_all_text(session));
+        q(serde_json::json!({ "ready": text.is_some(), "text": text.unwrap_or_default() }).to_string())
+    }
+
     fn disconnect(self: Pin<&mut Self>, session: u64) {
         if let Some(a) = self.app_mut() {
             a.sessions.disconnect(session);
@@ -730,11 +750,14 @@ impl qobject::RjBackend {
         }
     }
 
-    fn lock(self: Pin<&mut Self>) {
-        if let Some(a) = self.app_mut() {
-            let d = a.config.security.disconnect_on_lock;
-            a.lock(d);
-        }
+    fn lock(self: Pin<&mut Self>) -> QString {
+        q(match self.app_mut() {
+            Some(a) => {
+                let d = a.config.security.disconnect_on_lock;
+                a.lock(d).err().unwrap_or_default()
+            }
+            None => String::new(),
+        })
     }
 
     fn save(self: Pin<&mut Self>) -> QString {

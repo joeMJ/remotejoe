@@ -23,6 +23,8 @@ class RjOverviewPart : public QObject
 {
 public:
 	using QObject::QObject;
+	/// Karten direkt nach dem Kopf anlegen (zunächst verborgen). Neu ab Schnittstelle 2.
+	virtual void createAfterHead(QVBoxLayout* lay, QWidget* page) { Q_UNUSED(lay) Q_UNUSED(page) }
 	/// Karten nach den Kennzahlen bzw. nach den Prüfungen anlegen (zunächst verborgen).
 	virtual void createAfterInventory(QVBoxLayout* lay, QWidget* page) { Q_UNUSED(lay) Q_UNUSED(page) }
 	virtual void createAfterChecks(QVBoxLayout* lay, QWidget* page) { Q_UNUSED(lay) Q_UNUSED(page) }

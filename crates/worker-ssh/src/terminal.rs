@@ -394,6 +394,14 @@ impl Terminal {
         self.term.selection_to_string()
     }
 
+    /// Ganzer Inhalt: Rücklauf und Bildschirm, unabhängig davon, wie weit zurückgeblättert ist (Zeilenenden als
+    /// LF, umbrochene Zeilen zusammengefügt, leere Zeilen am Ende entfallen). Die Auswahl bleibt unberührt.
+    pub fn all_text(&self) -> String {
+        let start = Point::new(self.term.topmost_line(), Column(0));
+        let end = Point::new(self.term.bottommost_line(), self.term.last_column());
+        self.term.bounds_to_string(start, end).trim_end_matches('\n').to_string()
+    }
+
     /// Schnappschuss für die Oberfläche: Läufe gleicher Darstellung, Zellen für
     /// die Textauswahl und die letzten Zeilen für den Makrostart.
     pub fn view(&self) -> TermView {
@@ -678,6 +686,27 @@ mod tests {
         // 256-Farben-Würfel und 24-Bit-Farben bleiben unverändert.
         assert_eq!(t.cell(0, 2).fg, Rgb { r: 255, g: 0, b: 0 });
         assert_eq!(t.cell(0, 3).fg, Rgb { r: 10, g: 20, b: 30 });
+    }
+
+    #[test]
+    fn all_text_covers_history_and_screen_regardless_of_scrolling() {
+        let mut t = Terminal::with_history(10, 3, Osc52Policy::default(), 1000);
+        for i in 0..20 {
+            t.feed(format!("zeile{i}\r\n").as_bytes());
+        }
+        let want: Vec<String> = (0..20).map(|i| format!("zeile{i}")).collect();
+        assert_eq!(t.all_text(), want.join("\n"), "ganzer Rücklauf und Bildschirm, ohne leere Zeilen am Ende");
+        // Zurückgeblättert: derselbe Text; Anzeige und Auswahl bleiben, wie sie sind.
+        t.scroll(5);
+        t.select((0, 0), (0, 6));
+        let sel = t.selection_text();
+        assert_eq!(t.all_text(), want.join("\n"));
+        assert_eq!(t.display_offset(), 5);
+        assert_eq!(t.selection_text(), sel);
+        // Eine umbrochene Zeile kommt als eine Zeile zurück.
+        let mut w = Terminal::with_history(10, 3, Osc52Policy::default(), 1000);
+        w.feed(b"0123456789abcde\r\nende");
+        assert_eq!(w.all_text(), "0123456789abcde\nende");
     }
 
     #[test]

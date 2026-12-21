@@ -31,7 +31,7 @@ fn worker_has_test_hooks() -> bool {
 }
 
 fn workers() -> std::path::PathBuf {
-    std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf()
+    rj_testkit::worker_dir()
 }
 
 struct Rig {

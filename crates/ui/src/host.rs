@@ -76,12 +76,22 @@ impl HostShared for AppShared {
                 self.events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::JobsChanged);
                 Ok(Value::Null)
             }
+            "job_label" => {
+                self.jobs.lock().unwrap_or_else(|e| e.into_inner()).set_label(a["id"].as_u64().unwrap_or(0), a["label"].as_str().unwrap_or_default());
+                self.events.lock().unwrap_or_else(|e| e.into_inner()).push(UiEvent::JobsChanged);
+                Ok(Value::Null)
+            }
             "job_cancelled" => Ok(json!(self.jobs.lock().unwrap_or_else(|e| e.into_inner()).cancelled(a["id"].as_u64().unwrap_or(0)))),
             "cli_run" => {
                 let steps: Vec<DialogStep> = serde_json::from_value(a["steps"].clone()).map_err(|e| e.to_string())?;
                 let opts: CliOptions = serde_json::from_value(a["options"].clone()).unwrap_or_default();
-                let out = self.cli.run(CliTicket(a["ticket"].as_u64().unwrap_or(0)), &steps, &opts)?;
+                let jobs = self.jobs.clone();
+                let out = self.cli.run_abbrechbar(CliTicket(a["ticket"].as_u64().unwrap_or(0)), &steps, &opts, move |id| jobs.lock().unwrap_or_else(|e| e.into_inner()).cancelled(id))?;
                 serde_json::to_value(out).map_err(|e| e.to_string())
+            }
+            "cli_abort" => {
+                self.cli.abort(CliTicket(a["ticket"].as_u64().unwrap_or(0)));
+                Ok(Value::Null)
             }
             "ps_run" => self.cli.ps_run(CliTicket(a["ticket"].as_u64().unwrap_or(0)), a["script"].as_str().unwrap_or_default()),
             "cli_ticket_info" => Ok(self.cli.info(CliTicket(a["ticket"].as_u64().unwrap_or(0)))),
@@ -311,10 +321,18 @@ impl App {
     fn host_call(&mut self, op: &str, a: Value) -> Result<Value, String> {
         match op {
             "edit" => {
+                // Nur was dieser Aufruf selbst ändert, wird von selbst gespeichert; reine Abfragen lösen nichts aus.
+                let entries = |app: &App| app.vault.as_ref().map_or(0, |v| v.pending_entry_changes());
+                let before = (self.index.clone(), entries(self));
                 let r: Value = serde_json::from_str(&self.edit(&a.to_string())).map_err(|e| e.to_string())?;
                 match r.get("error").and_then(Value::as_str) {
                     Some(e) => Err(e.to_string()),
-                    None => Ok(r),
+                    None => {
+                        if self.has_unsaved_changes() && (before.1 != entries(self) || before.0 != self.index) {
+                            self.autosave.request(std::time::Instant::now());
+                        }
+                        Ok(r)
+                    }
                 }
             }
             "index" => serde_json::to_value(&self.index).map_err(|e| e.to_string()),
@@ -336,6 +354,7 @@ impl App {
                 check_index_apply(&self.index, &index)?;
                 let before = std::mem::replace(&mut self.index, index);
                 self.commit(a["label"].as_str().unwrap_or("Erweiterung"), before);
+                self.autosave.request(std::time::Instant::now());
                 Ok(Value::Null)
             }
             "target" => {
@@ -396,6 +415,7 @@ impl App {
                 let lid = Uuid::new_v4();
                 self.index.logins.push(rj_core::Login { id: lid, name, folder, entry: rj_core::CredentialRef { entry, last_title: Some(title) } });
                 rj_core::inherit::sync_logins(&mut self.index);
+                self.autosave.request(std::time::Instant::now());
                 Ok(json!({ "id": lid, "entry": entry, "missing_template": missing }))
             }
             "data_dir" => Ok(json!(rj_core::config::data_dir())),

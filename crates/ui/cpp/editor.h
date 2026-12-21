@@ -23,6 +23,7 @@ class AreaTree;
 }
 
 class RjBackend;
+class QBoxLayout;
 class QButtonGroup;
 class QTreeWidgetItem;
 class QCheckBox;
@@ -73,6 +74,7 @@ protected:
 private:
 	void reset(const QString& text);
 	RjBackend* m_backend;
+	QBoxLayout* m_outer;
 	QLabel* m_label;
 	QLineEdit* m_line;
 	QComboBox* m_combo;

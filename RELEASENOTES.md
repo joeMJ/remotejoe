@@ -1,3 +1,27 @@
+## 0.1.88 – Warnung bei geändertem Hostschlüssel, Sicherheitskorrektur, Ausgaben ohne Zugangsdaten speichern; neue Datenbankversion
+
+- Wichtig – neue Datenbankversion: Eine Schlüsseldatenbank, die 0.1.88 einmal gespeichert hat, öffnen ältere Fassungen nicht mehr; sie melden, welche Version nötig ist. Bitte alle Rechner zusammen aktualisieren. Erweiterungen müssen zur Datenbankversion passen und werden zusammen mit remotejoe aktualisiert.
+- Sicherheitskorrektur: Abfragen im Hintergrund, bei denen Telnet erlaubt ist, konnten nach einem abgelehnten, geänderten Hostschlüssel auf Telnet wechseln und das Kennwort dabei unverschlüsselt senden. Die Abfrage endet jetzt mit der Warnung; ein Wechsel auf Telnet findet nicht mehr statt.
+- Sicherheitskorrektur: Am Ziel oder an einem Unterordner eingetragene Zugangsdaten gehen jetzt dem benannten Datensatz eines Ordners darüber vor. Bisher wurden in diesem Fall die Zugangsdaten des Ordners gesendet. Wichtig: Betroffene Ziele melden sich nach dem Update mit ihren eigenen Zugangsdaten an.
+- Geänderter Hostschlüssel: Abfragen im Hintergrund brechen weiterhin vor der Anmeldung ab und senden kein Kennwort. Neu ist eine Warnkarte in der Übersicht mit dem bisher bekannten und dem jetzigen Fingerabdruck und den Knöpfen „Neuen Schlüssel übernehmen und abfragen“, „Nur dieses Mal abfragen“ und „Abbrechen“.
+- Terminal: „Ausgabe speichern …“ im Menü der Sitzung speichert die Ausgabe ohne Zugangsdaten.
+- Terminal: „Alles auswählen“ nimmt den ganzen Inhalt samt Rücklauf, nicht nur den sichtbaren Ausschnitt.
+- Serielle Konsole: Die Sitzung wird nicht mehr von selbst in den Datenordner mitgeschrieben. Die Ausgabe lässt sich über „Ausgabe speichern …“ ablegen.
+- Zugangsdaten in Geräteausgaben und Fehlermeldungen werden verdeckt („[entfernt]“).
+- Speichern: Änderungen aus Erweiterungen werden kurz danach von selbst gespeichert. Vor dem Sperren (Strg+L und Leerlauf) wird Ungespeichertes immer gespeichert; schlägt das Speichern fehl, wird nicht gesperrt und eine Meldung erscheint.
+- Abbrechen: Laufende Abfragen von Erweiterungen an Geräten (z. B. Makroläufe) lassen sich über den Auftrag in der Statusleiste abbrechen; die Verbindung wird sofort getrennt. Was das Gerät bis dahin geantwortet hat, bleibt erhalten (Zugangsdaten verdeckt).
+- Geräte, die einen einzelnen Befehl über SSH ablehnen und danach die Verbindung trennen: Für die nächste Sitzung wird neu verbunden.
+- Zugangsdaten gelten erst als geteilt, wenn mehrere Ziele oder Ordner denselben Eintrag nutzen.
+- Beim Umbenennen eines Ziels oder Ordners wird sein eigener Zugangsdaten-Eintrag mit umbenannt, solange er noch den alten Namen trägt.
+- Eine offene Übersicht zeigt nach dem Bearbeiten (z. B. Umbenennen) sofort den neuen Stand.
+- Tastenfolge nach dem Verbinden: Die Erklärung ist ein aufklappbarer Block mit den Abschnitten Schritte, Variablen, Tasten und Grenzen; die Variable des zweiten Zugangsdatensatzes ist richtig benannt. Bei RDP bietet „Beispiel einfügen“ mehrere Beispiele an.
+- Einstellungsdatei: Einträge, die diese Programmversion nicht kennt, bleiben beim Speichern erhalten. Ohne Änderung wird die Datei nicht geschrieben.
+- Befehlszeilen-Sitzungen erkennen die Eingabeaufforderung auch in Untermodi mit Leerzeichen.
+- Statusleiste: Erweiterungen können den Fortschritt eines laufenden Auftrags anzeigen.
+- Baum und Übersicht: Erweiterungen können Ordnern ein Symbol, eine Farbe und einen Zusatztext geben und Karten direkt unter dem Kopf der Übersicht beitragen.
+- Die Texte der Oberfläche stehen durchgehend in der Sie-Form.
+- Handbuch: Abschnitte zum geänderten Hostschlüssel, zum Speichern von Ausgaben, zur seriellen Konsole ohne Mitschrift, zur Tastenfolge, zur Einstellungsdatei und zum Sperren und Speichern.
+
 ## 0.1.87 – VNC: Bildeinstellungen, Text tippen, Makros; neue Datenbankversion
 
 - Wichtig – neue Datenbankversion: Eine Schlüsseldatenbank, die 0.1.87 einmal gespeichert hat, öffnen ältere Fassungen nicht mehr; sie melden, welche Version nötig ist. Bitte alle Rechner zusammen aktualisieren. Erweiterungen müssen zur Datenbankversion passen: Ältere Erweiterungen laufen weiter, ändern aber nichts mehr und melden das.

@@ -5,6 +5,7 @@
 #include "cards.h"
 #include "rjpluginui.h"
 #include "rjheadcard.h"
+#include "rjhostkey.h"
 #include "mainwindow_p.h"
 
 RjHostBackend* OverviewTab::hostBackend() const
@@ -76,6 +77,10 @@ OverviewTab::OverviewTab(RjBackend* backend, QWidget* parent)
 		if (RjOverviewPart* part = p->overviewPart(this))
 			m_parts.push_back(part);
 
+	// Beiträge der Erweiterungen direkt nach dem Kopf
+	for (RjOverviewPart* p : m_parts)
+		p->createAfterHead(lay, page);
+
 	// Kennzahlen
 	auto* inv = rjui::card(page, &in);
 	auto* ih = new QHBoxLayout;
@@ -125,6 +130,7 @@ OverviewTab::OverviewTab(RjBackend* backend, QWidget* parent)
 	m_queryState->setOpenExternalLinks(true);
 	m_queryState->hide();
 	in->addWidget(m_queryState);
+	m_inventoryLay = in;
 	lay->addWidget(inv);
 	connect(m_query, &QPushButton::clicked, this, [this] { query(); });
 	connect(m_inventoryOn, &QCheckBox::toggled, this, [this](bool on) {
@@ -377,9 +383,13 @@ void OverviewTab::probe(bool force)
 		m_servicesInfo->setText(r.value(QStringLiteral("error")).toString());
 }
 
-void OverviewTab::query()
+void OverviewTab::query(const QString& once)
 {
-	const QJsonObject r = call({ { QStringLiteral("op"), QStringLiteral("ov_query") } });
+	delete m_hostKey;
+	QJsonObject cmd{ { QStringLiteral("op"), QStringLiteral("ov_query") } };
+	if (!once.isEmpty())
+		cmd.insert(QStringLiteral("hostkey_once"), once);
+	const QJsonObject r = call(cmd);
 	if (r.contains(QStringLiteral("error")))
 	{
 		showQueryError(r);
@@ -710,6 +720,17 @@ void OverviewTab::saveNotes()
 
 void OverviewTab::showQueryError(const QJsonObject& r)
 {
+	delete m_hostKey;
+	RjHostKeyOptions o;
+	o.once = QStringLiteral("hostkey.once");
+	o.name = m_name;
+	if (auto* card = rjHostKeyCard(hostBackend(), r.value(QStringLiteral("error")).toString(), m_queryState->parentWidget(), o, [this](const QString& once) { query(once); }))
+	{
+		m_hostKey = card;
+		setQueryState(QString());
+		m_inventoryLay->insertWidget(m_inventoryLay->indexOf(m_queryState) + 1, card);
+		return;
+	}
 	// Fehlermeldung mit Verweisen auf die passende Anleitung (WinRM bzw. OpenSSH unter Windows).
 	QString html = r.value(QStringLiteral("error")).toString().toHtmlEscaped();
 	for (const QJsonValue& h : r.value(QStringLiteral("help")).toArray())

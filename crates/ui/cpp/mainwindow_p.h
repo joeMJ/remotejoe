@@ -45,6 +45,10 @@ inline constexpr int RoleFavLink = Qt::UserRole + 44;
 /// Eigenes Symbol (`fa:<Name>` bzw. `eigen:<Datei>`) und Farbe (Name) eines Eintrags.
 inline constexpr int RoleCustomIcon = Qt::UserRole + 45;
 inline constexpr int RoleIconColor = Qt::UserRole + 46;
+/// Ordner, den eine Erweiterung als einzelnen Eintrag zeigt (nimmt nichts per Ablegen auf); wie `rjrole::Single`.
+inline constexpr int RoleSingle = Qt::UserRole + 47;
+/// Name eines Ordners ohne den Zusatztext, den eine Erweiterung dahinter zeigt (leer: kein Zusatztext).
+inline constexpr int RolePlainName = Qt::UserRole + 48;
 
 QString text(RjBackend* b, const char* key);
 QJsonObject parseJson(const QString& s);

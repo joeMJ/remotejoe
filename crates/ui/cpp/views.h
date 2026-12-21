@@ -147,6 +147,11 @@ public:
 	/// Zwischenablage einfügen (bei mehreren Zeilen mit Rückfrage, falls eingestellt).
 	void pasteClipboard();
 	void selectAll();
+	/// Ganzen Inhalt in eine Datei speichern, ohne Zugangsdaten.
+	void saveOutput();
+	void saveText(const QString& text);
+	/// Datei, auf deren Text noch gewartet wird.
+	QString m_saveTo;
 
 protected:
 	void paintEvent(QPaintEvent*) override;
@@ -188,6 +193,10 @@ private:
 	int m_cw = 8, m_ch = 16, m_ascent = 12;
 	// Auswahl: Spalte und Zeile im Rücklauf (siehe top()).
 	QPoint m_selStart{ -1, -1 }, m_selEnd{ -1, -1 };
+	/// „Alles markieren“: Bereich dieser Auswahl, der dafür angeforderte ganze Inhalt samt Rücklauf und ob er noch aussteht.
+	QPoint m_allStart{ -1, -1 }, m_allEnd{ -1, -1 };
+	QString m_allText;
+	bool m_allPending = false;
 	/// Zeichen je Spalte der zuletzt gesehenen Zeilen (Zeile im Rücklauf): Text einer Auswahl über den Bildschirm hinaus.
 	QHash<int, QStringList> m_lineChars;
 	QTimer* m_autoScroll = nullptr;

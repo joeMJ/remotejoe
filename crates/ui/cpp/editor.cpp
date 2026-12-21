@@ -158,15 +158,20 @@ ActionBar::ActionBar(RjBackend* backend, QWidget* parent)
 {
 	setObjectName(QStringLiteral("actionBar"));
 	setFrameShape(QFrame::StyledPanel);
-	auto* lay = new QHBoxLayout(this);
-	lay->setContentsMargins(6, 4, 6, 4);
+	m_outer = new QBoxLayout(QBoxLayout::LeftToRight, this);
+	m_outer->setContentsMargins(6, 4, 6, 4);
+	auto* lay = new QHBoxLayout;
 	m_label = new QLabel(this);
 	m_label->setWordWrap(true);
 	m_line = new QLineEdit(this);
 	m_combo = new QComboBox(this);
+	// Lange Pfade dürfen die Spalte nicht verbreitern; die aufgeklappte Liste zeigt sie ganz.
+	m_combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_combo->setMinimumContentsLength(6);
 	m_check = new QCheckBox(this);
 	m_label->setBuddy(m_line);
-	lay->addWidget(m_label, 1);
+	m_outer->addWidget(m_label, 1);
+	m_outer->addLayout(lay, 1);
 	lay->addWidget(m_line, 1);
 	lay->addWidget(m_combo, 1);
 	lay->addWidget(m_check);
@@ -199,6 +204,7 @@ void ActionBar::reset(const QString& text)
 {
 	m_cancel->setText(rjText(m_backend, "bar.cancel"));
 	m_label->setText(text);
+	m_outer->setDirection(QBoxLayout::LeftToRight);
 	m_line->hide();
 	m_combo->hide();
 	m_check->hide();
@@ -243,7 +249,10 @@ void ActionBar::choose(const QString& text, const QList<QPair<QString, QString>>
 	m_combo->clear();
 	for (const auto& it : items)
 		m_combo->addItem(it.first, it.second);
+	m_combo->view()->setMinimumWidth(qMin(m_combo->view()->sizeHintForColumn(0) + 32, 700));
 	m_combo->show();
+	// Auswahl unter der Frage: passt so in eine schmale Spalte.
+	m_outer->setDirection(QBoxLayout::TopToBottom);
 	if (!checkText.isEmpty())
 	{
 		m_check->setText(checkText);
@@ -1241,18 +1250,64 @@ QWidget* PropertiesTab::pageConnection()
 			track(m_akScript, QStringLiteral("options"));
 			f->addRow(rjText(m_backend, "edit.autokeys.script"), m_akScript);
 			auto* example = new QPushButton(rjText(m_backend, "edit.autokeys.example"), w);
-			connect(example, &QPushButton::clicked, this, [this] {
-				const QString ex = rjText(m_backend, "edit.autokeys.placeholder");
+			example->setObjectName(QStringLiteral("autoKeysExample"));
+			auto insertExample = [this](const QString& ex) {
 				if (!m_akScript->toPlainText().trimmed().isEmpty())
 					m_akScript->appendPlainText(QString());
 				m_akScript->appendPlainText(ex);
 				m_akScript->setFocus();
-			});
+			};
+			if (proto == QLatin1String("rdp"))
+			{
+				// RDP: Auswahl üblicher Fälle. Die Zeilen sind Ausgangspunkte; Wartezeiten und Klickpunkt hängen vom Ziel ab.
+				auto* menu = new QMenu(example);
+				for (const char* k : { "general", "rdp.session", "rdp.lock", "rdp.focus" })
+				{
+					const QString base = QStringLiteral("edit.autokeys.example.") + QLatin1String(k);
+					const QString script = m_backend->text(base + QStringLiteral(".script"));
+					connect(menu->addAction(m_backend->text(base + QStringLiteral(".title"))), &QAction::triggered, this, [insertExample, script] { insertExample(script); });
+				}
+				example->setMenu(menu);
+			}
+			else
+				connect(example, &QPushButton::clicked, this, [this, insertExample] { insertExample(rjText(m_backend, "edit.autokeys.placeholder")); });
 			f->addRow(QString(), example);
-			auto* help = new QLabel(rjText(m_backend, "edit.autokeys.help"), w);
+			// Erklärung: eingeklappt, weil sie lang ist. Je Abschnitt eine Tabelle, je Zeile ein Eintrag (Name fett,
+			// dahinter die Erklärung); der Text lässt sich markieren und kopieren.
+			auto* helpToggle = new QToolButton(w);
+			helpToggle->setObjectName(QStringLiteral("autoKeysHelpToggle"));
+			helpToggle->setCheckable(true);
+			helpToggle->setAutoRaise(true);
+			helpToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+			helpToggle->setText(rjText(m_backend, "edit.autokeys.help.toggle"));
+			f->addRow(QString(), helpToggle);
+			QString html;
+			for (const char* k : { "steps", "vars", "keys", "limits" })
+			{
+				const QString base = QStringLiteral("edit.autokeys.help.") + QLatin1String(k);
+				html += QStringLiteral("<p style=\"margin:6px 0 2px 0\"><b>%1</b></p><table cellspacing=\"0\" cellpadding=\"2\">").arg(m_backend->text(base + QStringLiteral(".title")).toHtmlEscaped());
+				// Je Zeile „Name|Erklärung“.
+				for (const QString& line : m_backend->text(base).split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+				{
+					const int bar = line.indexOf(QLatin1Char('|'));
+					const QString name = (bar < 0 ? line : line.left(bar)).trimmed();
+					const QString what = bar < 0 ? QString() : line.mid(bar + 1).trimmed();
+					html += QStringLiteral("<tr><td style=\"padding-right:14px;white-space:nowrap\"><b>%1</b></td><td>%2</td></tr>").arg(name.toHtmlEscaped(), what.toHtmlEscaped());
+				}
+				html += QStringLiteral("</table>");
+			}
+			auto* help = new QLabel(html, w);
+			help->setObjectName(QStringLiteral("autoKeysHelp"));
+			help->setTextFormat(Qt::RichText);
 			help->setWordWrap(true);
-			help->setTextInteractionFlags(Qt::TextSelectableByMouse);
+			help->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
 			f->addRow(QString(), help);
+			auto showHelp = [f, helpToggle, help](bool on) {
+				helpToggle->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+				f->setRowVisible(help, on);
+			};
+			connect(helpToggle, &QToolButton::toggled, this, showHelp);
+			showHelp(false);
 			// VNC: Hinweis zur Anmeldung am Sperrbildschirm von macOS (Kennwortfeld ohne Fokus).
 			if (proto == QLatin1String("vnc"))
 			{
@@ -1361,12 +1416,6 @@ QWidget* PropertiesTab::pageConnection()
 			m_opts.insert(QStringLiteral("stop_bits"), stopBits);
 			QComboBox* flow = combo("flow", "edit.serial.flow", { { QStringLiteral("none"), QStringLiteral("edit.serial.flow.none") }, { QStringLiteral("hardware"), QStringLiteral("edit.serial.flow.hardware") }, { QStringLiteral("software"), QStringLiteral("edit.serial.flow.software") } }, QStringLiteral("none"));
 			QComboBox* lineEnd = combo("line_end", "edit.serial.line_end", { { QStringLiteral("cr"), QStringLiteral("edit.serial.line_end.cr") }, { QStringLiteral("lf"), QStringLiteral("edit.serial.line_end.lf") }, { QStringLiteral("crlf"), QStringLiteral("edit.serial.line_end.crlf") } }, QStringLiteral("cr"));
-			auto* log = new QCheckBox(rjText(m_backend, "edit.serial.log"), w);
-			log->setChecked(o.value(QStringLiteral("log")).toBool(true));
-			log->setToolTip(rjText(m_backend, "edit.serial.log.tip"));
-			track(log, QStringLiteral("options"));
-			f->addRow(QString(), log);
-			m_opts.insert(QStringLiteral("log"), log);
 			auto* hint = new QLabel(rjText(m_backend, "edit.serial.hint"), w);
 			hint->setWordWrap(true);
 			hint->setObjectName(QStringLiteral("rjMuted"));

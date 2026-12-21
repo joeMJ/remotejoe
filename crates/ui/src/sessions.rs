@@ -134,6 +134,8 @@ pub enum UiEvent {
     /// Schlüsselfehler, über den ohne Rückfrage hinweggegangen wurde (Einstellung „Bei Schlüsselfehlern trotzdem
     /// fortfahren“); `s` ist 0 bei Hintergrundaufgaben.
     KeyWarning { s: SessionId, text: String },
+    /// Geänderter Host-Schlüssel einer Hintergrundabfrage, den keine Ansicht zeigt (siehe `hostkeys`).
+    HostKeyChanged { info: serde_json::Value },
     Clipboard { s: SessionId, text: String },
     /// Dateien aus der Zwischenablage des Ziels, im Ablageordner `dir` gespeichert (`paths` vollständig).
     ClipFiles { s: SessionId, paths: Vec<String>, dir: String },
@@ -176,6 +178,10 @@ pub enum UiEvent {
     JobsChanged,
     /// Gesperrt (`idle` nach Leerlauf, `manual` von Hand).
     Locked { reason: String },
+    /// Nicht gesperrt: Änderungen ließen sich vorher nicht speichern.
+    LockRefused { error: String },
+    /// Änderungen aus einer Erweiterung ließen sich nicht von selbst speichern.
+    AutosaveFailed { error: String },
     /// Aufwachen aus dem Standby erkannt.
     Resumed,
     /// Ein Makro in einer Sitzung ist zu Ende (`ok`) oder fehlgeschlagen.
@@ -358,6 +364,8 @@ pub struct Manager {
     scrollback: usize,
     /// Abzweig der Terminalausgabe für laufende Makros.
     macro_taps: HashMap<SessionId, std::sync::mpsc::Sender<Vec<u8>>>,
+    /// Ganzer Inhalt eines Terminals samt Rücklauf, vom Worker geliefert („Alles markieren“); die Ansicht holt ihn ab.
+    all_text: HashMap<SessionId, String>,
 }
 
 /// Vorgabe der Frist für Sicherheitsrückfragen.
@@ -407,6 +415,7 @@ impl Manager {
             scheme: Scheme::default(),
             scrollback: rj_ssh::terminal::HISTORY_DEFAULT,
             macro_taps: HashMap::new(),
+            all_text: HashMap::new(),
         }
     }
 
@@ -452,6 +461,23 @@ impl Manager {
         } else {
             self.term_cmd(s, TermCmd::ScrollPage { back });
         }
+    }
+
+    /// Ganzen Inhalt des Terminals anfordern (Rücklauf und Bildschirm). Er kommt als Meldung des Workers zurück;
+    /// danach meldet `UiEvent::Terminal` die Sitzung, und [`Manager::take_all_text`] liefert den Text.
+    pub fn request_all_text(&mut self, s: SessionId) {
+        self.all_text.remove(&s);
+        if let Some(text) = self.sessions.get(&s).and_then(|x| x.demo_term.as_ref()).map(|t| t.all_text()) {
+            self.all_text.insert(s, text);
+            self.pending.push(UiEvent::Terminal { s });
+        } else {
+            self.term_cmd(s, TermCmd::AllText);
+        }
+    }
+
+    /// Der angeforderte ganze Inhalt, einmalig; `None`, solange der Worker noch nicht geantwortet hat.
+    pub fn take_all_text(&mut self, s: SessionId) -> Option<String> {
+        self.all_text.remove(&s)
     }
 
     /// Sitzungen mit Terminal (SSH, Telnet).
@@ -1048,6 +1074,7 @@ impl Manager {
             self.sup.stop(w);
             self.sup.forget(w);
         }
+        self.all_text.remove(&s);
         self.sessions.remove(&s);
     }
 
@@ -1421,6 +1448,12 @@ impl Manager {
                 }
                 TermNotice::Title(title) => self.pending.push(UiEvent::Title { s, title: rj_core::charset::mark_visible(&title, false).into_owned() }),
                 TermNotice::Bell => self.pending.push(UiEvent::Bell { s }),
+                TermNotice::AllText(text) => {
+                    if self.sessions.get(&s).is_some_and(|x| x.spec.protocol.is_terminal()) {
+                        self.all_text.insert(s, text);
+                        self.pending.push(UiEvent::Terminal { s });
+                    }
+                }
             },
             FromWorker::Clipboard(ClipData::Text(text)) => {
                 // Größenlimit des Ziels auch für grafische Sitzungen; protokolliert wird nie der Inhalt.

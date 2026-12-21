@@ -10,7 +10,7 @@ use rj_ui::sessions::UiEvent;
 use rj_update::release::{Source, SourceKind};
 use rj_update::install;
 use rj_update::sign::{self, SIG, SUMS};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use rj_update::{archive, asset_name};
 use serde_json::{json, Value};
 
@@ -140,7 +140,8 @@ fn windows_msi_update_is_verified_before_it_is_offered() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[cfg(not(windows))]
+// Unter Windows und macOS ersetzt sich das Programm nicht selbst (nur Release-Seite, siehe `PAGE_ONLY`).
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn check_and_install_from_the_fixed_source() {
     let dir = tempfile::tempdir().unwrap();

@@ -13,6 +13,8 @@
 #include <QtGui/QFontMetrics>
 #include <QtGui/QIcon>
 #include <QtGui/QResizeEvent>
+#include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
 #include <QtWidgets/QAbstractScrollArea>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QGridLayout>
@@ -104,10 +106,15 @@ public:
 	/// Plakette hinter dem Namen; `kind`: ok, warn, err, off, accent (Darstellung wie die Plaketten des Kerns).
 	void setStatus(const QString& text, const QString& kind = QStringLiteral("ok"))
 	{
-		m_status->setText(text);
 		m_status->setProperty("rjPill", kind);
 		m_status->style()->unpolish(m_status);
 		m_status->style()->polish(m_status);
+		// Die Ränder der Plakette rechnet der Rahmen erst nach diesem Ereignis neu; sonst bliebe sie zu schmal.
+		QEvent change(QEvent::StyleChange);
+		QCoreApplication::sendEvent(m_status, &change);
+		m_status->clear();
+		m_status->setText(text);
+		m_status->updateGeometry();
 		m_status->setVisible(!text.isEmpty());
 	}
 	/// Rechts oben: Adresse bzw. Netz (ohne Port) oder eine Kennzahl; optional mit Symbol davor; Rich Text erlaubt.

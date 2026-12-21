@@ -54,6 +54,15 @@ pub fn is_root() -> bool {
     }
 }
 
+/// Ordner mit den gebauten Hilfsprogrammen (`rj-worker-ssh` usw.), vom Testprogramm aus nach oben gesucht: cargo legt
+/// Testprogramme je nach Version in `deps/` oder tiefer unter `build/` ab.
+pub fn worker_dir() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("Pfad des Testprogramms");
+    let name = format!("rj-worker-ssh{}", std::env::consts::EXE_SUFFIX);
+    let found = exe.ancestors().skip(1).find(|d| d.join(&name).is_file());
+    found.or_else(|| exe.parent()?.parent()).unwrap_or(Path::new(".")).to_path_buf()
+}
+
 pub fn have_program(path: &str) -> bool {
     Path::new(path).exists()
 }

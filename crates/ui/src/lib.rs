@@ -5,6 +5,7 @@
 pub mod adminkeys;
 pub mod alloc;
 pub mod autokeys;
+mod autosave;
 pub mod appearance;
 pub mod keyerrors;
 pub mod keyring;
@@ -24,6 +25,7 @@ pub mod cli;
 pub mod cli_service;
 pub mod https_ticket;
 pub mod host;
+pub mod hostkeys;
 pub mod kdbxbackup;
 pub mod keys;
 pub mod macro_run;

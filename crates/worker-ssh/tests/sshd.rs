@@ -1,5 +1,7 @@
 //! Tests gegen einen lokal gestarteten OpenSSH-Server (Testkit).
 //! Ohne `sshd` oder ohne Root-Rechte werden die Tests mit Hinweis übersprungen.
+//! Nur unter Unix (lokaler sshd, Unix-Dateirechte); unter Windows übersetzt die Datei nicht.
+#![cfg(unix)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

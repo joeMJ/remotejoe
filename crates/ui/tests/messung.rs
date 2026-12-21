@@ -12,8 +12,7 @@ use rj_ipc::*;
 use rj_supervisor::*;
 
 fn worker(name: &str) -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().join(name)
+    rj_testkit::worker_dir().join(name)
 }
 
 fn rss_kib(pid: u32) -> u64 {

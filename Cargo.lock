@@ -1502,9 +1502,9 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -1549,9 +1549,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "elliptic-curve"
-version = "0.14.1"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d65aa39b3a5c1c9c1b745c9a019234bb7a21b77abcb4f4d266d706e2d577d65"
+checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
  "base16ct",
  "crypto-bigint",
@@ -3411,9 +3411,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -4038,7 +4038,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remotejoe-core"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "libc",
  "serde",
@@ -4052,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-files"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-importer"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "quick-xml",
  "remotejoe-core",
@@ -4080,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-ipc"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "libc",
  "memmap2",
@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-kdbx"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -4115,7 +4115,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-mcp"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "remotejoe-core",
  "serde_json",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-plugin-api"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "libloading",
  "remotejoe-core",
@@ -4135,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-proxmox"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -4150,7 +4150,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-snmp"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "remotejoe-core",
  "remotejoe-testkit",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-supervisor"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "libc",
  "remotejoe-ipc",
@@ -4171,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-tasks"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "regex",
  "remotejoe-core",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-testkit"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "des 0.8.1",
  "libc",
@@ -4192,7 +4192,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-tunnel"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "remotejoe-core",
  "remotejoe-testkit",
@@ -4205,7 +4205,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-ui"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -4249,7 +4249,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-update"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4272,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-update-tool"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "remotejoe-plugin-api",
  "remotejoe-update",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-psrp"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -4299,7 +4299,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-rdp"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "base64 0.22.1",
  "bindgen",
@@ -4322,7 +4322,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-ssh"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-vnc"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "remotejoe-worker-web"
-version = "0.1.87"
+version = "0.1.88"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -4841,9 +4841,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -4861,18 +4861,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4881,9 +4881,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -5395,7 +5395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

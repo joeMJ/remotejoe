@@ -383,6 +383,11 @@ impl Vault {
         Ok(())
     }
 
+    /// Zahl der noch nicht gespeicherten Änderungen an Einträgen (angelegt, geändert, gelöscht).
+    pub fn pending_entry_changes(&self) -> usize {
+        self.ops.len()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.index_dirty || !self.ops.is_empty() || self.disk.is_none()
     }

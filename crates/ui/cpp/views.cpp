@@ -10,6 +10,10 @@
 
 #include "remotejoe-ui/src/bridge.cxxqt.h"
 
+#include <utility>
+#include <QtWidgets/QFileDialog>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QDir>
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonDocument>
 #include <vector>
@@ -888,6 +892,24 @@ void TerminalView::refresh()
 				cells[c].clear();
 		m_lineChars.insert(t + r, cells);
 	}
+	// „Alles markieren“: Ist der angeforderte ganze Inhalt eingetroffen, gilt er als Text der Auswahl.
+	if (m_allPending || !m_saveTo.isEmpty())
+	{
+		const QJsonObject all = QJsonDocument::fromJson(m_backend->terminalAllText(m_session).toUtf8()).object();
+		if (all.value(QStringLiteral("ready")).toBool())
+		{
+			if (!m_saveTo.isEmpty())
+				saveText(all.value(QStringLiteral("text")).toString());
+			m_allPending = false;
+			m_allText = all.value(QStringLiteral("text")).toString();
+			if (m_selStart == m_allStart && m_selEnd == m_allEnd)
+			{
+				finishSelection();
+				return;
+			}
+			m_allText.clear();
+		}
+	}
 	update();
 }
 
@@ -1076,6 +1098,9 @@ void TerminalView::mousePressEvent(QMouseEvent* e)
 			m_selEnd = absAt(e->pos());
 		else
 			m_selStart = m_selEnd = absAt(e->pos());
+		// Eine neue Auswahl ersetzt „Alles markieren“; der dafür geholte Text wird nicht mehr gebraucht.
+		m_allPending = false;
+		m_allText.clear();
 		update();
 	}
 	else if (e->button() == Qt::MiddleButton)
@@ -1131,6 +1156,9 @@ QString TerminalView::selectedText()
 {
 	if (m_selStart.x() < 0)
 		return QString();
+	// „Alles markieren“: der ganze Inhalt samt Rücklauf, so wie ihn das Terminal der Sitzung geliefert hat.
+	if (!m_allText.isEmpty() && m_selStart == m_allStart && m_selEnd == m_allEnd)
+		return m_allText;
 	QPoint a = m_selStart, b = m_selEnd;
 	if (b.y() < a.y() || (b.y() == a.y() && b.x() < a.x()))
 		std::swap(a, b);
@@ -1219,9 +1247,38 @@ void TerminalView::selectAll()
 	const int cols = m_snap.value(QStringLiteral("cols")).toInt();
 	if (rows <= 0 || cols <= 0)
 		return;
-	m_selStart = QPoint(0, top());
-	m_selEnd = QPoint(cols - 1, top() + rows - 1);
-	finishSelection();
+	// Ganzer Inhalt: vom Anfang des Rücklaufs bis zur letzten Zeile des Bildschirms, auch wenn zurückgeblättert ist.
+	// Die Ansicht kennt nur die Zeilen, die schon einmal sichtbar waren; den vollständigen Text liefert das Terminal
+	// der Sitzung. Er trifft mit dem nächsten Auffrischen ein (siehe refresh), bis dahin gilt der bekannte Teil.
+	m_selStart = QPoint(0, 0);
+	m_selEnd = QPoint(cols - 1, m_snap.value(QStringLiteral("history")).toInt() + rows - 1);
+	m_allStart = m_selStart;
+	m_allEnd = m_selEnd;
+	m_allText.clear();
+	m_allPending = true;
+	m_backend->requestTerminalAllText(m_session);
+	update();
+}
+
+void TerminalView::saveOutput()
+{
+	const QString name = QStringLiteral("konsole-%1.txt").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HH-mm-ss")));
+	const QString file = QFileDialog::getSaveFileName(this, m_backend->text(QStringLiteral("term.save.title")), QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(name), QStringLiteral("Text (*.txt)"));
+	if (file.isEmpty())
+		return;
+	// Der vollständige Text trifft mit dem nächsten Auffrischen ein (siehe refresh).
+	m_saveTo = file;
+	m_backend->requestTerminalAllText(m_session);
+	update();
+}
+
+void TerminalView::saveText(const QString& text)
+{
+	// Die Programmlogik verdeckt Zugangsdaten und schreibt die Datei.
+	const QJsonObject cmd{ { QStringLiteral("op"), QStringLiteral("terminal_save") }, { QStringLiteral("path"), std::exchange(m_saveTo, QString()) }, { QStringLiteral("text"), text } };
+	const QString error = QJsonDocument::fromJson(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).toUtf8()).object().value(QStringLiteral("error")).toString();
+	if (!error.isEmpty())
+		QTimer::singleShot(0, this, [this, error] { QMessageBox::warning(this, m_backend->text(QStringLiteral("term.save.title")), error); });
 }
 
 /// Zeichen je Spalte einer Zeile des Bildschirms (breite Zeichen belegen zwei Spalten).
@@ -1337,6 +1394,8 @@ void TerminalView::contextMenuEvent(QContextMenuEvent* e)
 	menu.addSeparator();
 	auto* all = menu.addAction(m_backend->text(QStringLiteral("term.menu.selectall")));
 	connect(all, &QAction::triggered, this, [this] { selectAll(); });
+	auto* save = menu.addAction(m_backend->text(QStringLiteral("term.menu.save")));
+	connect(save, &QAction::triggered, this, [this] { saveOutput(); });
 	menu.exec(e->globalPos());
 	e->accept();
 }

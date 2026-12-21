@@ -425,8 +425,9 @@ impl App {
         let ip = self.overview.services.get(&key).and_then(|(_, v)| v["ip"].as_str().map(str::to_string));
         let job_key = key.clone();
         let px = remote::PluginCtx::of(self);
+        let einmal = crate::hostkeys::zugestimmt();
         let job = self.jobs.spawn("Inventar abfragen", move |job| {
-            let res = if windows { remote::ps_inventory(&spec, ip.as_deref()) } else { remote::ssh_inventory(&spec, ssh_port, ip.as_deref(), known, windows_target, &px) };
+            let res = crate::hostkeys::einmal(einmal.as_deref(), || if windows { remote::ps_inventory(&spec, ip.as_deref()) } else { remote::ssh_inventory(&spec, ssh_port, ip.as_deref(), known, windows_target, &px) });
             drop(spec);
             Box::new(move |app: &mut App, cancelled| {
                 app.overview.busy.remove(&job_key);

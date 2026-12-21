@@ -44,7 +44,7 @@ pub const QUELLE_ERWEITERUNGEN: &str = "/erweiterungen/";
 
 /// Releasenotes der Erweiterungen in der Quelle (neben dem Katalog, über die signierten `SHA256SUMS` geprüft) und im
 /// Datenordner (`<Datenordner>/plugins/RELEASENOTES-ERWEITERUNGEN.md`).
-pub const NOTES_FILE: &str = "RELEASENOTES-ERWEITERUNGEN.md";
+pub use rj_update::erweiterungen::NOTES_FILE;
 
 /// Zuletzt geladene Releasenotes der Erweiterungen (Markdown), sonst leer.
 pub fn notes_text() -> String {

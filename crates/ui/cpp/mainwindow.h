@@ -410,6 +410,12 @@ private:
 	QByteArray m_clipHash;
 	QTreeView* m_tree = nullptr;
 	class QSplitter* m_split = nullptr;
+	/// Geänderter Host-Schlüssel einer Hintergrundabfrage: Warnkarten unter den Tabs, eine nach der anderen.
+	void showHostKeyChanged(const QJsonObject& info);
+	void nextHostKey();
+	class QVBoxLayout* m_hostKeys = nullptr;
+	QPointer<class QFrame> m_hostKeyCard;
+	QList<QJsonObject> m_hostKeyQueue;
 	class QLabel* m_emptyLabel = nullptr;
 	class QPushButton* m_emptyButton = nullptr;
 	TitleBar* m_titleBar = nullptr;

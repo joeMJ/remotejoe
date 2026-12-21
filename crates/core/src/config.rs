@@ -485,13 +485,57 @@ impl Config {
         Ok(toml::from_str(text)?)
     }
 
+    /// Speichert die Konfiguration.
+    ///
+    /// - Einträge der vorhandenen Datei, die diese Programmversion nicht kennt (aus einer neueren Version), bleiben
+    ///   erhalten, in jedem Abschnitt. Bekannte Einträge kommen allein aus `self`; ein geleerter Wert kehrt nicht aus
+    ///   der alten Datei zurück.
+    /// - Hat sich am Inhalt nichts geändert, wird nicht geschrieben (auch die Sicherungskopie bleibt, wie sie ist).
+    /// - Beim Schreiben vermerkt die Datei unter [`WRITTEN_BY_KEY`] die Programmversion. Der Vermerk ist nur Auskunft.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = toml::to_string_pretty(self)?;
+        let mut table: toml::Table = toml::from_str(&toml::to_string(self)?)?;
+        // Vorhandene Datei: als Tabelle (alles, was dort steht) und nach dem Einlesen in die Struktur (das, was
+        // diese Version kennt). Ist sie nicht lesbar, gilt wie bisher allein der eigene Stand.
+        let old: Option<toml::Table> = std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|text| {
+            let old: toml::Table = toml::from_str(&text).ok()?;
+            let typed: Config = toml::from_str(&text).ok()?;
+            let known: toml::Table = toml::from_str(&toml::to_string(&typed).ok()?).ok()?;
+            keep_unknown(&mut table, &old, &known);
+            Some(old)
+        });
+        if old.as_ref() == Some(&table) {
+            return Ok(());
+        }
+        table.insert(WRITTEN_BY_KEY.into(), toml::Value::String(crate::schema::PROGRAM_VERSION.into()));
+        let text = toml::to_string_pretty(&table)?;
         crate::fsutil::atomic_write_with_backup(path, text.as_bytes())?;
         Ok(())
+    }
+}
+
+/// Vermerk in der Datei: die Programmversion, die sie zuletzt geschrieben hat (nur Auskunft, keine Sperre).
+pub const WRITTEN_BY_KEY: &str = "written_by";
+
+/// Übernimmt aus `old` nach `own`, was diese Programmversion nicht kennt. `known` ist `old` nach dem Einlesen in die
+/// Struktur und erneutem Schreiben: Was dort fehlt, ginge beim Speichern sonst verloren.
+fn keep_unknown(own: &mut toml::Table, old: &toml::Table, known: &toml::Table) {
+    for (k, v) in old {
+        match (known.get(k), v) {
+            (None, _) => {
+                if !own.contains_key(k) {
+                    own.insert(k.clone(), v.clone());
+                }
+            }
+            (Some(toml::Value::Table(kn)), toml::Value::Table(o)) => {
+                if let Some(toml::Value::Table(ow)) = own.get_mut(k) {
+                    keep_unknown(ow, o, kn);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -545,6 +589,75 @@ mod tests {
         let c = Config::load(&p).unwrap();
         assert_eq!(c.connection.keepalive_secs, 10);
         assert_eq!(c.connection.connect_timeout_secs, 15);
+    }
+
+    #[test]
+    fn unknown_entries_survive_saving_in_every_section() {
+        // Eine neuere Programmversion hat Einträge geschrieben, die diese nicht kennt: oben, in bekannten
+        // Abschnitten und als eigener Abschnitt.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, "neu_oben = 7\n\n[window]\nx = 5\nneu_im_fenster = \"a\"\n\n[connection]\nkeepalive_secs = 10\nneu_verbindung = true\n\n[ganz_neu]\nwert = [1, 2]\n").unwrap();
+        let mut c = Config::load(&p).unwrap();
+        c.connection.keepalive_secs = 20;
+        c.save(&p).unwrap();
+        let t: toml::Table = toml::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(t["neu_oben"].as_integer(), Some(7));
+        assert_eq!(t["window"]["neu_im_fenster"].as_str(), Some("a"));
+        assert_eq!(t["window"]["x"].as_integer(), Some(5));
+        assert_eq!(t["connection"]["neu_verbindung"].as_bool(), Some(true));
+        assert_eq!(t["connection"]["keepalive_secs"].as_integer(), Some(20), "bekannte Werte kommen aus dem Programm");
+        assert_eq!(t["ganz_neu"]["wert"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(t[WRITTEN_BY_KEY].as_str(), Some(crate::schema::PROGRAM_VERSION));
+        // Die Datei bleibt lesbar, der Vermerk stört nicht.
+        assert_eq!(Config::load(&p).unwrap().connection.keepalive_secs, 20);
+    }
+
+    #[test]
+    fn saving_without_change_does_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let c = Config::default();
+        c.save(&p).unwrap();
+        // Gleicher Inhalt, andere Bytes: Bleibt der Kommentar stehen, wurde nicht geschrieben.
+        let marked = std::fs::read_to_string(&p).unwrap() + "# bleibt\n";
+        std::fs::write(&p, &marked).unwrap();
+        c.save(&p).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), marked, "ohne Änderung nicht neu geschrieben");
+        // Eine Änderung schreibt.
+        let mut d = c.clone();
+        d.connection.keepalive_secs += 1;
+        d.save(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("# bleibt"));
+        assert_eq!(Config::load(&p).unwrap(), d);
+    }
+
+    #[test]
+    fn cleared_known_value_does_not_return_from_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let mut c = Config { key_file: Some(dir.path().join("schluessel.key")), ..Config::default() };
+        c.save(&p).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("key_file"));
+        c.key_file = None;
+        c.save(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("key_file"), "geleerter Wert bleibt leer");
+        assert_eq!(Config::load(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn file_without_note_from_an_older_version_stays_readable() {
+        // Datei einer älteren Version: kein Vermerk. Ohne Änderung wird auch keiner nachgetragen.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let old = "[connection]\nkeepalive_secs = 10\n";
+        std::fs::write(&p, old).unwrap();
+        let c = Config::load(&p).unwrap();
+        assert_eq!(c.connection.keepalive_secs, 10);
+        let mut d = c.clone();
+        d.connection.keepalive_secs = 11;
+        d.save(&p).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains(WRITTEN_BY_KEY));
     }
 
     #[test]

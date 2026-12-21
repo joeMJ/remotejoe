@@ -255,6 +255,8 @@ impl TermHost {
                     }
                 }
             }
+            // „Alles markieren“: der ganze Inhalt samt Rücklauf; die Anzeige ändert sich dabei nicht.
+            TermCmd::AllText => out.msgs.push(TermMsg::Event(TermNotice::AllText(self.term.all_text()))),
         }
         out
     }
