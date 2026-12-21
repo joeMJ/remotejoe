@@ -182,10 +182,35 @@ impl Jobs {
         done
     }
 
-    /// Laufende, nicht abgebrochene Aufgaben für die Anzeige.
+    /// Laufende Aufgaben für die Anzeige, laufende zuerst. Abgebrochene bleiben mit `cancelling` stehen, bis sie
+    /// wirklich zu Ende sind – sonst verschwände der Hinweis, während die Arbeit noch läuft (#76).
     pub fn json(&self) -> serde_json::Value {
-        let mut v: Vec<serde_json::Value> = self.list.iter().filter(|j| !j.cancelled).map(|j| json!({ "id": j.id, "label": j.label, "secs": j.started.elapsed().as_secs() })).collect();
-        v.extend(self.ext().list.iter().filter(|j| !j.cancelled).map(|j| json!({ "id": j.id, "label": j.label, "secs": j.started.elapsed().as_secs() })));
-        json!(v)
+        let ext = self.ext();
+        let all = self.list.iter().map(|j| (j.id, &j.label, j.started, j.cancelled)).chain(ext.list.iter().map(|j| (j.id, &j.label, j.started, j.cancelled)));
+        let mut v: Vec<(bool, serde_json::Value)> = all.map(|(id, label, started, cancelled)| (cancelled, json!({ "id": id, "label": label, "secs": started.elapsed().as_secs(), "cancelling": cancelled }))).collect();
+        v.sort_by_key(|(c, _)| *c);
+        json!(v.into_iter().map(|(_, j)| j).collect::<Vec<_>>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #76: Ein abgebrochener Auftrag verschwindet erst aus der Anzeige, wenn er wirklich zu Ende ist; laufende stehen
+    /// vorn.
+    #[test]
+    fn abgebrochener_auftrag_bleibt_bis_zum_ende_sichtbar() {
+        let jobs = Jobs::default();
+        let a = jobs.external().lock().unwrap().begin("Suche");
+        let b = jobs.external().lock().unwrap().begin("Andere");
+        let mut jobs = jobs;
+        assert!(jobs.cancel(a));
+        let v = jobs.json();
+        assert_eq!((v[0]["id"].as_u64(), v[0]["cancelling"].as_bool()), (Some(b), Some(false)), "{v}");
+        assert_eq!((v[1]["id"].as_u64(), v[1]["cancelling"].as_bool()), (Some(a), Some(true)), "{v}");
+        assert!(jobs.ext().cancelled(a));
+        jobs.external().lock().unwrap().end(a);
+        assert_eq!(jobs.json().as_array().unwrap().len(), 1);
     }
 }

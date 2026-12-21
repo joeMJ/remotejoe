@@ -21,13 +21,14 @@ use uuid::Uuid;
 /// 8 (0.1.87) Tastenfolge nach dem Verbinden an VNC-Zielen, 9 (0.1.87) Schritt „Klick“ in der Tastenfolge,
 /// 10 (0.1.87) „Klick“ in Prozent des Bildes, 11 (0.1.88) Angaben von Erweiterungen an Zielen (`Target::extra`),
 /// 12 (0.1.88) Angaben von Erweiterungen an Ordnern und Zielen in neuer Form (Vererbung über Ordnerebenen),
-/// 13 (0.1.88) Angaben von Erweiterungen an Ordnern mit eigenen Vorgabewerten.
-pub const SCHEMA_VERSION: u32 = 13;
+/// 13 (0.1.88) Angaben von Erweiterungen an Ordnern mit eigenen Vorgabewerten, 14 (0.1.89) Vorlagenordner mit den Ordnern
+/// der Erweiterungen (Festlegung des Nutzers).
+pub const SCHEMA_VERSION: u32 = 14;
 /// Programmversion, die [`SCHEMA_VERSION`] eingeführt hat: Mindestversion jeder gespeicherten Datenbank.
-pub const MODEL_MIN_PROGRAM: &str = "0.1.88";
+pub const MODEL_MIN_PROGRAM: &str = "0.1.89";
 /// Fingerabdruck der Typdefinitionen in dieser Datei zur Datenbankversion (Test `data_model_change_requires_a_higher_database_version`
 /// in `schema.rs`): ändert sich das Datenmodell, schlägt der Test fehl, bis die Datenbankversion steigt und der Wert erneuert ist.
-pub const MODEL_FINGERPRINT: (u32, u64) = (13, 0xfb12_7571_49c4_2cd3);
+pub const MODEL_FINGERPRINT: (u32, u64) = (14, 0xfb12_7571_49c4_2cd3);
 /// Bis 0.1.86: Ohne zusätzliche Zugangswege wurde Schema 3 geschrieben, mit Zugangswegen Schema 4. Nur noch für
 /// den Hinweis beim Laden älterer Dateien.
 pub const SCHEMA_VERSION_WITHOUT_WAYS: u32 = 3;

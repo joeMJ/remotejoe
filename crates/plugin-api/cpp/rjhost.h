@@ -101,6 +101,10 @@ struct RjModuleHooks
 	/// Untermenü „Umwandeln“ eines Baumeintrags (Untermenü, Eintrag, Kennung, Ordner); ohne Einträge ausgeblendet.
 	/// Neu ab 0.1.72 – am Ende angefügt, damit ältere Erweiterungen die übrigen Felder unverändert sehen.
 	std::vector<std::function<void(QMenu*, const QModelIndex&, const QString&, bool)>> convertMenu;
+	/// Nach dem Entsperren der Schlüsseldatenbank, wenn der Baum aufgebaut ist und die Hinweise „Erste Schritte“ (falls
+	/// gezeigt) geschlossen sind – z. B. für eine Frage beim Start.
+	/// Neu ab 0.1.89 – am Ende angefügt, damit ältere Erweiterungen die übrigen Felder unverändert sehen.
+	std::vector<std::function<void()>> unlocked;
 };
 
 /// Das Hauptfenster aus Sicht der Erweiterung.

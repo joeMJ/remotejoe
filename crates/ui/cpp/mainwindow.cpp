@@ -1803,6 +1803,8 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 		m_backend->createVault(path, pw, keyFile, makeKey, remember);
 		statusBar()->showMessage(T(m_backend, "status.creating"));
 	});
+	// Abbrechen: Die Fußzeile nennt den Zustand statt weiter „wird entsperrt …“ (#57).
+	connect(m_overlay, &UnlockOverlay::cancelled, this, [this] { statusBar()->showMessage(T(m_backend, "status.unlock.cancelled")); });
 	// Hintergrundaufgaben in der Statuszeile: Fortschritt und Abbruch.
 	m_jobsBox = new QWidget(this);
 	auto* jl = new QHBoxLayout(m_jobsBox);
@@ -1816,7 +1818,8 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	cancelJob->setObjectName(QStringLiteral("cancelJob"));
 	connect(cancelJob, &QPushButton::clicked, this, [this] {
 		const QJsonArray jobs = QJsonDocument::fromJson(edit({ { QStringLiteral("op"), QStringLiteral("jobs") } }).toUtf8()).array();
-		if (!jobs.isEmpty())
+		// Laufende stehen vorn; ein schon abgebrochener wird nicht noch einmal abgebrochen.
+		if (!jobs.isEmpty() && !jobs.first().toObject().value(QStringLiteral("cancelling")).toBool())
 			edit({ { QStringLiteral("op"), QStringLiteral("cancel_job") }, { QStringLiteral("job"), jobs.first().toObject().value(QStringLiteral("id")) } });
 		updateJobs();
 	});
@@ -4960,8 +4963,19 @@ void MainWindow::handleEvents(const QString& json)
 				for (auto* ed : findChildren<PropertiesTab*>())
 					ed->reload();
 				statusBar()->showMessage(T(m_backend, "status.unlocked"), 5000);
-				// Neue bzw. leere Schlüsseldatenbank: Hinweise zum ersten Ziel (nach dem Aufbau des Baums).
-				QTimer::singleShot(500, this, [this] { showFirstHints(); });
+				// Neue bzw. leere Schlüsseldatenbank: Hinweise zum ersten Ziel (nach dem Aufbau des Baums). Die Erweiterungen
+				// kommen nach dem Entsperren erst danach zum Zug – sind die Hinweise offen, erst wenn sie geschlossen sind
+				// (nie eine Frage einer Erweiterung zugleich mit den Hinweisen).
+				QTimer::singleShot(500, this, [this] {
+					auto modules = [this] {
+						for (auto& h : m_modules.unlocked)
+							h();
+					};
+					if (QWidget* hints = showFirstHints())
+						connect(hints, &QObject::destroyed, this, modules);
+					else
+						modules();
+				});
 				// Lizenz aus der Schlüsseldatenbank übernommen: Hinweis mit Neustart (gilt erst danach).
 				licenseNoticeAfterUnlock();
 				// Geteilte Zugangsdaten (z. B. aus früheren Duplikaten): Hinweis mit Verweis auf die Prüfroutine.
@@ -4995,6 +5009,8 @@ void MainWindow::handleEvents(const QString& json)
 				if (!m_overlay->isVisible())
 					showUnlock(false);
 				m_overlay->setBusy(false, e.value(QStringLiteral("reason")).toString());
+				// Die Fußzeile nennt den Zustand statt weiter „wird entsperrt …“ (#57).
+				statusBar()->showMessage(T(m_backend, "status.unlock.failed"));
 			}
 			else if (t == QLatin1String("connect_all_progress"))
 				rebuildTabs(); // weitere Verbindungen gestartet: Tabs (und ihre Rückfragen) sofort zeigen
@@ -5125,7 +5141,11 @@ void MainWindow::updateJobs()
 	if (jobs.isEmpty())
 		return;
 	const QJsonObject first = jobs.first().toObject();
-	QString text = T(m_backend, "jobs.running").arg(first.value(QStringLiteral("label")).toString()).arg(first.value(QStringLiteral("secs")).toInt());
+	// Abgebrochen, aber noch nicht zu Ende: Hinweis bleibt stehen, bis die Arbeit wirklich endet (#76).
+	const bool cancelling = first.value(QStringLiteral("cancelling")).toBool();
+	QString text = T(m_backend, cancelling ? "jobs.cancelling" : "jobs.running").arg(first.value(QStringLiteral("label")).toString()).arg(first.value(QStringLiteral("secs")).toInt());
+	if (auto* b = m_jobsBox->findChild<QPushButton*>(QStringLiteral("cancelJob")))
+		b->setEnabled(!cancelling);
 	if (jobs.size() > 1)
 		text += QStringLiteral(" · ") + T(m_backend, "jobs.more").arg(jobs.size());
 	m_jobsLabel->setText(text);

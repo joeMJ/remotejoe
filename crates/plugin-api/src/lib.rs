@@ -913,6 +913,12 @@ pub trait Plugin: Sync + Send {
     fn login_kinds(&self) -> Vec<(&'static str, &'static str, bool)> {
         Vec::new()
     }
+    /// Ordner, die die Erweiterung im Vorlagenordner braucht: je ein Pfad aus Ordnernamen unterhalb des Vorlagenordners
+    /// (z. B. ein Ordner je Art von Vorlagen). „Vorlagenordner erstellen“ legt sie mit an; vorhandene Ordner gleichen
+    /// Namens bleiben, wie sie sind.
+    fn template_folders(&self) -> Vec<Vec<String>> {
+        Vec::new()
+    }
     /// Geräteart aus dem System-Feld des Inventars.
     fn device_info(&self, _system: &str) -> Option<DeviceInfo> {
         None

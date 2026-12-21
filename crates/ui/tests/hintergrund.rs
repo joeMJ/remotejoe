@@ -87,7 +87,11 @@ fn slow_peer_does_not_block_ui() {
     let c: serde_json::Value = serde_json::from_str(&app.connect(target, None, false, 80, 24)).unwrap();
     let cancelled = c["pending"].as_u64().unwrap();
     assert!(app.edit(&serde_json::json!({ "op": "cancel_job", "job": cancelled }).to_string()).contains("ok"));
-    assert!(!app.jobs.json().to_string().contains(&cancelled.to_string()));
+    // Abgebrochen, aber noch nicht zu Ende: bleibt als „wird abgebrochen“ sichtbar, laufende stehen vorn (#76).
+    let list = app.jobs.json();
+    let pos = list.as_array().unwrap().iter().position(|j| j["id"] == cancelled).expect("noch sichtbar");
+    assert_eq!(list[pos]["cancelling"], true, "{list}");
+    assert_eq!(pos, list.as_array().unwrap().len() - 1, "{list}");
 
     // Bedienbarkeit messen, bis beide Aufgaben fertig sind.
     let mut worst = Duration::ZERO;

@@ -51,6 +51,12 @@ impl App {
         if !self.autosave.due(now) {
             return None;
         }
+        self.save_now(now)
+    }
+
+    /// Sofort speichern, was offen ist (z. B. nach dem Anlegen des Vorlagenordners), sonst wie beim Speichern von
+    /// selbst: Fehlertext oder `None`.
+    pub(crate) fn save_now(&mut self, now: Instant) -> Option<String> {
         self.autosave.clear();
         if !self.has_unsaved_changes() {
             return None;
@@ -124,6 +130,33 @@ mod tests {
         // Auch dann, wenn eine Erweiterung nur etwas abfragt.
         (&mut app as &mut dyn Host).edit(json!({ "op": "logins" })).unwrap();
         assert!(app.autosave_tick(t + Duration::from_secs(3600)).is_none() && app.has_unsaved_changes());
+    }
+
+    /// „Erstellen“ des Vorlagenordners speichert sofort (keine Rückfrage beim Beenden); bei einer fremden Änderung
+    /// der Datei bleibt es offen, und die Antwort nennt den Grund.
+    #[test]
+    fn vorlagenordner_erstellen_speichert_sofort() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, path, key) = app_with_vault(dir.path());
+        app.save_with(None);
+        let r: Value = serde_json::from_str(&app.edit(&json!({ "op": "templates_folder_create" }).to_string())).unwrap();
+        assert!(r["created"].as_u64().unwrap() > 0 && r["saved"] == true && r.get("save_error").is_none(), "{r}");
+        assert!(!app.has_unsaved_changes());
+        assert!(ordner(&Vault::open(&path, key.clone(), IndexStorage::KdbxCustomData).unwrap().index().index).contains(&"Templates".to_string()));
+        // Nichts zu ergänzen: kein Speichern.
+        let r: Value = serde_json::from_str(&app.edit(&json!({ "op": "templates_folder_create" }).to_string())).unwrap();
+        assert!(r["created"] == 0 && r.get("saved").is_none(), "{r}");
+        // Fremde Änderung der Datei: nicht gespeichert, Grund in `save_error`.
+        let dir2 = tempfile::tempdir().unwrap();
+        let (mut app2, path2, key2) = app_with_vault(dir2.path());
+        app2.save_with(None);
+        let mut fremd = Vault::open(&path2, key2, IndexStorage::KdbxCustomData).unwrap();
+        let mut idx = fremd.index().index.clone();
+        idx.root.children.push(rj_core::Node::Folder(rj_core::Folder::new("Fremd")));
+        fremd.set_index(idx).unwrap();
+        fremd.save(None).unwrap();
+        let r: Value = serde_json::from_str(&app2.edit(&json!({ "op": "templates_folder_create" }).to_string())).unwrap();
+        assert!(r["save_error"].as_str().is_some_and(|e| !e.is_empty()) && app2.has_unsaved_changes(), "{r}");
     }
 
     #[test]

@@ -193,6 +193,9 @@ fn migrate_step(from: u32, value: Value) -> Result<Value, SchemaError> {
         // 12 → 13 (0.1.88): Angaben von Erweiterungen an Ordnern tragen eigene Vorgabewerte. Vorhandene Daten bleiben
         // unverändert.
         12 => Ok(value),
+        // 13 → 14 (0.1.89): „Vorlagenordner erstellen“ legt auch die Ordner der Erweiterungen an (Festlegung des Nutzers:
+        // neue Datenbankversion). Vorhandene Daten bleiben unverändert.
+        13 => Ok(value),
         _ => Err(SchemaError::Migration {
             from,
             reason: "keine Migration bekannt".into(),

@@ -966,7 +966,18 @@ impl App {
             // Geänderter Host-Schlüssel einer Hintergrundabfrage: Angaben zu einem Fehlertext; übernehmen.
             "hostkey_question" => Ok(json!({ "frage": crate::hostkeys::frage(c["text"].as_str().unwrap_or_default()) })),
             "hostkey_accept" => crate::hostkeys::uebernehmen(&self.known_hosts_ref(), c["host"].as_str().unwrap_or_default(), c["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(22), c["fingerprint"].as_str().unwrap_or_default()).map(|()| json!({ "ok": true })),
-            "templates_folder_create" => self.templates_folder_create(),
+            // Anlegen gilt als gespeichert (wie Änderungen aus Erweiterungen): sofort speichern; ein Fehler steht in
+            // `save_error`, die Änderungen bleiben dann offen.
+            "templates_folder_create" => self.templates_folder_create().map(|mut r| {
+                if r["created"].as_u64().unwrap_or(0) > 0 {
+                    match self.save_now(std::time::Instant::now()) {
+                        Some(e) => r["save_error"] = json!(e),
+                        None => r["saved"] = json!(!self.has_unsaved_changes()),
+                    }
+                }
+                r
+            }),
+            "templates_folder_info" => Ok(self.templates_folder_info()),
             "ov_field" => self.overview_field(&c),
             "ov_run" => self.overview_run(&c),
             "ov_stop" => {

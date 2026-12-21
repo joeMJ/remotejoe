@@ -681,6 +681,8 @@ public:
 signals:
 	void unlockRequested(const QString& path, const QString& password, const QString& keyFile, bool remember);
 	void createRequested(const QString& path, const QString& password, const QString& keyFile, bool makeKeyFile, bool remember);
+	/// „Abbrechen“ gewählt: Der Dialog ist zu, entsperrt oder angelegt wird nichts.
+	void cancelled();
 
 protected:
 	void paintEvent(QPaintEvent*) override;

@@ -679,6 +679,11 @@ pub fn login_kinds() -> Vec<(&'static str, &'static str, bool)> {
     registered().into_iter().flat_map(|p| p.login_kinds()).collect()
 }
 
+/// Ordner der Erweiterungen im Vorlagenordner (Pfade unterhalb des Vorlagenordners), in Ladereihenfolge.
+pub fn template_folders() -> Vec<Vec<String>> {
+    registered().into_iter().flat_map(|p| p.template_folders()).collect()
+}
+
 pub fn device_info(system: &str) -> Option<DeviceInfo> {
     all().into_iter().find_map(|p| p.device_info(system))
 }

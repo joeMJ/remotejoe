@@ -1,3 +1,9 @@
+## 0.1.89 – Abbrechen mit Rückmeldung, Korrekturen beim Entsperren; neue Datenbankversion
+
+- Wichtig – neue Datenbankversion: Eine Schlüsseldatenbank, die 0.1.89 einmal gespeichert hat, öffnen ältere Fassungen nicht mehr; sie melden, welche Version nötig ist. Bitte alle Rechner zusammen aktualisieren. Erweiterungen müssen zur Datenbankversion passen und werden zusammen mit remotejoe aktualisiert.
+- Entsperren: Nach „Abbrechen“ steht in der Statusleiste „Entsperren abgebrochen“, nach einem fehlgeschlagenen Versuch „Schlüsseldatenbank nicht geöffnet“. Bisher blieb „Schlüsseldatenbank wird entsperrt …“ stehen.
+- Statusleiste: Ein abgebrochener Auftrag bleibt als „… – wird abgebrochen …“ sichtbar, bis er wirklich beendet ist.
+
 ## 0.1.88 – Warnung bei geändertem Hostschlüssel, Sicherheitskorrektur, Ausgaben ohne Zugangsdaten speichern; neue Datenbankversion
 
 - Wichtig – neue Datenbankversion: Eine Schlüsseldatenbank, die 0.1.88 einmal gespeichert hat, öffnen ältere Fassungen nicht mehr; sie melden, welche Version nötig ist. Bitte alle Rechner zusammen aktualisieren. Erweiterungen müssen zur Datenbankversion passen und werden zusammen mit remotejoe aktualisiert.

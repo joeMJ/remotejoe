@@ -3591,7 +3591,10 @@ UnlockOverlay::UnlockOverlay(RjBackend* backend, QWidget* parent)
 	connect(m_ok, &QPushButton::clicked, this, &UnlockOverlay::submit);
 	connect(m_password, &QLineEdit::returnPressed, this, &UnlockOverlay::submit);
 	connect(m_password2, &QLineEdit::returnPressed, this, &UnlockOverlay::submit);
-	connect(m_cancel, &QPushButton::clicked, this, &QWidget::hide);
+	connect(m_cancel, &QPushButton::clicked, this, [this] {
+		hide();
+		emit cancelled();
+	});
 	connect(m_browse, &QPushButton::clicked, this, &UnlockOverlay::browse);
 	connect(m_browseKey, &QPushButton::clicked, this, &UnlockOverlay::browseKeyFile);
 	connect(m_useKey, &QCheckBox::toggled, this, [this](bool on) {

@@ -395,6 +395,7 @@ pub fn plugin_call(p: &dyn Plugin, host: Option<&mut dyn Host>, shared: Option<A
             None => no_host(),
         },
         "login_kinds" => ok(json!(p.login_kinds())),
+        "template_folders" => ok(json!(p.template_folders())),
         "device_info" => ok(p.device_info(&s("system")).map(|d| serde_json::to_value(d).unwrap_or(Value::Null)).unwrap_or(Value::Null)),
         "mcp_tools" => ok(json!(p.mcp_tools())),
         "mcp_actions" => ok(json!(p.mcp_actions())),
@@ -896,6 +897,9 @@ pub mod host {
         fn login_kinds(&self) -> Vec<(&'static str, &'static str, bool)> {
             let v: Vec<(String, String, bool)> = self.get_de(None, "login_kinds", Value::Null);
             v.into_iter().map(|(k, l, n)| (intern(&k), intern(&l), n)).collect()
+        }
+        fn template_folders(&self) -> Vec<Vec<String>> {
+            self.get_de(None, "template_folders", Value::Null)
         }
         fn device_info(&self, system: &str) -> Option<DeviceInfo> {
             serde_json::from_value(self.get(None, "device_info", json!({ "system": system }))).ok()

@@ -14,8 +14,8 @@ Oberste Ebene:
 
 | Feld | Inhalt |
 |---|---|
-| `schema_version` | Datenbankversion (derzeit 13); steigt bei jeder Änderung am Datenmodell |
-| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.88); ein älteres Programm meldet das und öffnet sie nicht |
+| `schema_version` | Datenbankversion (derzeit 14); steigt bei jeder Änderung am Datenmodell |
+| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.89); ein älteres Programm meldet das und öffnet sie nicht |
 | `revision` | Zähler, wird bei jedem Speichern erhöht |
 | `root` | Wurzelordner mit dem ganzen Baum |
 | `tunnels` | Tunneldefinitionen (SSH-Kette, System; ältere WireGuard-Einträge bleiben lesbar, ohne Funktion) |
@@ -56,8 +56,8 @@ Beispiel (gekürzt, erfundene Daten):
 
 ```json
 {
-  "schema_version": 13,
-  "min_program": "0.1.88",
+  "schema_version": 14,
+  "min_program": "0.1.89",
   "revision": 7,
   "root": {
     "id": "6f1c0000-0000-4000-8000-000000000000",
@@ -186,8 +186,9 @@ nächsten Speichern im neuen Format geschrieben.
 - Ältere Versionen werden beim Laden schrittweise migriert (1 → 2: Einstellungen in `settings`, Verweise
   als Objekt statt bloßer UUID; 2 → 3: Vorlagen, Favoriten; 3 → 4: Zugangswege; 4 → 5: Zugangsdaten an
   Zugangswegen; 5 → 6: Mindestversion in jeder Datei; 6 → 7: Bildeinstellungen an VNC-Zielen; 7 → 8: Tastenfolge
-  an VNC-Zielen; 8 → 9: Schritt „Klick“ in der Tastenfolge; 9 → 10: „Klick“ in Prozent – jeweils ohne Änderung
-  vorhandener Daten).
+  an VNC-Zielen; 8 → 9: Schritt „Klick“ in der Tastenfolge; 9 → 10: „Klick“ in Prozent; 10 → 11 bis 12 → 13:
+  Angaben von Erweiterungen an Zielen und Ordnern; 13 → 14: Vorlagenordner mit den Ordnern der Erweiterungen –
+  jeweils ohne Änderung vorhandener Daten).
 - Ist die Version neuer als die des Programms und fehlt `min_program` (Dateien bis 0.1.86), wird der Index
   nachsichtig gelesen (unbekannte Felder werden übergangen) und **schreibgeschützt** geöffnet.
 
