@@ -34,9 +34,12 @@ pub struct UpdateState {
     /// Windows: zuletzt gefundene neuere Version (Angaben für den Tab).
     found_page: Option<Value>,
     /// Windows: geladene und geprüfte MSI (Pfad, Version), bereit zur Installation.
+    #[cfg(windows)]
     ready: Option<(PathBuf, String)>,
     /// Windows: bisher geladene Bytes der MSI (Fortschrittsanzeige) und erwartete Größe.
+    #[cfg(windows)]
     progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(windows)]
     total: u64,
     /// Windows, nur Tests: Installation über die MSI annehmen bzw. ausschließen (sonst nach dem Programmordner).
     pub msi_override: Option<bool>,

@@ -237,6 +237,7 @@ void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon)
 	if (m_notesSave->isEnabled() && !m_subject.isEmpty())
 		saveNotes(); // Ungespeicherte Notiz des vorherigen Ziels nicht verlieren.
 	m_subject = subject;
+	m_services = QJsonObject();
 	m_head->setIcon(icon);
 	m_output->clear();
 	m_output->hide();
@@ -290,6 +291,15 @@ void OverviewTab::refreshInventorySwitch()
 		renderWays(r);
 		for (RjOverviewPart* p : m_parts)
 			p->overviewLoaded(r, r.value(QStringLiteral("guest")).toBool());
+		// Adresse, Protokoll oder Port in den Einstellungen geändert: Kopfkarte nachziehen und die Dienste neu prüfen.
+		if (const QString now = servicesFor(r); now != m_servicesFor)
+		{
+			m_servicesFor = now;
+			m_head->setAddress(r.value(QStringLiteral("address")).toString());
+			m_subBase = r.value(QStringLiteral("sub")).toString();
+			updateSub();
+			probe(true);
+		}
 	}
 	else if (!m_subject.contains(QStringLiteral("hv")))
 	{
@@ -322,6 +332,23 @@ QString OverviewTab::fieldLabel(const QString& key) const
 	return m_backend->text(QStringLiteral("ov.field.") + key);
 }
 
+QString OverviewTab::servicesFor(const QJsonObject& r)
+{
+	if (r.value(QStringLiteral("guest")).toBool())
+		return QString();
+	return r.value(QStringLiteral("address")).toString() + QLatin1Char('\n') + r.value(QStringLiteral("sub")).toString();
+}
+
+void OverviewTab::refresh()
+{
+	if (m_subject.isEmpty())
+		return;
+	const QString before = m_servicesFor;
+	load();
+	if (m_servicesFor != before)
+		probe(true);
+}
+
 void OverviewTab::load()
 {
 	const QJsonObject r = call({ { QStringLiteral("op"), QStringLiteral("overview") } });
@@ -341,7 +368,9 @@ void OverviewTab::load()
 	renderWays(r);
 	m_notesCard->setVisible(!guest);
 	emit titleChanged();
-	renderServices(r.value(QStringLiteral("services")));
+	m_servicesFor = servicesFor(r);
+	const QJsonValue services = r.value(QStringLiteral("services"));
+	renderServices(services.isObject() || r.value(QStringLiteral("busy")).toBool() || m_services.isEmpty() ? services : QJsonValue(m_services));
 	m_deviceClass = r.value(QStringLiteral("device_class")).toString();
 	// Kachelanordnung einer Erweiterung: `tiles` = { "keys": [vier Feldnamen], "values": { Feld: { value, source } } }.
 	{
@@ -451,6 +480,7 @@ void OverviewTab::renderServices(const QJsonValue& s)
 		return;
 	}
 	const QJsonObject o = s.toObject();
+	m_services = o;
 	if (o.contains(QStringLiteral("error")))
 	{
 		m_servicesInfo->setText(o.value(QStringLiteral("error")).toString());

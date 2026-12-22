@@ -16,6 +16,7 @@ RjHostBackend* PropertiesTab::hostBackend() const
 	return rjHostBackend(m_backend);
 }
 #include "views.h"
+#include "mainwindow.h"
 
 #include "remotejoe-ui/src/bridge.cxxqt.h"
 
@@ -280,7 +281,9 @@ void ActionBar::place()
 	if (!m_host)
 		return;
 	setGeometry(m_host->rect());
-	const int w = qMin(440, qMax(260, width() - 40));
+	// Breite 440, bei langen Knopftexten so viel mehr, dass kein Text abgeschnitten wird.
+	const QMargins cm = m_card->layout()->contentsMargins();
+	const int w = qMin(qMax(440, m_row->sizeHint().width() + cm.left() + cm.right()), qMax(260, width() - 40));
 	m_card->setFixedWidth(w);
 	m_card->adjustSize();
 	// Umbrechender Text: Höhe bei der tatsächlichen Breite (sizeHint rechnet mit einer anderen Breite und schneidet ab).
@@ -5044,6 +5047,13 @@ void LoginTab::load(const QString& folder)
 		m_name->setFocus();
 }
 
+void LoginTab::setName(const QString& name)
+{
+	m_name->setText(name);
+	m_headTitle->setText(name);
+	emit titleChanged();
+}
+
 void LoginTab::save()
 {
 	QJsonObject cmd{ { QStringLiteral("op"), QStringLiteral("login_save") }, { QStringLiteral("name"), m_name->text() },
@@ -5424,18 +5434,18 @@ UpdateTab::UpdateTab(RjBackend* backend, QWidget* parent)
 			return;
 		}
 		// Erst schließen (fragt bei ungespeicherten Änderungen nach); bei „Abbrechen“ bleibt alles, wie es ist.
-		if (QWidget* w = window(); w && !w->close())
-			return;
-		// Neue Fassung starten; sie wartet, bis diese Instanz ihre Sperre freigibt.
-		QProcess p;
-		p.setProgram(m_program);
-		auto env = QProcessEnvironment::systemEnvironment();
-		env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
-		p.setProcessEnvironment(env);
-		if (p.startDetached())
-			qApp->quit();
-		else
-			logState(m_backend->text(QStringLiteral("update.restart.failed")));
+		MainWindow::closeWindowThen(this, [self = QPointer<UpdateTab>(this), program = m_program] {
+			// Neue Fassung starten; sie wartet, bis diese Instanz ihre Sperre freigibt.
+			QProcess p;
+			p.setProgram(program);
+			auto env = QProcessEnvironment::systemEnvironment();
+			env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
+			p.setProcessEnvironment(env);
+			if (p.startDetached())
+				qApp->quit();
+			else if (self)
+				self->logState(self->m_backend->text(QStringLiteral("update.restart.failed")));
+		});
 	});
 	refresh();
 }
@@ -5574,19 +5584,19 @@ void UpdateTab::apply()
 	auto go = [this] {
 		// Erst schließen (fragt bei ungespeicherten Änderungen nach), dann den Hilfsprozess starten: Er installiert,
 		// sobald remotejoe beendet ist. Bei „Abbrechen“ bleibt alles, wie es ist.
-		QWidget* w = window();
-		if (w && !w->close())
-			return;
-		const QJsonObject r = QJsonDocument::fromJson(m_backend->edit(QStringLiteral("{\"op\":\"update_apply\",\"confirm\":true}")).toUtf8()).object();
-		if (r.value(QStringLiteral("state")).toString() == QLatin1String("applying"))
-		{
-			qApp->quit();
-			return;
-		}
-		// Nicht startbar: Fenster wieder zeigen, Grund nennen.
-		if (w)
-			w->show();
-		logState(m_backend->text(QStringLiteral("update.error")).arg(r.value(QStringLiteral("error")).toString()));
+		MainWindow::closeWindowThen(this, [self = QPointer<UpdateTab>(this), backend = m_backend, w = QPointer<QWidget>(window())] {
+			const QJsonObject r = QJsonDocument::fromJson(backend->edit(QStringLiteral("{\"op\":\"update_apply\",\"confirm\":true}")).toUtf8()).object();
+			if (r.value(QStringLiteral("state")).toString() == QLatin1String("applying"))
+			{
+				qApp->quit();
+				return;
+			}
+			// Nicht startbar: Fenster wieder zeigen, Grund nennen.
+			if (w)
+				w->show();
+			if (self)
+				self->logState(backend->text(QStringLiteral("update.error")).arg(r.value(QStringLiteral("error")).toString()));
+		});
 	};
 	// Windows Installer beschäftigt (eine andere Installation läuft): warten und dann selbst starten, höchstens
 	// so lange wie der Hilfsprozess (msi.rs, WAIT_MINUTES); „Nicht warten“ bricht ab.

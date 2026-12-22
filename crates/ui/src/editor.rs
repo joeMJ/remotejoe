@@ -521,6 +521,13 @@ impl App {
         Ok(json!({ "id": id }))
     }
 
+    /// Anmeldeobjekt umbenennen: nur der Name (und der Titel seines Eintrags), Ordner, Benutzername und Kennwort bleiben.
+    fn login_rename(&mut self, c: &Value) -> Result<Value, String> {
+        let l = id_of(c, "id").and_then(|id| self.index.login(id)).ok_or("Anmeldung fehlt")?;
+        let cmd = json!({ "id": l.id, "folder": l.folder, "name": str_of(c, "name").unwrap_or_default() });
+        self.login_save(&cmd)
+    }
+
     fn credential_section(&self, id: Uuid, is_target: bool) -> Value {
         let mode = credential_mode(&self.index, id).unwrap_or(CredentialMode::Inherit);
         let mut c = match &mode {
@@ -691,6 +698,7 @@ impl App {
                 edit::reorder(idx, id, c.get("delta").and_then(Value::as_i64).unwrap_or(0) as i32).map(|_| json!({ "ok": true }))
             }),
             "duplicate" => self.op_duplicate(&c),
+            "rename" if id_of(&c, "id").is_some_and(|id| self.index.login(id).is_some()) => self.login_rename(&c),
             "rename" => self.simple("Umbenennen", |idx| {
                 let id = id_of(&c, "id").ok_or(EditError::NotFound)?;
                 edit::rename(idx, id, str_of(&c, "name").unwrap_or_default()).map(|_| json!({ "ok": true }))
@@ -1281,7 +1289,7 @@ impl App {
         };
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::new();
-        let mut push = |m: &rj_core::MacroDef, group: &str, origin: String, out: &mut Vec<Value>, seen: &mut std::collections::BTreeSet<Uuid>| {
+        let push = |m: &rj_core::MacroDef, group: &str, origin: String, out: &mut Vec<Value>, seen: &mut std::collections::BTreeSet<Uuid>| {
             if seen.insert(m.id) {
                 out.push(json!({ "id": m.id, "name": m.name, "origin": origin, "group": group, "tags": m.tags, "steps": m.steps.len(), "fits": m.fits(session, device) }));
             }
@@ -3506,6 +3514,13 @@ pub(crate) mod tests {
         cmd(&mut app, json!({ "op": "login_save", "id": lid, "name": "Switch-Admin", "folder": f, "username": "admin2", "password": "geheim-2" }));
         assert_eq!((creds(&app).username.as_str(), creds(&app).password.as_str()), ("admin2", Some("geheim-2")));
         assert_eq!(cmd(&mut app, json!({ "op": "logins" }))["logins"][0]["used"], 1);
+        // Umbenennen (F2 im Baum): Ordner, Benutzer und Kennwort bleiben; ohne Namen ein Fehler ohne Änderung.
+        assert!(cmd(&mut app, json!({ "op": "rename", "id": lid, "name": "Switch neu" }))["error"].is_null());
+        let l = cmd(&mut app, json!({ "op": "logins" }))["logins"][0].clone();
+        assert_eq!((l["id"].as_str(), l["name"].as_str(), l["folder"].as_str()), (Some(lid.as_str()), Some("Switch neu"), Some(f.as_str())));
+        assert_eq!((creds(&app).username.as_str(), creds(&app).password.as_str()), ("admin2", Some("geheim-2")));
+        assert!(cmd(&mut app, json!({ "op": "rename", "id": lid, "name": " " }))["error"].is_string());
+        assert_eq!(cmd(&mut app, json!({ "op": "logins" }))["logins"][0]["name"], "Switch neu");
         // Löschen: das Ziel behält die Zugangsdaten.
         assert_eq!(cmd(&mut app, json!({ "op": "login_delete", "id": lid }))["ok"], true);
         assert!(app.index.logins.is_empty());

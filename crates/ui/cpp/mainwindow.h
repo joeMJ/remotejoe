@@ -214,6 +214,11 @@ public:
 public slots:
 	/// Tab „Neuigkeiten“ (Releasenotes, neueste oben).
 	void openNews(bool ext = false);
+	/// Fenster schließen und danach `then` ausführen. Bei ungespeicherten Änderungen fragt zuerst ein Popup; `then`
+	/// läuft erst nach der Antwort und nur, wenn wirklich geschlossen wird.
+	void closeThen(std::function<void()> then);
+	/// Wie [`closeThen`] für das Fenster eines Widgets (Tabs kennen das Hauptfenster nicht).
+	static void closeWindowThen(QWidget* w, std::function<void()> then);
 
 protected:
 	void paintEvent(QPaintEvent*) override;
@@ -250,9 +255,16 @@ public:
 	void pluginStartGuard();
 private:
 	QFrame* m_safeModeNotice = nullptr;
-	/// remotejoe beenden und neu starten (wie nach einem Update); false, wenn das Fenster nicht schließt oder der
-	/// Start scheitert.
-	bool restartProgram();
+	/// Popup „Ungespeicherte Änderungen“ beim Beenden (siehe closeEvent).
+	void askUnsaved();
+	/// Das Popup ist offen und wartet auf die Antwort.
+	bool m_closeAsking = false;
+	/// Antwort liegt vor: das nächste closeEvent fragt nicht noch einmal.
+	bool m_closeDecided = false;
+	std::function<void()> m_closeThen;
+	/// remotejoe beenden und neu starten (wie nach einem Update); `failed`, wenn der Start scheitert. Bricht der
+	/// Anwender das Beenden ab, geschieht nichts.
+	void restartProgram(std::function<void()> failed);
 #endif
 
 public:

@@ -150,12 +150,7 @@ impl App {
     }
 
     /// Zugangsschein für ein Ziel: SSH mit den Zugangsdaten des Ziels bzw. seines SSH-Wegs; Adresse aus der
-    /// Dienstprüfung, falls abweichend.
-    pub(crate) fn cli_ticket_for_target(&self, id: Uuid) -> Result<CliTicket, String> {
-        self.cli_ticket_for_target_at(id, None, None)
-    }
-
-    /// Wie [`cli_ticket_for_target`](Self::cli_ticket_for_target), wahlweise für eine andere Adresse und einen anderen Port.
+    /// Dienstprüfung, falls abweichend. Wahlweise für eine andere Adresse und einen anderen Port.
     pub(crate) fn cli_ticket_for_target_at(&self, id: Uuid, host: Option<&str>, port: Option<u16>) -> Result<CliTicket, String> {
         let t = self.target(id).cloned().ok_or("Ziel nicht gefunden")?;
         let (view, r) = self.inventory_view(&t)?;

@@ -545,7 +545,6 @@
   "kdbx.format41.ok": "Verstanden",
   "close.save.failed": "Nicht beendet. %1. Die Änderungen sind noch offen: Ursache beheben und über Datei → Speichern speichern, oder beim Beenden „Verwerfen und beenden“ wählen.",
   "close.unsaved.discard": "Verwerfen und beenden",
-  "close.unsaved.cancel": "Abbrechen",
   "term.menu.copy": "Kopieren",
   "term.menu.paste": "Einfügen",
   "term.menu.selectall": "Alles auswählen",

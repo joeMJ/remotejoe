@@ -208,6 +208,17 @@ pub fn licensed_ids() -> Vec<String> {
     crate::license::module_ids()
 }
 
+/// Kennt remotejoe die Erweiterung `id`: geladen, installiert oder im Katalog der Quelle genannt? Eine Lizenz kann
+/// überholte Kennungen nennen; sie werden weder angezeigt noch in der Quelle gesucht. Ohne Katalog (noch nie geladen)
+/// zählt jede Kennung.
+pub fn bekannt(id: &str) -> bool {
+    bekannt_aus(id, &katalog().ids(), |id| is_loaded(id) || crate::plugins::modules().iter().any(|m| m.id == id) || installed_manifest(id).is_some())
+}
+
+fn bekannt_aus(id: &str, katalog: &[String], vorhanden: impl Fn(&str) -> bool) -> bool {
+    katalog.is_empty() || katalog.iter().any(|k| k == id) || vorhanden(id)
+}
+
 /// Wer den Abgleich mit der Quelle angestoßen hat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyncAnlass {
@@ -456,9 +467,11 @@ impl App {
         (ok, bad)
     }
 
-    /// Erweiterungen, die dieser Abgleich holen soll; beim Start nur fehlende bzw. nicht geladene.
+    /// Erweiterungen, die dieser Abgleich holen soll: ohne überholte Kennungen der Lizenz (siehe [`bekannt`]), beim
+    /// Start nur fehlende bzw. nicht geladene.
     fn kandidaten(ids: &[String], anlass: SyncAnlass) -> (Vec<String>, Vec<(String, String)>) {
         let (mut ok, bad) = App::fetch_candidates(ids);
+        ok.retain(|id| bekannt(id));
         if anlass == SyncAnlass::Start {
             let pending = pending_ids();
             ok.retain(|id| !is_loaded(id) && !pending.contains(id));
@@ -664,6 +677,16 @@ mod tests {
         assert_eq!(quelle_dir("kind", "windows-x86_64").unwrap(), "/erweiterungen/kind/windows/");
         assert_eq!(quelle_dir("basis", "linux-x86_64").unwrap(), "/erweiterungen/basis/ubuntu2604/");
         assert!(quelle_dir("basis", "freebsd").is_err());
+    }
+
+    /// Überholte Kennungen aus der Lizenz zählen nicht; Geladenes, Installiertes und der Katalog schon.
+    #[test]
+    fn outdated_ids_are_unknown() {
+        let k = vec!["basis".to_string(), "netz".into()];
+        assert!(bekannt_aus("netz", &k, |_| false), "im Katalog");
+        assert!(bekannt_aus("eigen", &k, |id| id == "eigen"), "geladen oder installiert, nicht im Katalog");
+        assert!(!bekannt_aus("alt", &k, |id| id == "eigen"), "überholt");
+        assert!(bekannt_aus("alt", &[], |_| false), "ohne Katalog wie bisher");
     }
 
     fn neu(v: &str) -> Geladen {

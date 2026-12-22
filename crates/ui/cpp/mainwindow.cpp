@@ -5953,19 +5953,52 @@ void MainWindow::updateNotice()
 	m_noticeLabel->setToolTip(text);
 }
 
-void MainWindow::closeEvent(QCloseEvent* e)
+void MainWindow::closeThen(std::function<void()> then)
 {
-	// Ungespeicherte Änderungen (zum Beispiel ein Import) gehen sonst beim Beenden verloren.
-	if (m_backend->hasUnsavedChanges())
+	m_closeThen = then;
+	if (close())
 	{
-		QMessageBox box(QMessageBox::Warning, T(m_backend, "close.unsaved.title"), T(m_backend, "close.unsaved.text"),
-		                QMessageBox::NoButton, this);
-		auto* save = box.addButton(T(m_backend, "close.unsaved.save"), QMessageBox::AcceptRole);
-		auto* discard = box.addButton(T(m_backend, "close.unsaved.discard"), QMessageBox::DestructiveRole);
-		box.addButton(T(m_backend, "close.unsaved.cancel"), QMessageBox::RejectRole);
-		box.setDefaultButton(save);
-		box.exec();
-		if (box.clickedButton() == save)
+		m_closeThen = nullptr;
+		then();
+	}
+	else if (!m_closeAsking)
+		m_closeThen = nullptr;
+}
+
+void MainWindow::closeWindowThen(QWidget* w, std::function<void()> then)
+{
+	QWidget* top = w ? w->window() : nullptr;
+	if (auto* m = qobject_cast<MainWindow*>(top))
+		m->closeThen(std::move(then));
+	else if (!top || top->close())
+		then();
+}
+
+void MainWindow::askUnsaved()
+{
+	// Beenden aus der Taskleiste oder einem abgerissenen Fenster: das Popup muss zu sehen sein.
+	if (isMinimized())
+		setWindowState(windowState() & ~Qt::WindowMinimized);
+	raise();
+	activateWindow();
+	if (m_closeAsking)
+		return;
+	m_closeAsking = true;
+	// Der Anwender hat das Beenden selbst ausgelöst: Enter und Esc gelten dem Popup, auch wenn der Fokus in einer
+	// Sitzung lag (dort nähme sich ein Popup den Fokus sonst nicht). Nach „Abbrechen“ bekommt sie ihn zurück.
+	const QPointer<QWidget> before = QApplication::focusWidget();
+	m_tree->setFocus();
+	const QString text = T(m_backend, "close.unsaved.title") + QStringLiteral(". ") + T(m_backend, "close.unsaved.text");
+	m_bar->ask(text, { T(m_backend, "close.unsaved.save"), T(m_backend, "close.unsaved.discard") }, [this, before](int i) {
+		m_closeAsking = false;
+		const auto then = std::exchange(m_closeThen, nullptr);
+		if (i < 0)
+		{
+			if (before)
+				before->setFocus();
+			return;
+		}
+		if (i == 0)
 		{
 			const QString r = m_backend->save();
 			if (r.startsWith(QStringLiteral("Speichern fehlgeschlagen")))
@@ -5973,15 +6006,26 @@ void MainWindow::closeEvent(QCloseEvent* e)
 				// Nicht still stehen bleiben (#77): Popup mit dem Grund, die Statusleiste sagt dasselbe.
 				statusBar()->showMessage(r, 10000);
 				m_bar->inform(T(m_backend, "close.save.failed").arg(r), true);
-				e->ignore();
 				return;
 			}
 		}
-		else if (box.clickedButton() != discard)
-		{
-			e->ignore();
-			return;
-		}
+		m_closeDecided = true;
+		const bool closed = close();
+		m_closeDecided = false;
+		if (closed && then)
+			then();
+	}, true);
+}
+
+void MainWindow::closeEvent(QCloseEvent* e)
+{
+	// Ungespeicherte Änderungen (zum Beispiel ein Import) gehen sonst beim Beenden verloren: erst fragen. Das Popup
+	// antwortet später, deshalb bleibt das Fenster zunächst offen; askUnsaved() schließt es nach der Antwort.
+	if (!m_closeDecided && m_backend->hasUnsavedChanges())
+	{
+		e->ignore();
+		askUnsaved();
+		return;
 	}
 	// Eine Sicherung im Hintergrund (z. B. auf ein NAS) nicht abschneiden: höchstens 10 s warten.
 	if (parseObject(edit({ { QStringLiteral("op"), QStringLiteral("backup_status") } })).value(QStringLiteral("busy")).toBool())
@@ -6443,9 +6487,24 @@ void MainWindow::renameSelected()
 	const QString id = currentId();
 	if (id.isEmpty())
 		return;
-	const QString name = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("editor") }, { QStringLiteral("id"), id } })).value(QStringLiteral("name")).toString();
-	m_bar->prompt(T(m_backend, "bar.rename").arg(m_tree->currentIndex().data().toString()), name, [this, id](const QString& n) {
-		showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("rename") }, { QStringLiteral("id"), id }, { QStringLiteral("name"), n } })));
+	const bool login = m_tree->currentIndex().data(RoleLogin).toBool();
+	QString name;
+	if (login)
+	{
+		// Anmeldeobjekt: kein Knoten des Baums, der Name steht in der Anmeldeliste.
+		for (const QJsonValue& v : parseObject(edit({ { QStringLiteral("op"), QStringLiteral("logins") } })).value(QStringLiteral("logins")).toArray())
+			if (v.toObject().value(QStringLiteral("id")).toString() == id)
+				name = v.toObject().value(QStringLiteral("name")).toString();
+	}
+	else
+		name = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("editor") }, { QStringLiteral("id"), id } })).value(QStringLiteral("name")).toString();
+	m_bar->prompt(T(m_backend, "bar.rename").arg(m_tree->currentIndex().data().toString()), name, [this, id, login](const QString& n) {
+		const QJsonObject r = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("rename") }, { QStringLiteral("id"), id }, { QStringLiteral("name"), n } }));
+		showEditResult(r);
+		if (login && !r.contains(QStringLiteral("error")))
+			for (auto* t : findChildren<LoginTab*>())
+				if (t->loginId() == id)
+					t->setName(n.trimmed());
 		selectId(id);
 		m_tree->setFocus();
 	}, T(m_backend, "popup.title.rename"));

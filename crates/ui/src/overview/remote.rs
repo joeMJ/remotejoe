@@ -477,6 +477,8 @@ fn cursor_breaks(seg: &str) -> String {
     out
 }
 
+/// Wie [`command_done`], mit eigenem Stil der Befehlszeile.
+#[cfg(test)]
 fn command_done_with(seg: &str, cmd: &str, style: &ShellStyle) -> Option<String> {
     command_done_learned(seg, cmd, style, None)
 }
@@ -487,7 +489,7 @@ fn prompt_line(line: &str, style: &ShellStyle, learned: Option<&str>) -> bool {
     is_prompt_with(line, style) || learned.is_some_and(|b| crate::cli::prompt_with(line, Some(b)))
 }
 
-/// Wie [`command_done_with`], mit dem zu Beginn gelernten Gerätenamen.
+/// Ausgabe eines Befehls fertig (siehe [`command_done_lines`])? `learned`: der zu Beginn gelernte Gerätename.
 fn command_done_learned(seg: &str, cmd: &str, style: &ShellStyle, learned: Option<&str>) -> Option<String> {
     // Rückfall nur, wenn die Zeilen selbst nichts ergeben: Cursor-Setzen als Zeilenumbruch (Pseudokonsole).
     command_done_lines(seg, cmd, style, learned).or_else(|| if seg.contains("\u{1b}[") { command_done_lines(&cursor_breaks(seg), cmd, style, learned) } else { None })

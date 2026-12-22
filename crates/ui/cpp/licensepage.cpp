@@ -373,17 +373,17 @@ void SettingsTab::fillLicensePage()
 		pendingText->setText(T("settings.license.restart.removed"));
 	pending->setVisible(j.value(QStringLiteral("neustart")).toBool() || j.value(QStringLiteral("erweiterung_wartet")).toBool() || anyInstalledResult || removed);
 	connect(restart, &QPushButton::clicked, this, [this, pendingText, T] {
-		if (QWidget* top = window(); top && !top->close())
-			return;
-		QProcess p;
-		p.setProgram(QCoreApplication::applicationFilePath());
-		auto env = QProcessEnvironment::systemEnvironment();
-		env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
-		p.setProcessEnvironment(env);
-		if (p.startDetached())
-			qApp->quit();
-		else
-			pendingText->setText(T("settings.license.restart.failed"));
+		MainWindow::closeWindowThen(this, [label = QPointer<QLabel>(pendingText), text = T("settings.license.restart.failed")] {
+			QProcess p;
+			p.setProgram(QCoreApplication::applicationFilePath());
+			auto env = QProcessEnvironment::systemEnvironment();
+			env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
+			p.setProcessEnvironment(env);
+			if (p.startDetached())
+				qApp->quit();
+			else if (label)
+				label->setText(text);
+		});
 	});
 	v->addWidget(pending);
 
@@ -596,24 +596,23 @@ void MainWindow::licenseNoticeAfterUnlock()
 	lay->addWidget(restart);
 	statusBar()->addPermanentWidget(m_licenseNotice, 1);
 	connect(restart, &QPushButton::clicked, this, [this, text] {
-		if (!restartProgram())
-			text->setText(T(m_backend, "settings.license.restart.failed"));
+		restartProgram([this, text] { text->setText(T(m_backend, "settings.license.restart.failed")); });
 	});
 }
 
-bool MainWindow::restartProgram()
+void MainWindow::restartProgram(std::function<void()> failed)
 {
-	if (!close())
-		return false;
-	QProcess p;
-	p.setProgram(QCoreApplication::applicationFilePath());
-	auto env = QProcessEnvironment::systemEnvironment();
-	env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
-	p.setProcessEnvironment(env);
-	if (!p.startDetached())
-		return false;
-	qApp->quit();
-	return true;
+	closeThen([failed] {
+		QProcess p;
+		p.setProgram(QCoreApplication::applicationFilePath());
+		auto env = QProcessEnvironment::systemEnvironment();
+		env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
+		p.setProcessEnvironment(env);
+		if (p.startDetached())
+			qApp->quit();
+		else
+			failed();
+	});
 }
 
 void MainWindow::pluginStartGuard()
@@ -652,8 +651,7 @@ void MainWindow::pluginStartGuard()
 	statusBar()->addPermanentWidget(m_safeModeNotice, 1);
 	qWarning("remotejoe: %s", qPrintable(msg));
 	connect(restart, &QPushButton::clicked, this, [this, text] {
-		if (!restartProgram())
-			text->setText(T(m_backend, "settings.license.restart.failed"));
+		restartProgram([this, text] { text->setText(T(m_backend, "settings.license.restart.failed")); });
 	});
 	connect(update, &QPushButton::clicked, this, [this] { openSettings(QStringLiteral("updates_ext")); });
 }
@@ -830,17 +828,17 @@ void SettingsTab::fillExtensionsPage(const QJsonObject& j, const QJsonObject& l,
 	restartBtn->setObjectName(QStringLiteral("pluginsRestart"));
 	restartBtn->setToolTip(T("settings.license.restart.button.tip"));
 	connect(restartBtn, &QPushButton::clicked, this, [this, T] {
-		if (QWidget* top = window(); top && !top->close())
-			return;
-		QProcess p;
-		p.setProgram(QCoreApplication::applicationFilePath());
-		auto env = QProcessEnvironment::systemEnvironment();
-		env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
-		p.setProcessEnvironment(env);
-		if (p.startDetached())
-			qApp->quit();
-		else
-			extLog(T("settings.license.restart.failed"));
+		MainWindow::closeWindowThen(this, [self = QPointer<SettingsTab>(this), text = T("settings.license.restart.failed")] {
+			QProcess p;
+			p.setProgram(QCoreApplication::applicationFilePath());
+			auto env = QProcessEnvironment::systemEnvironment();
+			env.insert(QStringLiteral("RJ_RESTART_WAIT"), QStringLiteral("1"));
+			p.setProcessEnvironment(env);
+			if (p.startDetached())
+				qApp->quit();
+			else if (self)
+				self->extLog(text);
+		});
 	});
 	urow->addWidget(restartBtn);
 	v->addLayout(urow);

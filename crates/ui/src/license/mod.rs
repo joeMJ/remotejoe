@@ -67,7 +67,6 @@ fn name_of(id: &str) -> String {
     crate::plugin_fetch::katalog().name_of(id).unwrap_or(id).to_string()
 }
 
-/// Kennungen für die Lizenzseite: angemeldete Erweiterungen plus die in der Lizenz genannten.
 /// Module der aktuellen Lizenz (für die Stand-Liste), leer ohne Lizenz.
 fn known_modules_of_status() -> Vec<String> {
     match status() {
@@ -76,6 +75,8 @@ fn known_modules_of_status() -> Vec<String> {
     }
 }
 
+/// Kennungen für die Lizenzseite: angemeldete Erweiterungen plus die in der Lizenz genannten, ohne überholte
+/// Kennungen (siehe [`crate::plugin_fetch::bekannt`]).
 fn known_ids(l: &Lizenz) -> Vec<String> {
     let mut v: Vec<String> = crate::plugins::modules().into_iter().map(|m| m.id).collect();
     if l.module.is_empty() {
@@ -86,7 +87,7 @@ fn known_ids(l: &Lizenz) -> Vec<String> {
         }
     }
     for m in &l.module {
-        if !v.contains(m) {
+        if !v.contains(m) && crate::plugin_fetch::bekannt(m) {
             v.push(m.clone());
         }
     }

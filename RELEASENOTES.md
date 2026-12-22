@@ -1,3 +1,9 @@
+## 0.1.91 – Beenden-Frage als Popup, Anmeldungen mit F2 umbenennen, Korrektur in der Übersicht
+
+- Beenden mit ungespeicherten Änderungen: Die Frage erscheint als Popup im Hauptfenster statt als eigenes Fenster, mit „Speichern und beenden“, „Verwerfen und beenden“ und „Abbrechen“. Enter speichert und beendet, Esc bricht ab. Das gilt auch beim Neustart aus dem Programm heraus und beim Installieren eines Updates. Schlägt das Speichern fehl, bleibt das Programm offen und nennt den Grund.
+- F2 an einer Anmeldung im Baum: Der bisherige Name ist eingetragen, Enter übernimmt den neuen. Bisher war das Feld leer, und das Umbenennen endete mit „Objekt nicht gefunden“. Ordner, Benutzername und Kennwort bleiben unverändert.
+- Übersicht: Nach dem Umbenennen eines Ziels bleibt das Ergebnis der Dienstprüfung stehen. Bisher konnte dort dauerhaft „Dienste werden geprüft …“ stehen, obwohl nichts geprüft wurde, zum Beispiel bei Zielen ohne Adresse. Ändern sich Adresse, Protokoll oder Port, wird neu geprüft.
+
 ## 0.1.90 – Rückfragen und Hinweise als Popup, KDBX 4.0 speichern, Ausgaben verdecken weniger
 
 - Wichtig für alle, die ihre Schlüsseldatenbank auch mit KeePassXC bearbeiten: Bitte aktualisieren. Hat KeePassXC die Datei im Format KDBX 4.0 gespeichert, konnten remotejoe 0.1.89 und älter Änderungen nicht speichern; sie gingen beim Beenden verloren. Ab 0.1.90 speichert remotejoe solche Dateien im Format KDBX 4.1 und zeigt beim ersten Mal einmal den Hinweis „Datenbank wird als KDBX 4.1 gespeichert“. KeePassXC öffnet sie ab Version 2.7.

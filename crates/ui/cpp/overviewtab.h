@@ -43,17 +43,14 @@ public:
 	/// die Prüfung der Dienste. `icon`: Symbol wie im Baum.
 	void showSubject(const QJsonObject& subject, const QIcon& icon = QIcon());
 	QString targetName() const override { return m_name; }
-	/// Gespeicherte Angaben neu anzeigen (z. B. nach dem Umbenennen), ohne neue Prüfung am Gerät.
-	void refresh()
-	{
-		if (!m_subject.isEmpty())
-			load();
-	}
+	/// Gespeicherte Angaben neu anzeigen (z. B. nach dem Umbenennen). Das zuletzt gezeigte Ergebnis der Dienste bleibt
+	/// stehen; neu geprüft wird nur, wenn sich Adresse, Protokoll oder Port des Ziels geändert haben.
+	void refresh();
 	/// Ergebnis einer Hintergrundaufgabe (`ov_probe`, `ov_query`).
 	void handleResult(const QString& kind, const QString& target, const QJsonObject& r);
 
 	/// Inventar-Schalter und Knöpfe der Zugangswege neu lesen (nach Änderungen in den Einstellungen; Notizen bleiben
-	/// unberührt).
+	/// unberührt). Bei geänderter Adresse, geändertem Protokoll oder Port werden auch die Dienste neu geprüft.
 	void refreshInventorySwitch();
 
 	// Host-Schnittstelle für Erweiterungen (rjhost.h).
@@ -101,6 +98,11 @@ private:
 	QString m_key;
 	QString m_name;
 	QString m_subBase;
+	/// Adresse, Protokoll und Port, für die die Dienste gezeigt werden (leer bei Gästen).
+	QString m_servicesFor;
+	static QString servicesFor(const QJsonObject& r);
+	/// Zuletzt gezeigtes Ergebnis der Dienste (auch „Keine Adresse bekannt“); der Zwischenspeicher hält es nur kurz.
+	QJsonObject m_services;
 	QJsonArray m_inventory;
 	bool m_notesEditable = false;
 	QScrollArea* m_scroll;
