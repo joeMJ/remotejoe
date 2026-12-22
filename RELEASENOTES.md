@@ -1,3 +1,23 @@
+## 0.1.90 – Rückfragen und Hinweise als Popup, KDBX 4.0 speichern, Ausgaben verdecken weniger
+
+- Wichtig für alle, die ihre Schlüsseldatenbank auch mit KeePassXC bearbeiten: Bitte aktualisieren. Hat KeePassXC die Datei im Format KDBX 4.0 gespeichert, konnten remotejoe 0.1.89 und älter Änderungen nicht speichern; sie gingen beim Beenden verloren. Ab 0.1.90 speichert remotejoe solche Dateien im Format KDBX 4.1 und zeigt beim ersten Mal einmal den Hinweis „Datenbank wird als KDBX 4.1 gespeichert“. KeePassXC öffnet sie ab Version 2.7.
+- Rückfragen, Eingaben und Hinweise erscheinen als Popup in der Mitte des Fensters statt als Leiste über dem Baum. Das Popup hat einen Titel, bei Löschen und Konflikten ein Warnzeichen, die Knöpfe „Abbrechen“ und den Hauptknopf rechts, darunter den Tastenhinweis „Enter = … · Esc = …“. Der Baum bleibt sichtbar. Über dem Baum erscheint nichts mehr.
+- Popups lassen sich vollständig mit der Tastatur bedienen: Enter bestätigt, Esc bricht ab. Das gilt auch für Popups, die beim Öffnen eines Tabs erscheinen (z. B. „Warteschlange wiederherstellen“). Tippt man gerade in einer Sitzung, nimmt ein Popup den Fokus nicht weg.
+- Umbenennen: Enter bestätigt den neuen Namen (bisher wurde Enter nicht angenommen). Das Namensfeld ist breit genug für lange Namen.
+- Auswahl im Popup (z. B. „Verschieben nach“, Zugangsdaten wählen): Liste mit Doppelklick und Enter.
+- Popups mit längerem Text werden nicht mehr abgeschnitten; die Höhe richtet sich nach dem umbrochenen Text.
+- „Speichern und beenden“: Schlägt das Speichern fehl, erscheint ein Popup mit dem Grund, und das Programm bleibt offen. Bisher stand der Fehler nur in der Statusleiste.
+- Korrektur beim Verdecken von Zugangsdaten in gespeicherten Ausgaben („Ausgabe speichern …“, Diagnose): Lange Hex- und Base64-Wörter werden nur noch in Zeilen mit Schlüsselwörtern (Kennwort, Schlüssel, Geheimnis) oder Konto- und Zertifikatswörtern entfernt. Gewöhnliche Zeilen wie Seriennummern, Versionen, Tabellen und MAC-Adressen bleiben lesbar. Stufen hinter einem Kennwortwort (z. B. „password manager“) bleiben stehen; ein Wert dahinter wird weiter entfernt.
+- Makro-Editor: Das Hauptfenster wird mit offenem Makro-Editor nicht mehr übermäßig breit. Strg+S speichert auch ein geändertes Makro.
+- Neue Einstellungsseite „Allgemein → Sitzungen und Ziele“ (öffnet als erste):
+  - „Nach dem Ende einer Sitzung:“ „Tab offen lassen (Wiederverbinden)“ (Vorgabe, wie bisher) oder „Tab schließen“. Geschlossen wird nur, wenn die Sitzung am Ziel beendet wird: SSH, Telnet und PowerShell mit exit oder logout, RDP durch Abmelden oder Trennen in Windows. Bei einem Abbruch (Netz weg, Zeitüberschreitung, Anmeldung gescheitert, Neustart ohne Grund) bleibt der Tab mit „Wiederverbinden“ offen. Serielle Konsole, VNC, Web und Dateitransfer sind nicht betroffen.
+  - „Bei neuen Zielen „Übersichtsseite bei Einfachklick nicht öffnen“ vorbelegen“: gilt für Ziele, die ab jetzt angelegt werden; vorhandene Ziele bleiben unverändert.
+- Dienstprüfung der Übersicht: Ports ohne Antwort werden einmal nachgeprüft. Geräte, die den ersten Verbindungsversuch verwerfen, erscheinen nicht mehr fälschlich mit allen Diensten geschlossen. Die Prüfung dauert bei solchen Geräten dadurch etwa 4 Sekunden.
+- Mausrad: Auswahlfelder und Zahlenfelder ändern sich nur noch, wenn sie angeklickt sind. Sonst rollt das Mausrad die Seite.
+- Dateiübertragung: „Abbrechen“ und Esc bei „Warteschlange wiederherstellen“ behalten die gespeicherte Warteschlange; die Frage kommt beim nächsten Öffnen wieder. Nur „Verwerfen“ löscht sie.
+- Texte für ein einzelnes Ziel: „Aktualisierungen auf dem Ziel jetzt installieren?“ und „1 Ziel gestartet“.
+- Handbuch: Abschnitte zu den Popups, zum Speichern von KDBX 4.0, zum Verdecken in gespeicherten Ausgaben und zu „Sitzungen und Ziele“.
+
 ## 0.1.89 – Abbrechen mit Rückmeldung, Korrekturen beim Entsperren; neue Datenbankversion
 
 - Wichtig – neue Datenbankversion: Eine Schlüsseldatenbank, die 0.1.89 einmal gespeichert hat, öffnen ältere Fassungen nicht mehr; sie melden, welche Version nötig ist. Bitte alle Rechner zusammen aktualisieren. Erweiterungen müssen zur Datenbankversion passen und werden zusammen mit remotejoe aktualisiert.

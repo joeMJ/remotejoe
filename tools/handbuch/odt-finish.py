@@ -8,6 +8,7 @@ Aufruf: odt-finish.py <eingabe.odt> <ausgabe.odt> <ausgabe.pdf> "<Titel der Fuss
 Gestaltung zusaetzlich: Tabellen mit Gitter und schattierter Kopfzeile, Abstand um Bilder, abgesetzte
 Ueberschriften, Symbol vor jeder Kapitelueberschrift (Ebene 1). Symbole: tools/handbuch/symbole.json und weitere
 JSON-Dateien aus der Umgebungsvariable ODT_SYMBOLE (durch ":" getrennt); Werte = Dateiname in crates/ui/res/fa.
+Hinter dem Inhaltsverzeichnis steht der rot umrandete Hinweis aus docs/handbuch/hinweis-verantwortung.md.
 """
 import json
 import os
@@ -24,6 +25,7 @@ from com.sun.star.style.NumberingType import ARABIC
 from com.sun.star.style.TabAlign import RIGHT
 from com.sun.star.style import TabStop
 from com.sun.star.table import BorderLine2
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 
@@ -34,6 +36,11 @@ NAVY = 0x0B1F37   # Navy der Projektseite
 GRID = 0xA7B1BF   # Gitterlinien der Tabellen
 HEAD_BG = 0xE3E8EF   # Kopfzeile der Tabellen
 HERE = os.path.dirname(os.path.abspath(__file__))
+HINWEIS = os.path.join(HERE, "..", "..", "docs", "handbuch", "hinweis-verantwortung.md")   # Kasten hinter dem Inhaltsverzeichnis
+ROT = 0xC62828
+WARNDREIECK = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 58"><path d="M32 4 L60 53 L4 53 Z" fill="#FFD21F" '
+               'stroke="#1A1A1A" stroke-width="4" stroke-linejoin="round"/><path d="M32 20 L32 37" stroke="#1A1A1A" '
+               'stroke-width="6" stroke-linecap="round"/><circle cx="32" cy="46" r="3.4" fill="#1A1A1A"/></svg>')
 FA_DIR = os.path.join(HERE, "..", "..", "crates", "ui", "res", "fa")
 
 
@@ -347,6 +354,58 @@ try:
         # Seitenumbruch vor dem Verzeichnis, Kapitel 1 beginnt danach wieder neu (Stil Heading 1)
         cur2 = text.createTextCursorByRange(ix.Anchor.getStart())
         cur2.BreakType = PAGE_BEFORE
+
+        # Hinweiskasten hinter dem Verzeichnis: Tabelle mit einer Zelle, eigene Seite, nicht teilbar.
+        absaetze = [a.strip() for a in open(HINWEIS, encoding="utf-8").read().split("\n\n") if a.strip()]
+        text.insertControlCharacter(text.createTextCursorByRange(first.getStart()), PARAGRAPH_BREAK, False)
+        enum = text.createEnumeration()
+        leer = None
+        while enum.hasMoreElements():
+            par = enum.nextElement()
+            if par.supportsService("com.sun.star.text.Paragraph") and par.ParaStyleName == "Heading 1":
+                leer = par
+                break
+        leer.ParaStyleName = "Standard"
+        box = doc.createInstance("com.sun.star.text.TextTable")
+        box.initialize(1, 1)
+        text.insertTextContent(text.createTextCursorByRange(leer.getStart()), box, False)
+        box.BreakType = PAGE_BEFORE
+        box.Split = False
+        box.getRows().getByIndex(0).IsSplitAllowed = False
+        tb = box.TableBorder2
+        for side in ("TopLine", "BottomLine", "LeftLine", "RightLine"):
+            setattr(tb, side, line(88, ROT))
+            setattr(tb, "Is" + side + "Valid", True)
+        tb.Distance, tb.IsDistanceValid = 400, True
+        box.TableBorder2 = tb
+        zelle = box.getCellByName("A1")
+        for n, a in enumerate(absaetze):
+            if n:
+                zelle.insertControlCharacter(zelle.getEnd(), PARAGRAPH_BREAK, False)
+            kopf = a.startswith("# ")
+            fett, rest = ("", a[2:]) if kopf else a[2:].split("**", 1) if a.startswith("**") else ("", a)
+            for stueck, dick in ((fett, True), (rest, kopf)):
+                if not stueck:
+                    continue
+                cur = zelle.createTextCursorByRange(zelle.getEnd())
+                zelle.insertString(cur, stueck, False)
+                cur = zelle.createTextCursorByRange(zelle.getEnd())
+                cur.goLeft(len(stueck), True)
+                cur.CharFontName = HEAD_FONT if kopf else BODY_FONT
+                cur.CharWeight = 150.0 if dick else 100.0
+                cur.CharHeight = 14 if kopf else 10.5
+                cur.CharColor = ROT if kopf else 0x000000
+                cur.ParaTopMargin = 0
+                cur.ParaBottomMargin = 350 if kopf else 250 if n + 1 < len(absaetze) else 0
+        svg = os.path.join(profile, "warndreieck.svg")
+        open(svg, "w", encoding="utf-8").write(WARNDREIECK)
+        obj = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        obj.Graphic = provider.queryGraphic((pv("URL", uno.systemPathToFileUrl(svg)),))
+        obj.AnchorType = AS_CHARACTER
+        obj.Width, obj.Height = 900, 816
+        obj.VertOrient = 2   # mittig zur Zeile
+        zelle.insertString(zelle.getStart(), "  ", False)
+        zelle.insertTextContent(zelle.getStart(), obj, False)
     doc.refresh()
     idx = doc.DocumentIndexes
     for i in range(idx.getCount()):

@@ -62,6 +62,8 @@
 #include <QtWidgets/QToolButton>
 #include <QtGui/QScreen>
 #include <QtGui/QResizeEvent>
+#include <QtWidgets/QAbstractScrollArea>
+#include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QComboBox>
 #include <QtCore/QPointer>
 #include <QtWidgets/QFileDialog>
@@ -1468,7 +1470,6 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	}
 	m_viewBox->hide();
 	m_search->addAction(faIcon(QStringLiteral("magnifying-glass")), QLineEdit::LeadingPosition);
-	leftLay->addWidget(m_bar);
 	leftLay->addWidget(m_tree, 1);
 	leftLay->addWidget(m_search);
 	m_searchHint = new QLabel(leftInner);
@@ -1477,6 +1478,8 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	leftLay->addWidget(m_searchHint);
 
 	m_tabs = new RjTabWidget(this);
+	// Popups (Rückfragen, Eingaben, Hinweise) liegen über den Tabs, der Baum bleibt sichtbar (#31, #65, #73).
+	m_bar->setHost(m_tabs);
 	m_tabs->setTabsClosable(true);
 	m_tabs->setMovable(true);
 	m_tabs->setDocumentMode(true);
@@ -2298,6 +2301,9 @@ void MainWindow::buildMenus()
 		// Liegt ein geänderter Eigenschaften-Tab vorn, speichert er seine Felder mit.
 		if (auto* ed = qobject_cast<PropertiesTab*>(m_tabs->currentWidget()); ed && ed->isDirty())
 			ed->saveNow();
+		// Ebenso ein geänderter Makro-Editor (#67: Strg+S speicherte dort nicht).
+		else if (auto* mt = qobject_cast<MacroTab*>(m_tabs->currentWidget()); mt && mt->isDirty())
+			mt->saveNow();
 		else
 			saveAll();
 	});
@@ -3344,13 +3350,13 @@ void MainWindow::chooseCredential(ConnectPromptTab* tab, const QJsonArray& choic
 	const QString id = tab->targetId();
 	QPointer<ConnectPromptTab> guard(tab);
 	tab->setMessage(T(m_backend, "dialog.credential.text"));
-	tab->bar()->choose(T(m_backend, "dialog.credential.title"), items, nullptr, T(m_backend, "dialog.credential.remember"),
+	tab->bar()->choose(QString(), items, nullptr, T(m_backend, "dialog.credential.remember"),
 	                   [this, id, guard](const QString& name, bool remember) {
 		                   if (guard)
 			                   closeToolTab(guard);
 		                   const QSize px = contentSize(false);
 		                   handleConnectResult(id, m_backend->connectTarget(id, name, remember, px.width(), px.height()));
-	                   });
+	                   }, T(m_backend, "dialog.credential.title"));
 	connect(tab->bar(), &ActionBar::cancelled, tab, [this, guard] {
 		if (guard)
 			closeToolTab(guard);
@@ -3460,6 +3466,28 @@ void MainWindow::ask(const QString& text, const QStringList& buttons, const std:
 void MainWindow::prompt(const QString& text, const QString& preset, const std::function<void(const QString&)>& done)
 {
 	m_bar->prompt(text, preset, done);
+}
+
+void MainWindow::confirm(const QString& text, const QStringList& buttons, bool warn, const std::function<void(int)>& done)
+{
+	m_bar->ask(text, buttons, done, warn);
+}
+
+void MainWindow::promptTitled(const QString& title, const QString& text, const QString& preset, const std::function<void(const QString&)>& done)
+{
+	m_bar->prompt(text, preset, done, title);
+}
+
+void MainWindow::chooseTitled(const QString& title, const QString& text, const QStringList& items, int current, const std::function<void(int)>& done)
+{
+	QList<QPair<QString, QString>> list;
+	for (int i = 0; i < items.size(); ++i)
+		list.append({ items.at(i), QString::number(i) });
+	m_bar->choose(text, list, [done](const QString& v) {
+		if (!v.isEmpty() && done)
+			done(v.toInt());
+	}, QString(), nullptr, title);
+	m_bar->selectValue(QString::number(current));
 }
 
 RjHostOverview* MainWindow::findOverview()
@@ -3643,7 +3671,7 @@ void MainWindow::guestAction(const QModelIndex& i, const QString& action, bool c
 		m_bar->ask(T(m_backend, "guest.stop.confirm").arg(i.data(Qt::DisplayRole).toString()), { T(m_backend, "guest.stop.button") }, [this, pi, action](int b) {
 			if (b == 0 && pi.isValid())
 				guestAction(pi, action, true);
-		});
+		}, true);
 		return;
 	}
 	const QJsonObject r = parseObject(m_backend->guestAction(i.data(RoleGuestTarget).toString(), i.data(RoleGuest).toString(), action));
@@ -4258,7 +4286,7 @@ void MainWindow::deleteMacro(const QString& id, const QString& name)
 		showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("macro_delete") }, { QStringLiteral("id"), id } })));
 		reloadTree();
 		m_tree->setFocus();
-	});
+	}, true);
 }
 
 void MainWindow::macroContextMenu(const QModelIndex& i, const QPoint& globalPos)
@@ -4971,8 +4999,10 @@ void MainWindow::handleEvents(const QString& json)
 						for (auto& h : m_modules.unlocked)
 							h();
 					};
+					// Erst nach dem Abbau der Hinweise: `destroyed` kommt, bevor deren Knöpfe gelöscht sind; ein Fenster, das
+					// eine Erweiterung hier öffnet, ließe sie sonst blass stehen.
 					if (QWidget* hints = showFirstHints())
-						connect(hints, &QObject::destroyed, this, modules);
+						connect(hints, &QObject::destroyed, this, [this, modules] { QTimer::singleShot(0, this, modules); });
 					else
 						modules();
 				});
@@ -5126,6 +5156,16 @@ void MainWindow::handleEvents(const QString& json)
 			}
 			else if (t == QLatin1String("lock_refused"))
 				statusBar()->showMessage(T(m_backend, "status.lock.refused").arg(e.value(QStringLiteral("error")).toString()));
+			else if (t == QLatin1String("close_requested"))
+			{
+				// Sitzung am Ziel gewollt beendet, Einstellung „Tab schließen“ (#78).
+				m_backend->closeSession(s);
+				if (auto* gone = m_panes.take(s))
+					gone->deleteLater();
+				rebuildTabs();
+			}
+			else if (t == QLatin1String("format_upgraded"))
+				m_bar->inform(T(m_backend, "kdbx.format41.text"), false, T(m_backend, "kdbx.format41.ok"));
 			else if (t == QLatin1String("autosave_failed"))
 				statusBar()->showMessage(T(m_backend, "status.autosave.failed").arg(e.value(QStringLiteral("error")).toString()));
 			else if (t == QLatin1String("resumed"))
@@ -5238,6 +5278,30 @@ void MainWindow::stepTab(int step)
 
 bool MainWindow::eventFilter(QObject* o, QEvent* e)
 {
+	// Auswahl- und Zahlenfelder bekommen den Fokus nur per Klick oder Tab, nicht durch das Mausrad (sonst hätte das
+	// Feld beim ersten Rollen schon den Fokus und der Wert würde verstellt).
+	if (e->type() == QEvent::Polish && (qobject_cast<QComboBox*>(o) || qobject_cast<QAbstractSpinBox*>(o)))
+	{
+		auto* w = static_cast<QWidget*>(o);
+		if (w->focusPolicy() == Qt::WheelFocus)
+			w->setFocusPolicy(Qt::StrongFocus);
+	}
+	// Mausrad über einer Auswahl oder einem Zahlenfeld ohne Fokus: nicht den Wert verstellen, sondern die Seite rollen.
+	if (e->type() == QEvent::Wheel && o->isWidgetType())
+	{
+		QWidget* w = static_cast<QWidget*>(o);
+		QWidget* field = qobject_cast<QComboBox*>(w) ? w : qobject_cast<QAbstractSpinBox*>(w) ? w : qobject_cast<QAbstractSpinBox*>(w->parentWidget());
+		if (field && !field->hasFocus())
+		{
+			for (QWidget* p = field->parentWidget(); p; p = p->parentWidget())
+				if (auto* area = qobject_cast<QAbstractScrollArea*>(p))
+				{
+					QCoreApplication::sendEvent(area->viewport(), e);
+					break;
+				}
+			return true;
+		}
+	}
 	// Logo unten rechts: Klick öffnet die Projektseite.
 	if (o == m_logo && e->type() == QEvent::MouseButtonRelease && static_cast<QMouseEvent*>(e)->button() == Qt::LeftButton)
 	{
@@ -5906,7 +5970,9 @@ void MainWindow::closeEvent(QCloseEvent* e)
 			const QString r = m_backend->save();
 			if (r.startsWith(QStringLiteral("Speichern fehlgeschlagen")))
 			{
+				// Nicht still stehen bleiben (#77): Popup mit dem Grund, die Statusleiste sagt dasselbe.
 				statusBar()->showMessage(r, 10000);
+				m_bar->inform(T(m_backend, "close.save.failed").arg(r), true);
 				e->ignore();
 				return;
 			}
@@ -6382,7 +6448,7 @@ void MainWindow::renameSelected()
 		showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("rename") }, { QStringLiteral("id"), id }, { QStringLiteral("name"), n } })));
 		selectId(id);
 		m_tree->setFocus();
-	});
+	}, T(m_backend, "popup.title.rename"));
 }
 
 void MainWindow::moveSelected()
@@ -6418,10 +6484,8 @@ void MainWindow::moveSelected()
 		showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("move") }, { QStringLiteral("id"), id }, { QStringLiteral("parent"), parent } })));
 		selectId(id);
 		m_tree->setFocus();
-	});
-	const int cur = m_bar->combo()->findData(e.value(QStringLiteral("parent")).toString());
-	if (cur >= 0)
-		m_bar->combo()->setCurrentIndex(cur);
+	}, QString(), nullptr, T(m_backend, "popup.title.move"));
+	m_bar->selectValue(e.value(QStringLiteral("parent")).toString());
 }
 
 void MainWindow::deleteSelected()
@@ -6456,8 +6520,24 @@ void MainWindow::deleteSelected()
 		showEditResult(result);
 		if (!closed.isEmpty())
 			rebuildTabs();
+		closeOrphanTabs();
 		m_tree->setFocus();
-	});
+	}, true);
+}
+
+void MainWindow::closeOrphanTabs()
+{
+	// Tabs, die mit „rjNodeId“ an ein Objekt gebunden sind (z. B. von Erweiterungen), schließen, wenn es nicht mehr
+	// im Baum steht – auch wenn ein übergeordneter Ordner gelöscht wurde.
+	for (int i = m_tabs->count() - 1; i >= 0; --i)
+	{
+		QWidget* w = m_tabs->widget(i);
+		const QString id = w ? w->property("rjNodeId").toString() : QString();
+		if (id.isEmpty() || !m_model->match(m_model->index(0, 0), RoleId, id, 1, Qt::MatchExactly | Qt::MatchRecursive).isEmpty())
+			continue;
+		m_tabs->removeTab(i);
+		w->deleteLater();
+	}
 }
 
 void MainWindow::duplicateSelected()
@@ -6553,20 +6633,20 @@ void MainWindow::viewCommand(const QString& what)
 		m_bar->prompt(T(m_backend, "bar.view.new"), QString(), [this, ids](const QString& name) {
 			showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("view_create") }, { QStringLiteral("name"), name }, { QStringLiteral("ids"), QJsonArray::fromStringList(ids) } })));
 			reloadViews();
-		});
+		}, T(m_backend, "popup.title.view.new"));
 	}
 	else if (what == QLatin1String("rename") && real)
 		m_bar->prompt(T(m_backend, "bar.view.rename"), m_viewBox->currentText().section(QStringLiteral(" ("), 0, 0), [this, view](const QString& name) {
 			showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("view_rename") }, { QStringLiteral("view"), view }, { QStringLiteral("name"), name } })));
 			reloadViews();
-		});
+		}, T(m_backend, "popup.title.view.rename"));
 	else if (what == QLatin1String("delete") && real)
 		m_bar->ask(T(m_backend, "bar.view.delete").arg(m_viewBox->currentText()), { T(m_backend, "bar.delete.button") }, [this, view](int i) {
 			if (i != 0)
 				return;
 			showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("view_delete") }, { QStringLiteral("view"), view } })));
 			reloadViews();
-		});
+		}, true);
 }
 
 void MainWindow::saveAll(const QString& choice)
@@ -6583,7 +6663,7 @@ void MainWindow::saveAll(const QString& choice)
 			           const char* choices[] = { "mine", "theirs", "both" };
 			           if (i >= 0)
 				           saveAll(QString::fromLatin1(choices[i]));
-		           });
+		           }, true);
 		return;
 	}
 	showEditResult(r, r.value(QStringLiteral("notice")).toString(T(m_backend, "status.saved")));

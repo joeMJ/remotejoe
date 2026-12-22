@@ -197,6 +197,45 @@ pub struct StepAnswer {
     pub prompt: String,
     pub answer: String,
     pub secret: bool,
+    /// Bedingte Antwort: `answer` nur, wenn einer der erwarteten Texte seit der letzten Eingabe in der Ausgabe steht, sonst
+    /// der zweite Wert (siehe [`rj_plugin_api::CheckedAnswer`]).
+    pub only_if: Option<(Vec<String>, String)>,
+}
+
+impl StepAnswer {
+    /// Antwort zum Text, den das Gerät seit der letzten Eingabe gezeigt hat.
+    fn reply(&self, shown: &str) -> &str {
+        match &self.only_if {
+            Some((expected, otherwise)) if !expected.iter().any(|e| shows(shown, e)) => otherwise,
+            _ => &self.answer,
+        }
+    }
+}
+
+/// Steht `wanted` als ganzes Wort in `text`? Zeilenumbrüche innerhalb des Wortes zählen nicht; ein längeres Wort, das
+/// `wanted` nur enthält, gilt nicht.
+fn shows(text: &str, wanted: &str) -> bool {
+    let w: Vec<char> = wanted.trim().chars().collect();
+    if w.is_empty() {
+        return false;
+    }
+    let t: Vec<char> = text.chars().filter(|c| *c != '\r').collect();
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '+' | '/' | '=' | ':' | '-' | '_');
+    (0..t.len()).any(|i| {
+        if i > 0 && part(t[i - 1]) {
+            return false;
+        }
+        let (mut j, mut k) = (i, 0);
+        while j < t.len() && k < w.len() {
+            if t[j] == w[k] {
+                k += 1;
+            } else if k == 0 || t[j] != '\n' {
+                return false;
+            }
+            j += 1;
+        }
+        k == w.len() && t.get(j).is_none_or(|c| !part(*c))
+    })
 }
 
 impl Step {
@@ -413,7 +452,7 @@ pub fn run_steps_logged(chan: &mut dyn Chan, login: Option<(&str, &str)>, steps:
                         answered_n = vec![0; steps[idx].answers.len()];
                     }
                     if let Some((i, a)) = steps[idx].answers.iter().enumerate().find(|(i, a)| !a.prompt.is_empty() && ll.contains(&a.prompt.to_lowercase()) && answered_n[*i] < if a.secret { 1 } else { 3 }) {
-                        chan.send(format!("{}\r", a.answer).as_bytes()).map_err(CliError::Other)?;
+                        chan.send(format!("{}\r", a.reply(&since)).as_bytes()).map_err(CliError::Other)?;
                         answered_n[i] += 1;
                         answered_at = buf.len();
                     }
@@ -733,6 +772,67 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// Gerät, das vor der Rückfrage einen Wert zeigt: Die Antwort hängt davon ab, nicht von der Rückfrage allein.
+    struct FrageMitWert {
+        out: VecDeque<Vec<u8>>,
+        wert: &'static str,
+        antwort: std::rc::Rc<std::cell::RefCell<String>>,
+        gefragt: u8,
+    }
+
+    impl Chan for FrageMitWert {
+        fn recv(&mut self, _t: Duration) -> Result<Option<Vec<u8>>, String> {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(self.out.pop_front())
+        }
+        fn send(&mut self, d: &[u8]) -> Result<(), String> {
+            let t = String::from_utf8_lossy(d).trim().to_string();
+            let o = match self.gefragt {
+                0 => format!("{t}\r\nWeiter (y/n)? "),
+                1 => format!("{t}\r\nWert des Servers ist {}.\r\nBekannt ist er nicht.\r\nAnnehmen (j/n/einmal)? ", self.wert),
+                _ => {
+                    *self.antwort.borrow_mut() = t.clone();
+                    format!("{t}\r\ngeraet-1# ")
+                }
+            };
+            self.gefragt += 1;
+            self.out.push_back(o.into_bytes());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn bedingte_antwort_haengt_vom_gezeigten_text_ab() {
+        let frage = |wert: &'static str, erwartet: &[&str]| {
+            let antwort = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+            let mut g = FrageMitWert { out: VecDeque::from([b"\r\ngeraet-1# ".to_vec()]), wert, antwort: antwort.clone(), gefragt: 0 };
+            let steps = [Step {
+                command: "holen".into(),
+                answers: vec![
+                    StepAnswer { prompt: "(j/n/einmal)".into(), answer: "einmal".into(), secret: false, only_if: Some((erwartet.iter().map(|s| s.to_string()).collect(), "n".into())) },
+                    StepAnswer { prompt: "(y/n)".into(), answer: "y".into(), secret: false, only_if: None },
+                ],
+            }];
+            let s = run_steps_logged(&mut g, None, &steps, Duration::from_secs(20), &mut String::new()).unwrap();
+            assert!(!s.timed_out && s.outputs[0].contains("Wert des Servers"), "{:?}", s.outputs);
+            let a = antwort.borrow().clone();
+            a
+        };
+        assert_eq!(frage("aa:bb:cc", &["11:22:33", "aa:bb:cc"]), "einmal");
+        assert_eq!(frage("aa:bb:cc", &["11:22:33"]), "n", "anderer Wert");
+        assert_eq!(frage("aa:bb:cc", &[]), "n", "nichts erwartet");
+        assert_eq!(frage("aa:bb:cc:dd", &["aa:bb:cc"]), "n", "nur ein Teil des gezeigten Wertes");
+    }
+
+    #[test]
+    fn gezeigter_wert_als_ganzes_wort() {
+        assert!(shows("Wert: SHA256:abcDEF123.\n", "SHA256:abcDEF123"));
+        assert!(shows("Wert: SHA256:abc\r\nDEF123\nWeiter?", "SHA256:abcDEF123"), "Umbruch mitten im Wert");
+        assert!(!shows("Wert: SHA256:abcDEF1234", "SHA256:abcDEF123"), "länger");
+        assert!(!shows("Wert: SHA256:ABCDEF123", "SHA256:abcDEF123"), "Groß- und Kleinschreibung zählt");
+        assert!(!shows("x:SHA256:abc", "SHA256:abc") && !shows("abc", "") && !shows("", "abc"));
     }
 
     #[test]

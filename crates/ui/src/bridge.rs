@@ -588,7 +588,7 @@ impl qobject::RjBackend {
     fn start_patchday(self: Pin<&mut Self>, ids_json: &QString, execute: bool) -> QString {
         let ids: Vec<Uuid> = serde_json::from_str::<Vec<String>>(&ids_json.to_string()).unwrap_or_default().iter().filter_map(|s| Uuid::parse_str(s).ok()).collect();
         q(match self.app_mut().map(|a| a.start_patchday(&ids, execute)) {
-            Some(Ok(n)) => format!("{n} Ziele gestartet"),
+            Some(Ok(n)) => if n == 1 { "1 Ziel gestartet".to_string() } else { format!("{n} Ziele gestartet") },
             Some(Err(e)) => e,
             None => String::new(),
         })

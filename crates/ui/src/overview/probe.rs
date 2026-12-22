@@ -56,19 +56,37 @@ pub fn port_list(extra: Option<(u16, &str)>) -> Vec<(u16, String)> {
     v
 }
 
-/// Alle Ports gleichzeitig prüfen (je ein Faden, kurze Zeitgrenze).
+/// Zweite Zeitgrenze für Ports, die beim ersten Versuch schweigen: Manche Geräte beantworten das erste SYN nach
+/// einer Pause nicht; das System wiederholt es erst nach etwa 1 s (Befund an einem Netzgerät, 0.1.90).
+pub const RETRY: Duration = Duration::from_millis(2500);
+
+/// Alle Ports gleichzeitig prüfen (je ein Faden, kurze Zeitgrenze). Ports, die in die Zeitgrenze laufen (nicht
+/// abgelehnt), werden einmal mit [`RETRY`] nachgeprüft.
 pub fn scan(ip: IpAddr, ports: &[(u16, String)], timeout: Duration) -> Vec<Service> {
-    let handles: Vec<_> = ports
-        .iter()
-        .cloned()
-        .map(|(port, name)| {
-            std::thread::spawn(move || {
-                let open = TcpStream::connect_timeout(&SocketAddr::new(ip, port), timeout).is_ok();
-                Service { port, name, open }
+    let try_all = |list: Vec<(u16, String)>, limit: Duration| -> Vec<(Service, bool)> {
+        let handles: Vec<_> = list
+            .into_iter()
+            .map(|(port, name)| {
+                std::thread::spawn(move || {
+                    let r = TcpStream::connect_timeout(&SocketAddr::new(ip, port), limit);
+                    let silent = matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock);
+                    (Service { port, name, open: r.is_ok() }, silent)
+                })
             })
-        })
-        .collect();
-    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    };
+    let first = try_all(ports.to_vec(), timeout);
+    let again: Vec<(u16, String)> = first.iter().filter(|(_, silent)| *silent).map(|(s, _)| (s.port, s.name.clone())).collect();
+    let mut out: Vec<Service> = first.into_iter().map(|(s, _)| s).collect();
+    if !again.is_empty() {
+        for (s, _) in try_all(again, RETRY.max(timeout)) {
+            if let Some(o) = out.iter_mut().find(|o| o.port == s.port) {
+                o.open = s.open;
+            }
+        }
+    }
+    out
 }
 
 /// Einen Port an vielen Adressen prüfen, höchstens `parallel` gleichzeitig. Liefert die Adressen, die antworten,
@@ -104,7 +122,10 @@ mod tests {
         // Ein gerade freigegebener Port ist mit hoher Wahrscheinlichkeit zu.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let ip = resolve("127.0.0.1").unwrap();
+        let t0 = std::time::Instant::now();
         let r = scan(ip, &[(open, "eigen".into()), (closed, "zu".into())], Duration::from_millis(500));
+        // Abgelehnte Ports werden nicht nachgeprüft: kein Warten auf die zweite Zeitgrenze.
+        assert!(t0.elapsed() < RETRY, "{:?}", t0.elapsed());
         assert_eq!(r.iter().find(|s| s.port == open).map(|s| s.open), Some(true));
         assert_eq!(r.iter().find(|s| s.port == closed).map(|s| s.open), Some(false));
     }

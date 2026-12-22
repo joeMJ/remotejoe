@@ -282,6 +282,7 @@ impl CliService {
                 "list" => rt.block_on(conn.sftp_list(path, depth)).map_err(|e| e.to_string()).and_then(|l| serde_json::to_value(l).map_err(|e| e.to_string())),
                 "get" => rt.block_on(conn.sftp_get(remote, &local)).map(|n| json!({ "bytes": n })).map_err(|e| e.to_string()),
                 "put" => rt.block_on(conn.sftp_put(&local, remote)).map(|n| json!({ "bytes": n })).map_err(|e| e.to_string()),
+                "mkdir" => rt.block_on(conn.sftp_mkdir(path)).map(|()| json!({ "ok": true })).map_err(|e| e.to_string()),
                 _ => Err(format!("Unbekannte Dateioperation „{op}“")),
             }
         };
@@ -570,6 +571,7 @@ fn ftp_op(spec: &JobSpec, scheme: rj_files::Scheme, op: &str, path: &str, depth:
         "list" => rj_files::list(&acc, path, depth).and_then(|l| serde_json::to_value(l).map_err(|e| rj_files::FilesError::Protocol(e.to_string()))),
         "get" => rj_files::get(&acc, remote, local).map(|n| json!({ "bytes": n })),
         "put" => rj_files::put(&acc, local, remote).map(|n| json!({ "bytes": n })),
+        "mkdir" => rj_files::mkdir(&acc, path).map(|()| json!({ "ok": true })),
         _ => return Err(format!("Unbekannte Dateioperation „{op}“")),
     };
     r.map_err(|e| match e {
@@ -589,9 +591,11 @@ fn cli_steps(steps: &[DialogStep]) -> Vec<crate::cli::Step> {
         .map(|s| {
             let mut answers = Vec::new();
             if let (Some(p), Some(a)) = (&s.prompt, &s.answer) {
-                answers.push(crate::cli::StepAnswer { prompt: p.clone(), answer: a.clone(), secret: s.secret_ticket.is_some() });
+                answers.push(crate::cli::StepAnswer { prompt: p.clone(), answer: a.clone(), secret: s.secret_ticket.is_some(), only_if: None });
             }
-            answers.extend(s.answers.iter().map(|(p, a)| crate::cli::StepAnswer { prompt: p.clone(), answer: a.clone(), secret: false }));
+            // Bedingte Antworten zuerst: Eine allgemeinere Rückfrage darf ihnen nicht zuvorkommen.
+            answers.extend(s.checked.iter().map(|c| crate::cli::StepAnswer { prompt: c.prompt.clone(), answer: c.answer.clone(), secret: false, only_if: Some((c.expected.clone(), c.otherwise.clone())) }));
+            answers.extend(s.answers.iter().map(|(p, a)| crate::cli::StepAnswer { prompt: p.clone(), answer: a.clone(), secret: false, only_if: None }));
             crate::cli::Step { command: s.command.clone(), answers }
         })
         .collect()

@@ -93,3 +93,40 @@ fn geaenderter_schluessel_nur_mit_zustimmung() {
     let e = abfrage(cli.issue(spec(), known.clone(), None));
     assert!(!rj_plugin_api::host_key_changed(&e), "{e}");
 }
+
+/// Host-Schlüssel je Schlüsselart ohne Anmeldung lesen: Arten und Fingerabdrücke wie bei `ssh-keygen -l`; `known_hosts` spielt
+/// keine Rolle, ein nicht erreichbarer Server ist ein Fehler.
+#[test]
+fn host_schluessel_je_art_lesen() {
+    if !std::path::Path::new("/usr/sbin/sshd").exists() {
+        eprintln!("übersprungen: /usr/sbin/sshd fehlt");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    schluessel(dir.path(), "host");
+    let rsa = dir.path().join("rsa");
+    assert!(Command::new("ssh-keygen").args(["-q", "-t", "rsa", "-b", "2048", "-N", "", "-f"]).arg(&rsa).status().unwrap().success());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let conf = dir.path().join("sshd_config");
+    std::fs::write(&conf, format!("ListenAddress 127.0.0.1\nPort {port}\nHostKey {}\nHostKey {}\nPidFile none\nUsePAM no\nStrictModes no\n", dir.path().join("host").display(), rsa.display())).unwrap();
+    let _dienst = Dienst(Command::new("/usr/sbin/sshd").args(["-D", "-e", "-f"]).arg(&conf).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    if !(0..100).any(|_| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() || { std::thread::sleep(Duration::from_millis(30)); false }) {
+        eprintln!("übersprungen: sshd startet hier nicht");
+        return;
+    }
+    let abdruck = |name: &str, art: &str| {
+        let o = Command::new("ssh-keygen").args(["-l", "-E", art, "-f"]).arg(dir.path().join(format!("{name}.pub"))).output().unwrap();
+        String::from_utf8(o.stdout).unwrap().split_whitespace().nth(1).unwrap().to_string()
+    };
+    let v = hostkeys::read("127.0.0.1", port).unwrap();
+    let l = v.as_array().unwrap();
+    assert_eq!(l.len(), 2, "{v}");
+    for (e, name, art) in [(&l[0], "host", "ssh-ed25519"), (&l[1], "rsa", "ssh-rsa")] {
+        assert_eq!(e["algorithm"], art, "{v}");
+        assert_eq!(e["sha256"].as_str().unwrap(), abdruck(name, "sha256"));
+        assert_eq!(format!("MD5:{}", e["md5"].as_str().unwrap()), abdruck(name, "md5"));
+    }
+    drop(_dienst);
+    assert!(hostkeys::read("127.0.0.1", port).is_err(), "nicht erreichbar");
+    assert!(hostkeys::read("", port).is_err());
+}

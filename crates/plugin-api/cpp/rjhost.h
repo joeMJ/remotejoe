@@ -137,13 +137,20 @@ public:
 	virtual void connectWay(const QJsonObject& subject, const QString& way) = 0;
 	/// Erste offene Objektübersicht (null, wenn keine).
 	virtual RjHostOverview* findOverview() = 0;
-	/// Leiste im Fenster: Frage mit Knöpfen (Rückruf mit Nummer des Knopfs, -1 = abgebrochen) bzw. kurze Eingabe.
+	/// Popup im Fenster: Frage mit Knöpfen (Rückruf mit Nummer des Knopfs, -1 = abgebrochen) bzw. kurze Eingabe.
 	virtual void ask(const QString& text, const QStringList& buttons, const std::function<void(int)>& done) = 0;
 	virtual void prompt(const QString& text, const QString& preset, const std::function<void(const QString&)>& done) = 0;
 	virtual RjModuleHooks& hooks() = 0;
 	/// Oberfläche einer anderen geladenen Erweiterung (Kennung), sonst nullptr – für Anschlussstellen zwischen
 	/// Erweiterungen (RjPluginUi::interface).
 	virtual class RjPluginUi* pluginUi(const QString& id) = 0;
+	/// Ab 0.1.90 (am Ende angefügt): Rückfrage als Popup mit Warnzeichen (`warn`: löschen, beenden, verwerfen,
+	/// überschreiben) bzw. Eingabe mit eigener Überschrift.
+	virtual void confirm(const QString& text, const QStringList& buttons, bool warn, const std::function<void(int)>& done) = 0;
+	virtual void promptTitled(const QString& title, const QString& text, const QString& preset, const std::function<void(const QString&)>& done) = 0;
+	/// Ab 0.1.90 (am Ende angefügt): Auswahl aus einer Liste als Popup; `done` bekommt die Nummer des gewählten
+	/// Eintrags (nicht aufgerufen bei Abbrechen). `current` ist vorgewählt.
+	virtual void chooseTitled(const QString& title, const QString& text, const QStringList& items, int current, const std::function<void(int)>& done) = 0;
 };
 
 /// Die Objektübersicht eines Ziels aus Sicht der Erweiterung.

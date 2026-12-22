@@ -212,7 +212,7 @@ fn shell_resize_and_reconnect() {
     let mut closed = false;
     while Instant::now() < deadline && !closed {
         match f.rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), sh.events.recv()).await }) {
-            Ok(Some(ShellEvent::Closed)) | Ok(None) => closed = true,
+            Ok(Some(ShellEvent::Closed | ShellEvent::Ended)) | Ok(None) => closed = true,
             _ => {}
         }
     }

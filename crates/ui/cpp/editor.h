@@ -10,6 +10,7 @@
 #include <QtGui/QIcon>
 #include <QtCore/QMap>
 #include <QtCore/QPair>
+#include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QWidget>
@@ -44,25 +45,31 @@ class QTimer;
 /// Text aus der Ressourcendatei.
 QString rjText(RjBackend* b, const char* key);
 
-/// Leiste innerhalb des Fensters für Bestätigungen und kurze Eingaben.
+/// Popup im Fenster für Rückfragen, Hinweise, kurze Eingaben und Auswahlen (#31, #65, #73): eine Karte mittig über
+/// dem Bereich, auf dem es liegt (Hauptfenster: über den Tabs, der Baum bleibt sichtbar; Tabs: über dem Tab), mit
+/// abgedunkeltem Hintergrund. Kein eigenes Fenster. Überschrift fett, darunter der Text; Hauptknopf rechts, „Abbrechen“
+/// links, weitere Knöpfe dazwischen; Enter löst den Hauptknopf aus, Esc bricht ab.
 class ActionBar : public QFrame
 {
 	Q_OBJECT
 public:
 	explicit ActionBar(RjBackend* backend, QWidget* parent = nullptr);
-	/// Frage mit eigenen Schaltflächen; Rückruf mit deren Index, -1 bei Abbruch.
-	void ask(const QString& text, const QStringList& buttons, std::function<void(int)> done);
-	/// Eingabezeile mit Vorbelegung.
-	void prompt(const QString& text, const QString& value, std::function<void(const QString&)> done);
-	/// Auswahl aus einer Liste (Anzeige, Wert).
+	/// Bereich, über dem das Popup liegt (Vorgabe: das Elternelement).
+	void setHost(QWidget* host);
+	/// Frage mit eigenen Schaltflächen (die erste ist der Hauptknopf); Rückruf mit deren Index, -1 bei Abbruch.
+	/// Ohne Schaltflächen: Hinweis mit „Schließen“. `warn`: Warnzeichen (löschen, beenden, verwerfen, überschreiben).
+	void ask(const QString& text, const QStringList& buttons, std::function<void(int)> done, bool warn = false);
+	/// Eingabezeile mit Vorbelegung (markiert); `title` ist die Überschrift (sonst „Eingabe“).
+	void prompt(const QString& text, const QString& value, std::function<void(const QString&)> done, const QString& title = QString());
+	/// Auswahl aus einer Liste (Anzeige, Wert); Haken optional unter der Liste. `title`: Überschrift (sonst „Auswahl“).
 	void choose(const QString& text, const QList<QPair<QString, QString>>& items, std::function<void(const QString&)> done,
-	            const QString& checkText = QString(), std::function<void(const QString&, bool)> doneCheck = nullptr);
-	/// Hinweis oder Fehlermeldung mit „Schließen“.
-	void inform(const QString& text);
+	            const QString& checkText = QString(), std::function<void(const QString&, bool)> doneCheck = nullptr, const QString& title = QString());
+	/// Hinweis oder Fehlermeldung mit „Schließen“ (Warnzeichen, wenn `warn`).
+	void inform(const QString& text, bool warn = true, const QString& button = QString());
 	void dismiss();
-	QLabel* label() const { return m_label; }
+	/// Auswahl: diesen Wert vorwählen.
+	void selectValue(const QString& value);
 	QLineEdit* line() const { return m_line; }
-	QComboBox* combo() const { return m_combo; }
 
 signals:
 	/// Mit „Abbrechen“ oder Escape geschlossen.
@@ -70,17 +77,33 @@ signals:
 
 protected:
 	void keyPressEvent(QKeyEvent*) override;
+	bool eventFilter(QObject* o, QEvent* e) override;
+	void paintEvent(QPaintEvent*) override;
 
 private:
-	void reset(const QString& text);
+	void reset(const QString& text, const QString& title, const QString& icon, bool warn);
+	void place();
+	void finish(int i);
+	void open(QWidget* focus);
+	void takeFocus();
 	RjBackend* m_backend;
-	QBoxLayout* m_outer;
+	QWidget* m_host = nullptr;
+	// Ziel des Tastaturfokus im offenen Popup (Enter/Esc wirken nur mit Fokus im Popup).
+	QPointer<QWidget> m_focusTarget;
+	QFrame* m_card;
+	QLabel* m_icon;
+	QLabel* m_title;
 	QLabel* m_label;
+	QLabel* m_field;
 	QLineEdit* m_line;
-	QComboBox* m_combo;
+	class QListWidget* m_list;
 	QCheckBox* m_check;
+	QLabel* m_keys;
+	class QHBoxLayout* m_row;
 	QList<QPushButton*> m_buttons;
 	QPushButton* m_cancel;
+	/// Knopf, den Esc auslöst: „Abbrechen“ oder ein gleichnamiger eigener Knopf.
+	QPushButton* m_escape = nullptr;
 	std::function<void(int)> m_done;
 };
 
@@ -590,6 +613,8 @@ public:
 	QString macroId() const { return m_id; }
 	QString title() const;
 	bool isDirty() const { return m_dirty; }
+	/// Wie „Speichern“ (Strg+S, #67).
+	bool saveNow() { return save(); }
 
 signals:
 	/// Gespeichert (Schaltfläche „Speichern“): der Tab kann geschlossen werden.

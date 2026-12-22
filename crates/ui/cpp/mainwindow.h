@@ -202,6 +202,9 @@ public:
 	void showProperties(const QString& id, const QString& category = QString()) override { openProperties(id, category); }
 	void ask(const QString& text, const QStringList& buttons, const std::function<void(int)>& done) override;
 	void prompt(const QString& text, const QString& preset, const std::function<void(const QString&)>& done) override;
+	void confirm(const QString& text, const QStringList& buttons, bool warn, const std::function<void(int)>& done) override;
+	void promptTitled(const QString& title, const QString& text, const QString& preset, const std::function<void(const QString&)>& done) override;
+	void chooseTitled(const QString& title, const QString& text, const QStringList& items, int current, const std::function<void(int)>& done) override;
 	RjHostOverview* findOverview() override;
 
 	/// Zeit vom Programmstart bis zum ersten Zeichnen des Fensters.
@@ -341,6 +344,7 @@ private:
 	void buildAddMenu(QMenu* menu, const QString& parentId);
 	QString currentParentId() const;
 	void moveSelected();
+	void closeOrphanTabs();
 	void duplicateSelected();
 	void toggleFavorite();
 	void reorderSelected(int delta);

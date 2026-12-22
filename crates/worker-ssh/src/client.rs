@@ -162,6 +162,39 @@ impl client::Handler for Handler {
 /// Holt nur den Host-Schlüssel des Servers: Handshake bis zur Schlüsselprüfung, dann Abbruch.
 /// Es findet keine Anmeldung statt (kein Kontosperren-Risiko); `known_hosts` bleibt unverändert.
 pub async fn probe_host_key(host: &str, port: u16, timeout: Duration, legacy: bool) -> Result<PublicKey, SshError> {
+    probe_with(host, port, timeout, preferred(legacy)).await
+}
+
+/// Host-Schlüssel des Servers je Schlüsselart (Ed25519, ECDSA, RSA): je Art ein Handshake wie [`probe_host_key`], ohne
+/// Anmeldung. Arten, die der Server nicht anbietet, fehlen; ist er nicht erreichbar, endet die Abfrage sofort.
+pub async fn probe_host_keys(host: &str, port: u16, timeout: Duration) -> Result<Vec<PublicKey>, SshError> {
+    use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
+    let ecdsa = |curve| vec![Algorithm::Ecdsa { curve }];
+    let kinds = [
+        vec![Algorithm::Ed25519],
+        ecdsa(EcdsaCurve::NistP256),
+        ecdsa(EcdsaCurve::NistP384),
+        ecdsa(EcdsaCurve::NistP521),
+        vec![Algorithm::Rsa { hash: Some(HashAlg::Sha512) }, Algorithm::Rsa { hash: Some(HashAlg::Sha256) }, Algorithm::Rsa { hash: None }],
+    ];
+    let mut found: Vec<PublicKey> = Vec::new();
+    let mut last = None;
+    for kind in kinds {
+        let wanted = russh::Preferred { key: kind.into(), ..preferred(false) };
+        match probe_with(host, port, timeout, wanted).await {
+            Ok(k) if !found.iter().any(|f| f.key_data() == k.key_data()) => found.push(k),
+            Ok(_) => {}
+            Err(e @ (SshError::Connect(..) | SshError::Timeout)) => return Err(e),
+            Err(e) => last = Some(e),
+        }
+    }
+    match last {
+        Some(e) if found.is_empty() => Err(e),
+        _ => Ok(found),
+    }
+}
+
+async fn probe_with(host: &str, port: u16, timeout: Duration, preferred: russh::Preferred) -> Result<PublicKey, SshError> {
     struct Probe(Option<oneshot::Sender<PublicKey>>);
     impl client::Handler for Probe {
         type Error = SshError;
@@ -181,7 +214,7 @@ pub async fn probe_host_key(host: &str, port: u16, timeout: Duration, legacy: bo
         .await
         .map_err(|_| SshError::Timeout)?
         .map_err(|e| SshError::Connect(format!("{host}:{port}"), e.to_string()))?;
-    let config = Arc::new(client::Config { inactivity_timeout: Some(timeout), preferred: preferred(legacy), ..Default::default() });
+    let config = Arc::new(client::Config { inactivity_timeout: Some(timeout), preferred, ..Default::default() });
     let (tx, mut rx) = oneshot::channel();
     let outcome = tokio::time::timeout(timeout, client::connect_stream(config, stream, Probe(Some(tx)))).await;
     match rx.try_recv() {
@@ -411,6 +444,9 @@ impl SshConnection {
         let (mut read, write) = ch.split();
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
+            // Sauberes Ende: Die Gegenstelle schließt den Kanal (EOF/Close). Endet der Strom ohne das, ist die
+            // Verbindung abgerissen.
+            let mut clean = false;
             while let Some(msg) = read.wait().await {
                 match msg {
                     ChannelMsg::Data { data } => {
@@ -424,11 +460,14 @@ impl SshConnection {
                     ChannelMsg::ExitStatus { exit_status } => {
                         let _ = tx.send(ShellEvent::Exit(exit_status));
                     }
-                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    ChannelMsg::Eof | ChannelMsg::Close => {
+                        clean = true;
+                        break;
+                    }
                     _ => {}
                 }
             }
-            let _ = tx.send(ShellEvent::Closed);
+            let _ = tx.send(if clean { ShellEvent::Ended } else { ShellEvent::Closed });
         });
         Ok(Shell { write: Writer::Ssh(write), events: rx })
     }
@@ -521,6 +560,14 @@ impl SshConnection {
         Ok(n)
     }
 
+    /// Verzeichnis per SFTP anlegen (eine Ebene). Ab 0.1.90.
+    pub async fn sftp_mkdir(&self, path: &str) -> Result<(), SshError> {
+        let sftp = self.sftp_session().await?;
+        let r = sftp.create_dir(path).await.map_err(|e| SshError::Sftp(format!("{path}: {e}")));
+        let _ = sftp.close().await;
+        r
+    }
+
     pub async fn disconnect(&self) {
         let _ = self.handle.disconnect(Disconnect::ByApplication, "", "de").await;
     }
@@ -531,7 +578,10 @@ impl SshConnection {
 pub enum ShellEvent {
     Data(Vec<u8>),
     Exit(u32),
+    /// Verbindung abgerissen (Lesefehler, Zeitüberschreitung, Gegenstelle weg).
     Closed,
+    /// Die Gegenstelle hat die Sitzung sauber beendet (z. B. exit, logout): gewolltes Ende.
+    Ended,
 }
 
 /// Befehle an eine Shell über einen einfachen Datenstrom (Telnet, siehe `crate::telnet`).
@@ -603,7 +653,7 @@ impl rj_tasks::macros::MacroIo for BlockingShell<'_> {
             Err(_) => Ok(None),
             Ok(Some(ShellEvent::Data(d))) => Ok(Some(d)),
             Ok(Some(ShellEvent::Exit(_))) => Ok(Some(Vec::new())),
-            Ok(Some(ShellEvent::Closed)) | Ok(None) => {
+            Ok(Some(ShellEvent::Closed | ShellEvent::Ended)) | Ok(None) => {
                 Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "Verbindung beendet"))
             }
         }

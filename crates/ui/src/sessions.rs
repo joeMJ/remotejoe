@@ -182,6 +182,10 @@ pub enum UiEvent {
     LockRefused { error: String },
     /// Änderungen aus einer Erweiterung ließen sich nicht von selbst speichern.
     AutosaveFailed { error: String },
+    /// Die Schlüsseldatenbank lag als KDBX 4.0 vor und wurde eben als KDBX 4.1 gespeichert (einmaliger Hinweis, #77).
+    FormatUpgraded,
+    /// Die Sitzung wurde am Ziel gewollt beendet und die Einstellung sagt „Tab schließen“ (#78).
+    CloseRequested { s: SessionId },
     /// Aufwachen aus dem Standby erkannt.
     Resumed,
     /// Ein Makro in einer Sitzung ist zu Ende (`ok`) oder fehlgeschlagen.
@@ -341,6 +345,8 @@ pub struct Manager {
     resume_until: Option<Instant>,
     /// Sitzungen, die nach dem Aufwachen neu verbunden werden (Hinweis im Tab).
     resumed: std::collections::BTreeSet<SessionId>,
+    /// Gewolltes Ende einer Sitzung am Ziel: Tab schließen statt offen lassen (Einstellung „Allgemein“, #78).
+    close_on_end: bool,
     /// Sitzungen über einen Tunnel: das Neuverbinden steuert die App (Tunnel zuerst).
     hold: std::collections::BTreeSet<SessionId>,
     /// Gesperrt: Zugangsdaten sind gelöscht; Neuverbinden wartet auf das Entsperren.
@@ -399,6 +405,7 @@ impl Manager {
         Manager {
             resume_until: None,
             resumed: Default::default(),
+            close_on_end: false,
             hold: Default::default(),
             locked: false,
             deferred: Default::default(),
@@ -417,6 +424,11 @@ impl Manager {
             macro_taps: HashMap::new(),
             all_text: HashMap::new(),
         }
+    }
+
+    /// Nach einem gewollten Ende der Sitzung am Ziel den Tab schließen (sonst bleibt er mit „Wiederverbinden“).
+    pub fn set_close_on_end(&mut self, on: bool) {
+        self.close_on_end = on;
     }
 
     /// Setzt das Farbschema aller offenen und künftigen Terminals.
@@ -1386,6 +1398,9 @@ impl Manager {
                 }
                 if name == "disconnected" && !deliberate {
                     self.schedule_reconnect(s);
+                }
+                if deliberate && self.close_on_end {
+                    self.pending.push(UiEvent::CloseRequested { s });
                 }
             }
             FromWorker::SharedFrame { handle, width, height } => {

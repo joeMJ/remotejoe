@@ -21,6 +21,8 @@ RjHostBackend* SettingsTab::hostBackend() const
 #include <QtGui/QDesktopServices>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QEvent>
+#include <QtCore/QPointer>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QFileDialog>
@@ -118,7 +120,9 @@ SettingsTab::SettingsTab(RjBackend* backend, QWidget* parent)
 	lay->addLayout(body, 1);
 
 	m_loading = true;
-	// Gruppen: Sicherheit, Darstellung, Daten, Funktionen der Erweiterungen, Lizenz, Claude.
+	// Gruppen: Allgemein, Sicherheit, Darstellung, Daten, Funktionen der Erweiterungen, Lizenz, Claude.
+	addGroupIcon(QStringLiteral("sliders"), T("settings.group.general"), 0);
+	addArea(QStringLiteral("general"), T("settings.general.sessions"), pageGeneral(), true, 1);
 	addGroupIcon(QStringLiteral("shield-halved"), T("settings.group.security"), 0);
 	addArea(QStringLiteral("lock"), T("settings.lock.entry"), pageLock(), true, 1);
 	addArea(QStringLiteral("keys"), T("settings.keys"), pageKeys(), true, 1);
@@ -158,7 +162,7 @@ SettingsTab::SettingsTab(RjBackend* backend, QWidget* parent)
 	  QJsonDocument::fromJson(m_backend->lizenzJson().toUtf8()).object().value(QStringLiteral("lizenz")).toObject().isEmpty());
 	m_loading = false;
 	reload();
-	showSection(QStringLiteral("lock"));
+	showSection(QStringLiteral("general"));
 }
 
 void SettingsTab::addGroup(const QString& title, int indent)
@@ -212,6 +216,71 @@ void SettingsTab::showSection(const QString& key)
 QString SettingsTab::edit(const QJsonObject& cmd)
 {
 	return m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+namespace rjui
+{
+/// Schaltet ein Kästchen um, wenn auf den zugehörigen (umbrechenden) Text geklickt wird.
+class ClickToggle : public QObject
+{
+public:
+	ClickToggle(QCheckBox* box, QObject* parent) : QObject(parent), m_box(box) {}
+	bool eventFilter(QObject* o, QEvent* e) override
+	{
+		if (e->type() == QEvent::MouseButtonRelease && m_box && m_box->isEnabled())
+		{
+			m_box->toggle();
+			return true;
+		}
+		return QObject::eventFilter(o, e);
+	}
+
+private:
+	QPointer<QCheckBox> m_box;
+};
+}
+
+QWidget* SettingsTab::pageGeneral()
+{
+	auto T = [this](const char* k) { return rjText(m_backend, k); };
+	auto* w = new QWidget;
+	auto* v = new QVBoxLayout(w);
+	auto* f = new QFormLayout;
+	// Ende einer Sitzung am Ziel (#78): Tab offen lassen (Vorgabe) oder schließen.
+	m_sessionEnd = new QComboBox(w);
+	m_sessionEnd->addItem(T("settings.general.end.keep"), QStringLiteral("keep"));
+	m_sessionEnd->addItem(T("settings.general.end.close"), QStringLiteral("close"));
+	f->addRow(T("settings.general.end"), m_sessionEnd);
+	f->addRow(QString(), hint(T("settings.general.end.hint"), w));
+	// Vorgabe für neue Ziele: Übersichtsseite bei Einfachklick nicht öffnen.
+	// Langer Text: Kästchen ohne Text plus umbrechender Text daneben (ein Klick darauf schaltet um).
+	m_newNoOverview = new QCheckBox(w);
+	auto* noOvText = new QLabel(T("settings.general.no_overview"), w);
+	noOvText->setWordWrap(true);
+	noOvText->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+	noOvText->setAccessibleName(T("settings.general.no_overview"));
+	m_newNoOverview->setAccessibleName(T("settings.general.no_overview"));
+	noOvText->installEventFilter(new rjui::ClickToggle(m_newNoOverview, noOvText));
+	auto* noOvRow = new QHBoxLayout;
+	noOvRow->addWidget(m_newNoOverview, 0, Qt::AlignTop);
+	noOvRow->addWidget(noOvText, 1);
+	f->addRow(QString(), noOvRow);
+	f->addRow(QString(), hint(T("settings.general.no_overview.hint"), w));
+	v->addLayout(f);
+	v->addStretch(1);
+	connect(m_sessionEnd, &QComboBox::currentIndexChanged, this, [this] {
+		if (m_loading)
+			return;
+		edit({ { QStringLiteral("op"), QStringLiteral("set_settings") }, { QStringLiteral("session_end"), m_sessionEnd->currentData().toString() } });
+		emit status(rjText(m_backend, "status.saved"));
+	});
+	connect(m_newNoOverview, &QCheckBox::toggled, this, [this](bool on) {
+		if (m_loading)
+			return;
+		edit({ { QStringLiteral("op"), QStringLiteral("set_settings") }, { QStringLiteral("new_target_no_overview"), on } });
+		emit status(rjText(m_backend, "status.saved"));
+	});
+	return w;
 }
 
 QWidget* SettingsTab::pageLock()
@@ -789,6 +858,9 @@ void SettingsTab::reload()
 {
 	m_loading = true;
 	const QJsonObject s = parseObj(edit({ { QStringLiteral("op"), QStringLiteral("settings") } }));
+	if (const int i = m_sessionEnd->findData(s.value(QStringLiteral("session_end")).toString(QStringLiteral("keep"))); i >= 0)
+		m_sessionEnd->setCurrentIndex(i);
+	m_newNoOverview->setChecked(s.value(QStringLiteral("new_target_no_overview")).toBool());
 	if (const int i = m_idle->findData(s.value(QStringLiteral("lock_after_idle_mins")).toInt()); i >= 0)
 		m_idle->setCurrentIndex(i);
 	m_disconnect->setChecked(s.value(QStringLiteral("disconnect_on_lock")).toBool());

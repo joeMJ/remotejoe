@@ -95,10 +95,11 @@ impl HostShared for AppShared {
             }
             "ps_run" => self.cli.ps_run(CliTicket(a["ticket"].as_u64().unwrap_or(0)), a["script"].as_str().unwrap_or_default()),
             "cli_ticket_info" => Ok(self.cli.info(CliTicket(a["ticket"].as_u64().unwrap_or(0)))),
-            "file_list" | "file_get" | "file_put" => {
+            "file_list" | "file_get" | "file_put" | "file_mkdir" => {
                 let proto = a["protocol"].as_str().unwrap_or("sftp");
                 self.cli.file_op(CliTicket(a["ticket"].as_u64().unwrap_or(0)), proto, &op[5..], &a)
             }
+            "ssh_host_keys" => crate::hostkeys::read(a["host"].as_str().unwrap_or_default(), a["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(22)),
             "http_request" => self.cli.http(CliTicket(a["ticket"].as_u64().unwrap_or(0)), &a),
             "snmp_walk" => {
                 let max = a["max"].as_u64().unwrap_or(500).min(5000) as usize;
@@ -341,7 +342,8 @@ impl App {
                 let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
                 rj_core::edit::keep_core_settings_index(&self.index, &mut index);
                 check_index_apply(&self.index, &index)?;
-                self.index = index;
+                let before = std::mem::replace(&mut self.index, index);
+                self.new_target_defaults(&before);
                 Ok(Value::Null)
             }
             "index_apply" => {
@@ -353,6 +355,7 @@ impl App {
                 // ersetzen (Vorfall 01.12.2026: leeres Ersatzverzeichnis nach unbekanntem Zieltyp).
                 check_index_apply(&self.index, &index)?;
                 let before = std::mem::replace(&mut self.index, index);
+                self.new_target_defaults(&before);
                 self.commit(a["label"].as_str().unwrap_or("Erweiterung"), before);
                 self.autosave.request(std::time::Instant::now());
                 Ok(Value::Null)

@@ -310,6 +310,25 @@ impl App {
         }
     }
 
+    /// Vorgaben für neu angelegte Ziele (#78): Ziele, die es in `before` nicht gab, bekommen „Übersichtsseite bei
+    /// Einfachklick nicht öffnen“, wenn das in den Einstellungen vorbelegt ist. Vorhandene Ziele bleiben unverändert.
+    pub(crate) fn new_target_defaults(&mut self, before: &Index) {
+        if !self.config.general.new_target_no_overview {
+            return;
+        }
+        let old: HashSet<Uuid> = edit::targets_below(before, before.root.id).into_iter().collect();
+        fn walk(f: &mut rj_core::Folder, old: &HashSet<Uuid>) {
+            for n in &mut f.children {
+                match n {
+                    Node::Target(t) if !old.contains(&t.id) => t.settings.no_overview = true,
+                    Node::Folder(sub) => walk(sub, old),
+                    _ => {}
+                }
+            }
+        }
+        walk(&mut self.index.root, &old);
+    }
+
     /// Übernimmt den geänderten Index in den Tresor und merkt den vorherigen
     /// Zustand für „Rückgängig“.
     pub(crate) fn commit(&mut self, label: &str, before: Index) {
@@ -846,6 +865,8 @@ impl App {
             }
             "settings" => Ok({
                 let mut v = json!({
+                "session_end": self.config.general.session_end,
+                "new_target_no_overview": self.config.general.new_target_no_overview,
                 "lock_after_idle_mins": self.config.security.lock_after_idle_mins,
                 "disconnect_on_lock": self.config.security.disconnect_on_lock,
                 "accept_key_errors": self.config.security.accept_key_errors,
@@ -870,6 +891,13 @@ impl App {
                 v
             }),
             "set_settings" => {
+                if let Some(k) = c.get("session_end").and_then(Value::as_str).filter(|k| matches!(*k, "keep" | "close")) {
+                    self.config.general.session_end = k.to_string();
+                    self.sessions.set_close_on_end(self.config.general.close_on_end());
+                }
+                if let Some(b) = c.get("new_target_no_overview").and_then(Value::as_bool) {
+                    self.config.general.new_target_no_overview = b;
+                }
                 if let Some(m) = c.get("lock_after_idle_mins").and_then(Value::as_u64) {
                     self.config.security.lock_after_idle_mins = m.min(24 * 60) as u32;
                     self.idle.set_minutes(self.config.security.lock_after_idle_mins, std::time::Instant::now());
@@ -1493,6 +1521,7 @@ impl App {
                         if t.settings.icon_color.is_none() {
                             t.settings.icon_color = Some(self.config.appearance.new_icon_color.clone()).filter(|c| rj_core::ICON_COLORS.contains(&c.as_str()));
                         }
+                        t.settings.no_overview = t.settings.no_overview || self.config.general.new_target_no_overview;
                         edit::insert(&mut self.index, parent, Node::Target(t), None).map(|id| json!({ "id": id }))
                     }
                     None => return Err(format!("Unbekannter Typ „{other}“")),
@@ -1553,6 +1582,7 @@ impl App {
                 return Err(e.to_string());
             }
         };
+        self.new_target_defaults(&before);
         if let Some(cred) = c.get("credential").filter(|v| str_of(v, "mode").is_some_and(|m| m != "inherit")) {
             // Bei „direkt“ entsteht ein gemeinsamer KDBX-Eintrag, den alle
             // neuen Ziele verwenden.
@@ -2528,6 +2558,9 @@ impl App {
             Ok(saved) => {
                 self.index = v.index().index.clone();
                 self.autosave.clear();
+                if v.take_format_upgraded() {
+                    self.format_notice = true;
+                }
                 if saved && backup {
                     let _ = self.backup_start(None, false);
                 }
@@ -3272,6 +3305,32 @@ pub(crate) mod tests {
         assert_eq!(rj_core::schema::written_version(&app.index), rj_core::SCHEMA_VERSION, "immer die aktuelle Datenbankversion");
     }
 
+
+    #[test]
+    fn new_target_no_overview_preset_only_for_new_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _path, _key) = app_with_vault(dir.path());
+        // Ohne Einstellungsdatei: nichts in die config.toml des Benutzers schreiben, nichts von dort lesen.
+        app.config_path = None;
+        app.config.general = Default::default();
+        let root = app.index.root.id;
+        let old = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "ssh", "name": "alt" }))["id"].as_str().unwrap().to_string();
+        let no_ov = |app: &App, id: &str| app.target(id.parse().unwrap()).unwrap().settings.no_overview;
+        assert!(!no_ov(&app, &old), "ohne Einstellung wie bisher");
+        cmd(&mut app, json!({ "op": "set_settings", "new_target_no_overview": true, "session_end": "close" }));
+        let s = cmd(&mut app, json!({ "op": "settings" }));
+        assert_eq!((s["new_target_no_overview"].as_bool(), s["session_end"].as_str()), (Some(true), Some("close")), "{s}");
+        let new = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "telnet", "name": "neu" }))["id"].as_str().unwrap().to_string();
+        assert!(no_ov(&app, &new), "neues Ziel vorbelegt");
+        assert!(!no_ov(&app, &old), "vorhandenes Ziel unverändert");
+        let b = cmd(&mut app, json!({ "op": "bulk_add", "parent": root, "kind": "ssh", "text": "192.0.2.10\n192.0.2.11", "pattern": "{host}" }));
+        for id in b["created"].as_array().unwrap() {
+            assert!(no_ov(&app, id.as_str().unwrap()), "auch „Mehrere Ziele“ wird vorbelegt");
+        }
+        assert!(!no_ov(&app, &old));
+        cmd(&mut app, json!({ "op": "set_settings", "session_end": "anders" }));
+        assert_eq!(cmd(&mut app, json!({ "op": "settings" }))["session_end"], "close", "unbekannte Werte werden nicht übernommen");
+    }
 
     #[test]
     fn merge_same_address_preview_apply_and_undo() {

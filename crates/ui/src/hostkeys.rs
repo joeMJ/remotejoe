@@ -32,6 +32,18 @@ fn offen() -> std::sync::MutexGuard<'static, Vec<Offen>> {
     OFFEN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Host-Schlüssel eines SSH-Servers je Schlüsselart lesen (ohne Anmeldung, nichts wird gespeichert):
+/// `[{ algorithm, sha256, md5 }]`. Blockiert.
+pub fn read(host: &str, port: u16) -> Result<Value, String> {
+    let host = host.trim();
+    if host.is_empty() || port == 0 {
+        return Err("Server oder Port fehlt".into());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let keys = rt.block_on(rj_ssh::client::probe_host_keys(host, port, Duration::from_secs(8))).map_err(|e| e.to_string())?;
+    Ok(keys.iter().map(|k| json!({ "algorithm": k.algorithm().to_string(), "sha256": rj_ssh::known_hosts::fingerprint(k), "md5": rj_ssh::known_hosts::fingerprint_md5(k) })).collect())
+}
+
 /// Vorgang mit Zustimmung „nur dieses Mal“ für genau diesen Fingerabdruck; gilt nur in diesem Faden und nur für `f`.
 pub fn einmal<T>(fingerprint: Option<&str>, f: impl FnOnce() -> T) -> T {
     struct Zurueck(Option<String>);

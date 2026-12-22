@@ -74,6 +74,13 @@ pub fn fingerprint(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
 }
 
+/// Fingerabdruck in der älteren Schreibweise (MD5, 16 Bytes mit Doppelpunkten), die manche Geräte noch anzeigen.
+pub fn fingerprint_md5(key: &PublicKey) -> Option<String> {
+    use md5::Digest;
+    let sum = md5::Md5::digest(key.to_bytes().ok()?);
+    Some(sum.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"))
+}
+
 /// Eine Zeile der Datei.
 #[derive(Debug, Clone)]
 enum Line {

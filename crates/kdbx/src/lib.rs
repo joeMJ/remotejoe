@@ -268,6 +268,8 @@ pub struct Vault {
     created: BTreeSet<Uuid>,
     /// Abgeleiteter Schlüssel der Indexdatei (nur bei `IndexStorage::IndexFile`).
     index_file_key: Option<index_file::FileKey>,
+    /// Beim letzten Speichern von KDBX 4.0 auf 4.1 umgestellt (#77; für einen einmaligen Hinweis).
+    format_upgraded: bool,
 }
 
 impl Vault {
@@ -287,6 +289,7 @@ impl Vault {
             index: LoadedIndex { index: Index::default(), original_version: rj_core::SCHEMA_VERSION, read_only: false, notice: None },
             base_index_sha: None,
             index_dirty: true,
+            format_upgraded: false,
             clean_index: None,
             ops: Vec::new(),
             created: BTreeSet::new(),
@@ -307,6 +310,7 @@ impl Vault {
             index: LoadedIndex { index: Index::default(), original_version: rj_core::SCHEMA_VERSION, read_only: false, notice: None },
             base_index_sha: None,
             index_dirty: false,
+            format_upgraded: false,
             clean_index: None,
             ops: Vec::new(),
             created: BTreeSet::new(),
@@ -770,6 +774,11 @@ impl Vault {
     /// verändert, wird sie neu eingelesen und zusammengeführt; bei einem
     /// Index-Konflikt ohne Wahl kommt [`VaultError::Conflict`] zurück und es
     /// wird nichts geschrieben.
+    /// War das letzte Speichern eine Umstellung von KDBX 4.0 auf 4.1? Einmal lesbar (#77).
+    pub fn take_format_upgraded(&mut self) -> bool {
+        std::mem::take(&mut self.format_upgraded)
+    }
+
     pub fn save(&mut self, choice: Option<ConflictChoice>) -> Result<bool, VaultError> {
         if !self.is_dirty() && !self.changed_on_disk()? {
             return Ok(false);
@@ -850,6 +859,13 @@ impl Vault {
         }
 
         let mut out = Vec::new();
+        // KDBX 4.0 (z. B. von KeePassXC geschrieben) lässt sich lesen, aber nur als 4.1 schreiben (#77).
+        if let keepass::config::DatabaseVersion::KDB4(minor) = self.db.config.version {
+            if minor < 1 {
+                self.db.config.version = keepass::config::DatabaseVersion::KDB4(1);
+                self.format_upgraded = true;
+            }
+        }
         self.db.save(&mut out, self.key.to_db_key()?)?;
         if let Some(dir) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(dir)?;

@@ -78,6 +78,13 @@ fn main() {
                                 send(FromWorker::Output(prompt.as_bytes().to_vec()));
                                 continue;
                             }
+                            // „exit“ beendet die Sitzung gewollt (wie bei SSH): kein Abbruch, kein automatisches
+                            // Neuverbinden; je nach Einstellung schließt der Tab.
+                            if cmd.trim().eq_ignore_ascii_case("exit") {
+                                session = None;
+                                send(FromWorker::State(SessionState::Ended { reason: "Sitzung beendet (exit)".into() }));
+                                continue;
+                            }
                             let s = session.as_mut().expect("Sitzung vorhanden");
                             let r = s.run(&cmd, |rec| {
                                 let txt = rec.text.replace('\n', "\r\n");

@@ -37,6 +37,8 @@ pub struct Config {
     /// Optionale Schlüsseldatei.
     pub key_file: Option<PathBuf>,
     pub index_storage: IndexStorage,
+    /// Allgemein: Sitzungen und Ziele (#78).
+    pub general: GeneralSettings,
     pub window: WindowState,
     pub connection: ConnectionDefaults,
     pub security: SecurityDefaults,
@@ -52,6 +54,29 @@ pub struct Config {
     pub backup: BackupSettings,
     /// Zwischenspeicher der Web-Profile.
     pub web_cache: WebCacheSettings,
+}
+
+/// Allgemeine Einstellungen (Bereich „Sitzungen und Ziele“).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralSettings {
+    /// Nach einem gewollten Ende der Sitzung am Ziel (exit, logout, Abmelden): `keep` = Tab offen lassen
+    /// (Wiederverbinden), `close` = Tab schließen. Abbrüche lassen den Tab immer offen.
+    pub session_end: String,
+    /// Neue Ziele: „Übersichtsseite bei Einfachklick nicht öffnen“ vorbelegen.
+    pub new_target_no_overview: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        GeneralSettings { session_end: "keep".into(), new_target_no_overview: false }
+    }
+}
+
+impl GeneralSettings {
+    pub fn close_on_end(&self) -> bool {
+        self.session_end == "close"
+    }
 }
 
 /// Zwischenspeicher der Web-Profile (`daten/web-profile/<Ziel>`): Grenze je Ziel und Aufbewahrung. Anmeldung
@@ -252,6 +277,7 @@ impl Default for Config {
             kdbx_path: None,
             key_file: None,
             index_storage: IndexStorage::default(),
+            general: GeneralSettings::default(),
             window: WindowState::default(),
             connection: ConnectionDefaults::default(),
             security: SecurityDefaults::default(),
@@ -589,6 +615,25 @@ mod tests {
         let c = Config::load(&p).unwrap();
         assert_eq!(c.connection.keepalive_secs, 10);
         assert_eq!(c.connection.connect_timeout_secs, 15);
+    }
+
+    #[test]
+    fn general_settings_default_and_roundtrip() {
+        // Ohne Abschnitt [general]: Tab offen lassen, keine Vorbelegung (Verhalten wie bisher).
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.toml");
+        std::fs::write(&p, "[connection]\nkeepalive_secs = 10\n").unwrap();
+        let mut c = Config::load(&p).unwrap();
+        assert_eq!(c.general.session_end, "keep");
+        assert!(!c.general.close_on_end());
+        assert!(!c.general.new_target_no_overview);
+        c.general.session_end = "close".into();
+        c.general.new_target_no_overview = true;
+        c.save(&p).unwrap();
+        let t: toml::Table = toml::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(t["general"]["session_end"].as_str(), Some("close"));
+        assert_eq!(t["general"]["new_target_no_overview"].as_bool(), Some(true));
+        assert!(Config::load(&p).unwrap().general.close_on_end());
     }
 
     #[test]

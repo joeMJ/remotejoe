@@ -212,18 +212,33 @@ pub struct DialogStep {
     /// Dateiservers durch das Gerät); `answer` bleibt leer, das Kennwort erscheint nirgends im Protokoll. Ab 0.1.80.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ticket: Option<u64>,
+    /// Rückfragen, deren Antwort vom Text des Geräts abhängt. Eigenes Feld: Ein älterer Kern beantwortet sie gar nicht,
+    /// statt ungeprüft zuzustimmen. Ab 0.1.90.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<CheckedAnswer>,
+}
+
+/// Bedingte Antwort auf eine Rückfrage: Kommt einer der Texte in `expected` als ganzes Wort in der Ausgabe seit der letzten
+/// Eingabe vor, lautet die Antwort `answer`, sonst `otherwise` (auch bei leerer Liste). Groß- und Kleinschreibung zählt;
+/// Zeilenumbrüche innerhalb des Textes (Breite der Sitzung) stören nicht.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedAnswer {
+    pub prompt: String,
+    pub expected: Vec<String>,
+    pub answer: String,
+    pub otherwise: String,
 }
 
 impl DialogStep {
     pub fn cmd(c: &str) -> Self {
-        DialogStep { command: c.to_string(), prompt: None, answer: None, answers: Vec::new(), secret_ticket: None }
+        DialogStep { command: c.to_string(), prompt: None, answer: None, answers: Vec::new(), secret_ticket: None, checked: Vec::new() }
     }
     pub fn ask(c: &str, prompt: &str, answer: &str) -> Self {
-        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: Some(answer.to_string()), answers: Vec::new(), secret_ticket: None }
+        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: Some(answer.to_string()), answers: Vec::new(), secret_ticket: None, checked: Vec::new() }
     }
     /// Rückfrage, deren Antwort das Kennwort des Tickets `ticket` ist.
     pub fn ask_secret(c: &str, prompt: &str, ticket: CliTicket) -> Self {
-        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: None, answers: Vec::new(), secret_ticket: Some(ticket.0) }
+        DialogStep { command: c.to_string(), prompt: Some(prompt.to_string()), answer: None, answers: Vec::new(), secret_ticket: Some(ticket.0), checked: Vec::new() }
     }
     /// Weitere Rückfrage mit Antwort anhängen.
     pub fn also(mut self, prompt: &str, answer: &str) -> Self {
@@ -682,6 +697,16 @@ pub trait HostSharedExt {
     /// Datei über einen Schein ablegen (`local` nach `remote` auf dem Server, wird überschrieben); Bytes. Ab 0.1.80.
     fn file_put(&self, ticket: CliTicket, protocol: &str, local: &std::path::Path, remote: &str) -> Result<u64, String> {
         self.call_json("file_put", json!({ "ticket": ticket.0, "protocol": protocol, "local": local, "remote": remote })).map(|v| v["bytes"].as_u64().unwrap_or(0))
+    }
+    /// Verzeichnis über einen Schein anlegen (eine Ebene, `path` auf dem Server). Ab 0.1.90.
+    fn file_mkdir(&self, ticket: CliTicket, protocol: &str, path: &str) -> Result<(), String> {
+        self.call_json("file_mkdir", json!({ "ticket": ticket.0, "protocol": protocol, "path": path })).map(|_| ())
+    }
+    /// Host-Schlüssel eines SSH-Servers lesen, ohne Anmeldung; `known_hosts` bleibt unverändert. Je Schlüsselart ein Eintrag
+    /// `{ algorithm, sha256, md5 }` (`sha256` als `SHA256:…`, `md5` als 16 Bytes mit Doppelpunkten). Blockiert, nur in
+    /// einem Hintergrundfaden aufrufen. Ab 0.1.90.
+    fn ssh_host_keys(&self, host: &str, port: u16) -> Result<Vec<Value>, String> {
+        self.call_json("ssh_host_keys", json!({ "host": host, "port": port })).map(|v| v.as_array().cloned().unwrap_or_default())
     }
     /// Adresse und Port hinter einem Schein (ohne Zugangsdaten), z. B. für Protokolle.
     fn cli_ticket_info(&self, ticket: CliTicket) -> Value {

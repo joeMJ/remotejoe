@@ -382,7 +382,6 @@ FilesTab::FilesTab(RjBackend* backend, quint64 card, const QString& key, const Q
 	lay->addLayout(head);
 
 	m_bar = new ActionBar(backend, this);
-	lay->addWidget(m_bar);
 	m_security = new SecurityBar(backend, this);
 	lay->addWidget(m_security);
 
@@ -691,7 +690,7 @@ FilesTab::FilesTab(RjBackend* backend, quint64 card, const QString& key, const Q
 				const QJsonObject item{ { QStringLiteral("dir"), QStringLiteral("up") }, { QStringLiteral("local"), path }, { QStringLiteral("remote"), remote },
 					                    { QStringLiteral("is_dir"), false }, { QStringLiteral("size"), QFileInfo(path).size() }, { QStringLiteral("policy"), QStringLiteral("overwrite") } };
 				call({ { QStringLiteral("op"), QStringLiteral("ft_enqueue") }, { QStringLiteral("items"), QJsonArray{ item } }, { QStringLiteral("start"), true } });
-			});
+			}, true);
 		});
 	});
 
@@ -711,6 +710,9 @@ FilesTab::FilesTab(RjBackend* backend, quint64 card, const QString& key, const Q
 	const QJsonArray savedQueue = m_saved.value(QStringLiteral("queue")).toArray();
 	if (!savedQueue.isEmpty())
 		m_bar->ask(savedQueue.size() == 1 ? T("files.queue.restore.one") : T("files.queue.restore").arg(savedQueue.size()), { T("files.queue.restore.yes"), T("files.queue.restore.no") }, [this, savedQueue](int i) {
+			// Esc/„Abbrechen“: nur das Popup schließen; die gespeicherte Warteschlange bleibt für später.
+			if (i < 0)
+				return;
 			if (i == 0)
 				call({ { QStringLiteral("op"), QStringLiteral("ft_queue") }, { QStringLiteral("action"), QStringLiteral("import") }, { QStringLiteral("items"), savedQueue } });
 			m_saved.remove(QStringLiteral("queue"));
@@ -768,7 +770,8 @@ void FilesTab::finish()
 	// Offene Einträge merken und beim nächsten Öffnen anbieten.
 	const QJsonObject ex = callObj({ { QStringLiteral("op"), QStringLiteral("ft_queue") }, { QStringLiteral("action"), QStringLiteral("export") } });
 	const QJsonArray items = ex.value(QStringLiteral("items")).toArray();
-	QJsonArray open;
+	// Noch nicht beantwortete gespeicherte Einträge (Popup mit Esc geschlossen) bleiben vorn erhalten.
+	QJsonArray open = m_saved.value(QStringLiteral("queue")).toArray();
 	for (const QJsonValue& v : items)
 		open.append(v);
 	if (!open.isEmpty())
@@ -786,7 +789,7 @@ void FilesTab::askClose(std::function<void()> done)
 	m_bar->ask((n == 1 ? T("files.close.busy.one") : T("files.close.busy").arg(n)), { T("files.close.yes") }, [done](int i) {
 		if (i == 0 && done)
 			done();
-	});
+	}, true);
 }
 
 void FilesTab::wipeSecrets()
@@ -1207,7 +1210,7 @@ void FilesTab::localMkdir(bool enter)
 			setLocalDir(p);
 		else
 			fillLocalList();
-	});
+	}, T("popup.title.mkdir"));
 }
 
 void FilesTab::localDelete()
@@ -1226,7 +1229,7 @@ void FilesTab::localDelete()
 		if (!failed.isEmpty())
 			emit status(T("files.local.delete.failed").arg(failed.join(QStringLiteral(", "))));
 		fillLocalList();
-	});
+	}, true);
 }
 
 void FilesTab::localRename()
@@ -1244,7 +1247,7 @@ void FilesTab::localRename()
 		if (!QFile::rename(fi.absoluteFilePath(), fi.dir().absoluteFilePath(n)))
 			emit status(T("files.local.rename.failed").arg(fi.fileName()));
 		fillLocalList();
-	});
+	}, T("popup.title.rename"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1506,7 +1509,7 @@ void FilesTab::remoteMkdir(bool enter)
 			else
 				requestList(m_remoteDir);
 		});
-	});
+	}, T("popup.title.mkdir"));
 }
 
 void FilesTab::remoteMkfile()
@@ -1518,7 +1521,7 @@ void FilesTab::remoteMkfile()
 		const QString p = n.startsWith(QLatin1Char('/')) ? n : joinRemote(m_remoteDir, n);
 		const QJsonObject r = callObj({ { QStringLiteral("op"), QStringLiteral("ft_mkfile") }, { QStringLiteral("path"), p } });
 		m_reqDone.insert(quint64(r.value(QStringLiteral("req")).toInteger()), [this](const QJsonObject&) { requestList(m_remoteDir); });
-	});
+	}, T("popup.title.mkfile"));
 }
 
 void FilesTab::remoteDelete()
@@ -1534,7 +1537,7 @@ void FilesTab::remoteDelete()
 			paths.append(QJsonObject{ { QStringLiteral("path"), v.toObject().value(QStringLiteral("path")) }, { QStringLiteral("dir"), v.toObject().value(QStringLiteral("dir")) } });
 		const QJsonObject r = callObj({ { QStringLiteral("op"), QStringLiteral("ft_delete") }, { QStringLiteral("paths"), paths } });
 		m_reqDone.insert(quint64(r.value(QStringLiteral("req")).toInteger()), [this](const QJsonObject&) { requestList(m_remoteDir); });
-	});
+	}, true);
 }
 
 void FilesTab::remoteRename()
@@ -1551,7 +1554,7 @@ void FilesTab::remoteRename()
 		const QString to = n.startsWith(QLatin1Char('/')) ? n : joinRemote(parentRemote(from), n);
 		const QJsonObject r = callObj({ { QStringLiteral("op"), QStringLiteral("ft_rename") }, { QStringLiteral("from"), from }, { QStringLiteral("to"), to } });
 		m_reqDone.insert(quint64(r.value(QStringLiteral("req")).toInteger()), [this](const QJsonObject&) { requestList(m_remoteDir); });
-	});
+	}, T("popup.title.rename"));
 }
 
 void FilesTab::remoteChmod()

@@ -1592,7 +1592,6 @@ SessionPane::SessionPane(RjBackend* backend, std::uint64_t session, const QStrin
 	lay->addWidget(headRow);
 	lay->addWidget(m_notice);
 	lay->addWidget(m_security);
-	lay->addWidget(m_ask);
 	lay->addWidget(m_reconnect);
 	if (terminal)
 	{

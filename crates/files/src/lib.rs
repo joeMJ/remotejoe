@@ -232,6 +232,14 @@ pub fn put(acc: &Account<'_>, local: &Path, remote: &str) -> Result<u64> {
     Ok(n)
 }
 
+/// Verzeichnis auf dem Server anlegen (eine Ebene). Ab 0.1.90.
+pub fn mkdir(acc: &Account<'_>, path: &str) -> Result<()> {
+    let mut s = open(acc)?;
+    let r = s.mkdir(path).map_err(|e| FilesError::Protocol(format!("{path}: {e}")));
+    let _ = s.quit();
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

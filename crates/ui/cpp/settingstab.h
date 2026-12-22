@@ -95,6 +95,7 @@ private:
 	void addGroupIcon(const QString& glyph, const QString& title, int indent);
 	QHash<int, QTreeWidgetItem*> m_groupAt;
 	rjui::AreaTree* m_areaTree = nullptr;
+	QWidget* pageGeneral();
 	QWidget* pageLock();
 	QWidget* pageKeys();
 	QWidget* pageCiphers();
@@ -141,6 +142,8 @@ private:
 	bool m_licenseApplied = false;
 	bool m_licenseRemoved = false;
 	// Sperre und Zwischenablage
+	QComboBox* m_sessionEnd = nullptr;
+	class QCheckBox* m_newNoOverview = nullptr;
 	QComboBox* m_idle = nullptr;
 	QCheckBox* m_disconnect = nullptr;
 	QCheckBox* m_keyErrors = nullptr;

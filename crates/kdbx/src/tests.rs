@@ -317,6 +317,35 @@ mod keepassxc {
         assert!(v.missing_references().is_empty());
     }
 
+    /// #77: KeePassXC schreibt eine Datei ohne Merkmale von 4.1 als KDBX 4.0 zurück. remotejoe muss sie öffnen, ändern
+    /// und speichern können (geschrieben wird 4.1); KeePassXC liest sie danach weiter.
+    #[test]
+    fn kdbx40_from_keepassxc_can_be_saved() {
+        if cli().is_none() {
+            eprintln!("keepassxc-cli fehlt – übersprungen");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _, _) = prepare(dir.path(), 10_000);
+        let head = |p: &Path| fs::read(p).unwrap()[8..12].to_vec();
+        assert_eq!(head(&path), [1, 0, 4, 0], "remotejoe schreibt KDBX 4.1");
+        let p = path.to_str().unwrap();
+        run(&["edit", "-q", p, "/remotejoe/Konto", "-u", "aus-keepassxc"], &format!("{PW}\n"));
+        let nach_kx = head(&path);
+        eprintln!("Kopf nach keepassxc-cli: {nach_kx:?}");
+        let mut v = Vault::open(&path, MasterKey::password(PW), IndexStorage::KdbxCustomData).unwrap();
+        v.add_credential(data("Neu", "n", "geheim-neu")).unwrap();
+        v.save(None).expect("Speichern nach KeePassXC (#77)");
+        assert_eq!(head(&path), [1, 0, 4, 0], "gespeichert als KDBX 4.1");
+        assert!(v.take_format_upgraded() && !v.take_format_upgraded(), "Hinweis genau einmal");
+        v.add_credential(data("Noch", "n", "x")).unwrap();
+        v.save(None).unwrap();
+        assert!(!v.take_format_upgraded(), "schon 4.1: kein Hinweis mehr");
+        let v = Vault::open(&path, MasterKey::password(PW), IndexStorage::KdbxCustomData).unwrap();
+        assert!(v.entries().iter().any(|c| c.title == "Neu"));
+        run(&["ls", "-q", p, "/remotejoe"], &format!("{PW}\n"));
+    }
+
     #[test]
     fn index_sizes_survive_keepassxc() {
         if cli().is_none() {

@@ -118,17 +118,32 @@ impl App {
     }
 }
 
-/// Ausgabe einer Befehlszeile für die Diagnosedatei (`RJ_CLI_DUMP`): Hinter einem Wort, das ein Geheimnis ankündigt,
-/// entfällt der Rest der Zeile; auch die Folgezeile, wenn das Wort am Zeilenende steht. Absichtlich grob und ohne
-/// Kenntnis einzelner Geräte: Die Datei dient der Fehlersuche am Ablauf einer Sitzung, nicht dem Inhalt.
+/// Ausgabe einer Befehlszeile für Dateien („Ausgabe speichern …“, Diagnose): Hinter einem Wort, das ein Geheimnis
+/// ankündigt, entfällt der Rest der Zeile. Ohne Kenntnis einzelner Geräte, aber so eng, dass lesbarer Text bleibt (#66):
+/// - „key“, Wörter auf „key“ und „pass“ zählen nur mit folgendem Wert („Press any key to continue“ bleibt);
+/// - lange Hex- und Base64-Wörter entfallen nur in Zeilen mit einem solchen Wort oder einem Konto- bzw. Krypto-Wort
+///   (`user`, `admin`, `login`, `auth`, `crypto`, `cert`; „Build SHA : …“ bleibt);
+/// - die Folgezeile entfällt nur nach einer Kennwort-Abfrage („Password:“), dort steht die Eingabe.
 pub fn mask_output(text: &str) -> String {
     const GONE: &str = "[entfernt]";
     const WORDS: [&str; 15] = ["password", "passwd", "passphrase", "passwort", "kennwort", "secret", "community", "ciphertext", "plaintext", "cleartext", "credential", "token", "psk", "hash", "encrypted"];
-    // Wortteile: `x-passphrase`, `auth_key`, `key=…`, `"secret":`.
-    let hit = |w: &str| {
+    // Gewöhnliche Wörter hinter „key“/„pass“ sind kein Wert („key to continue“, „pass the test“).
+    const PLAIN: [&str; 26] = ["to", "and", "or", "the", "a", "an", "for", "of", "in", "on", "at", "is", "are", "was", "not", "will", "with", "when", "then", "from", "zu", "und", "oder", "der", "die", "das"];
+    let strong = |w: &str| {
         let w = w.to_lowercase();
-        WORDS.iter().any(|k| w.contains(k)) || w.split(|c: char| !c.is_alphanumeric()).any(|p| p == "key" || p.ends_with("key") || p == "pass")
+        WORDS.iter().any(|k| w.contains(k))
     };
+    // „key“, „auth_key“, „x-key=…“, „pass“: Teil eines Worts, getrennt an Nicht-Buchstaben.
+    let weak = |w: &str| w.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|p| p == "key" || p.ends_with("key") || p == "pass");
+    // Konto- und Krypto-Wörter: lange Hexwerte dahinter sind Kennwort-Hashes oder Schlüssel („mgmt-user admin <hash>“).
+    let account = |w: &str| w.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|p| ["user", "admin", "login", "auth", "crypto", "cert"].contains(&p));
+    let value = |w: Option<&str>| w.is_some_and(|v| !PLAIN.contains(&v.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str()) && !v.trim().is_empty());
+    let long = |w: &str| {
+        let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        (w.len() >= 16 && w.chars().all(|c| c.is_ascii_hexdigit())) || (w.len() >= 40 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)))
+    };
+    // Stufe hinter einem Kennwortwort ist kein Wert („password manager“, „password operator“): bleibt stehen.
+    const LEVEL: [&str; 4] = ["manager", "operator", "all", "port-access"];
     let (mut block, mut carry) = (false, false);
     let mut out = Vec::new();
     for l in text.split('\n') {
@@ -146,33 +161,58 @@ pub fn mask_output(text: &str) -> String {
             out.push(GONE.into());
             continue;
         }
-        let mut cut = None;
+        // Wörter mit ihrer Lage in der Zeile.
+        let mut words: Vec<(usize, &str)> = Vec::new();
         let mut at = 0;
         for w in l.split_inclusive(char::is_whitespace) {
-            let end = at + w.trim_end().len();
-            if hit(w) {
-                // `name=wert` und `"name":"wert"` in einem Wort: der Wert beginnt hinter dem Trennzeichen.
-                cut = Some(w.find(['=', ':']).map_or(end, |p| at + p + 1));
-                break;
+            if !w.trim().is_empty() {
+                words.push((at, w.trim_end()));
             }
             at += w.len();
         }
+        let mut cut = None;
+        let mut signal = false;
+        for (i, &(at, w)) in words.iter().enumerate() {
+            let sep = w.find(['=', ':']);
+            // Wert im selben Wort (`name=wert`, `"name":"wert"`), sonst das nächste Wort (ein einzelnes „:“/„=“ übersprungen).
+            let inline = sep.filter(|&p| !w[p + 1..].trim_matches(|c: char| "\"',".contains(c)).is_empty());
+            let next = words.get(i + 1).map(|x| x.1).and_then(|n| if n == ":" || n == "=" { words.get(i + 2).map(|x| x.1) } else { Some(n) });
+            let s = strong(w);
+            if s || weak(w) || account(w) {
+                signal = true;
+            }
+            if s || (weak(w) && (inline.is_some() || value(next))) {
+                let mut c = match sep {
+                    Some(p) => at + p + 1,
+                    None => at + w.len(),
+                };
+                if s && inline.is_none() {
+                    for &(a, n) in &words[i + 1..] {
+                        if !LEVEL.contains(&n.to_lowercase().as_str()) {
+                            break;
+                        }
+                        c = a + n.len();
+                    }
+                }
+                cut = Some(c);
+                break;
+            }
+        }
         match cut {
             Some(c) if !l[c..].trim().is_empty() => out.push(format!("{} {GONE}", l[..c].trim_end())),
-            Some(c) => {
-                carry = !l[..c].trim_end().ends_with(':');
+            _ => {
+                // Kennwort-Abfrage: endet auf ein Kennwort-Wort mit „:“ – die nächste Zeile ist die Eingabe.
+                let end = l.trim_end();
+                carry = end.ends_with(':') && end.trim_end_matches(':').split_whitespace().last().is_some_and(|w| strong(w) || w.eq_ignore_ascii_case("pass"));
                 out.push(l.to_string());
             }
-            None => out.push(l.to_string()),
         }
-        // Schlüssel in Tabellen haben nur eine Spaltenüberschrift: lange Hex- und Base64-Wörter entfallen überall.
-        if let Some(last) = out.last_mut() {
-            let long = |w: &str| {
-                let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-                (w.len() >= 16 && w.chars().all(|c| c.is_ascii_hexdigit())) || (w.len() >= 40 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)))
-            };
-            if last.split_whitespace().any(long) {
-                *last = last.split(' ').map(|w| if long(w.trim()) { GONE } else { w }).collect::<Vec<_>>().join(" ");
+        // Schlüssel als lange Hex- oder Base64-Wörter: nur in Zeilen mit einem Signalwort.
+        if signal {
+            if let Some(last) = out.last_mut() {
+                if last.split_whitespace().any(long) {
+                    *last = last.split(' ').map(|w| if long(w.trim()) { GONE } else { w }).collect::<Vec<_>>().join(" ");
+                }
             }
         }
     }
@@ -278,14 +318,60 @@ mod tests {
             let m = mask_output(l);
             assert!(!m.contains("GEHEIM") && m.contains("[entfernt]"), "{l} → {m}");
         }
-        assert!(!mask_output("user a password\nGEHEIM\nhost-1#").contains("GEHEIM"));
+        assert!(!mask_output("Password:\nGEHEIM\nhost-1#").contains("GEHEIM"));
         // Kopf und Fuß erst zur Laufzeit zusammensetzen: Die Veröffentlichungsprüfung sperrt den Kopf wörtlich in der Quelle.
         let k = ["PRIVATE", "KEY"].join(" ");
         assert!(!mask_output(&format!("-----BEGIN {k}-----\nGEHEIM\n-----END {k}-----")).contains("GEHEIM"));
-        let m = mask_output("name 192.0.2.5 1812 00112233445566778899aabbccdd 5");
-        assert_eq!(m, "name 192.0.2.5 1812 [entfernt] 5");
         let t = "host-1# show version\r\nVersion 1.2\r\nPassword:\nhost-1#\nvlan 24\n name \"a\"";
         assert_eq!(mask_output(t), t);
+    }
+
+    /// #66: Lesbarer Text bleibt stehen – gemeldete Zeilen von Switches.
+    #[test]
+    fn mask_output_keeps_readable_text() {
+        for l in ["Press any key to continue", "Build SHA : 0e608a750568d8d51f29db294ffbb1665df0c7f6eb5d2282e929f8bd4a5a2f34", "Image SHA-256  0123456789abcdef0123456789abcdef", "Use the keypad to pass the test"] {
+            assert_eq!(mask_output(l), l, "{l}");
+        }
+        // Ein Signalwort am Zeilenende verdeckt nicht mehr die Folgezeile.
+        assert_eq!(mask_output("Press any key\nHP J9777A Switch"), "Press any key\nHP J9777A Switch");
+        assert_eq!(mask_output("user a password\nvlan 24"), "user a password\nvlan 24");
+        // Stufe hinter „password“ ist kein Geheimnis; ein Wert dahinter wird weiter verdeckt.
+        assert_eq!(mask_output("password manager"), "password manager");
+        assert_eq!(mask_output("password operator"), "password operator");
+        let m = mask_output("password manager user-name \"a\" sha1 \"GEHEIM\"");
+        assert!(m.starts_with("password manager ") && !m.contains("GEHEIM") && m.contains("[entfernt]"), "{m}");
+    }
+
+    /// #66: Damit nicht zu wenig verdeckt wird – Schlüsselzeilen, wie Geräte sie ausgeben (Werte erfunden).
+    #[test]
+    fn mask_output_still_hides_key_lines() {
+        let lines = [
+            "radius-server host 192.0.2.5 key GEHEIM",
+            "radius-server key 7 0822455D0A16544541",
+            "tacacs-server key secret GEHEIM",
+            "snmp-server community GEHEIM operator",
+            "wpa-passphrase 7cb3a9f0e1d2c3b4a5968778695a4b3c2d1e0f",
+            "  wpa-passphrase GEHEIM",
+            "mgmt-user admin 0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            "ip ssh key-exchange GEHEIM",
+            "auth-key=GEHEIM",
+            "key: GEHEIM",
+            "pre-shared-key GEHEIM",
+            "encrypted-key 0011223344556677889900aabbccddeeff",
+            "Kennwort: GEHEIM",
+            "pass GEHEIM",
+        ];
+        for l in lines {
+            let m = mask_output(l);
+            assert!(!m.contains("GEHEIM") && !m.contains("0822455D0A16544541") && !m.contains("7cb3a9f0e1d2c3b4a596") && !m.contains("00112233445566778899") && !m.contains("0a1b2c3d4e5f6071"), "{l} → {m}");
+            assert!(m.contains("[entfernt]"), "{l} → {m}");
+        }
+        // Langer Schlüssel in einer Zeile mit Signalwort, auch weiter hinten.
+        let m = mask_output("crypto key pubkey-chain ssh 0123456789abcdef0123456789abcdef ende");
+        assert!(!m.contains("0123456789abcdef0123"), "{m}");
+        // Eingabe nach einer Kennwort-Abfrage, auch „Enter password:“.
+        assert!(!mask_output("Enter password:\nGEHEIM\nsw-1#").contains("GEHEIM"));
+        assert!(!mask_output("Kennwort:\nGEHEIM").contains("GEHEIM"));
     }
 
     #[test]

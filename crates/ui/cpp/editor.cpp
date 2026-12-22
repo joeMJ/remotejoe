@@ -26,6 +26,7 @@ RjHostBackend* PropertiesTab::hostBackend() const
 #include <QtCore/QStandardPaths>
 #include <QtCore/QRegularExpression>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QBoxLayout>
 #include <QtCore/QTimer>
 #include <QtCore/QElapsedTimer>
 #include <memory>
@@ -152,107 +153,293 @@ const char* const kClip[] = { "off", "host_to_target", "target_to_host", "both" 
 
 // ---------------------------------------------------------------- ActionBar
 
+namespace {
+/// Überschrift und Text aus einem Satzblock: der erste Satz (bis „?“, „.“, „!“ oder „:“ vor einem Leerraum bzw. am
+/// Ende) wird zur Überschrift, der Rest zum Text. „?“ bleibt stehen, „.“ und „:“ entfallen in der Überschrift.
+QPair<QString, QString> splitTitle(const QString& text)
+{
+	static const QRegularExpression end(QStringLiteral("[?.!:](?=\\s|$)"));
+	const QRegularExpressionMatch m = end.match(text);
+	if (!m.hasMatch())
+		return { text.trimmed(), QString() };
+	const int at = m.capturedStart();
+	QString title = text.left(at + 1).trimmed();
+	if (title.endsWith(QLatin1Char('.')) || title.endsWith(QLatin1Char(':')))
+		title.chop(1);
+	return { title, text.mid(at + 1).trimmed() };
+}
+
+/// Liegt der Fokus gerade in einer Sitzung (Terminal, Bild eines entfernten Rechners)? Dann nimmt ein Popup, das
+/// ohne Bedienung erscheint, den Fokus nicht (#31: nichts reißt beim Tippen den Fokus).
+bool focusInSession()
+{
+	for (QObject* o = QApplication::focusWidget(); o; o = o->parent())
+	{
+		const char* c = o->metaObject()->className();
+		if (qstrcmp(c, "TerminalView") == 0 || qstrcmp(c, "SessionPane") == 0)
+			return true;
+	}
+	return false;
+}
+} // namespace
+
 ActionBar::ActionBar(RjBackend* backend, QWidget* parent)
   : QFrame(parent)
   , m_backend(backend)
 {
 	setObjectName(QStringLiteral("actionBar"));
-	setFrameShape(QFrame::StyledPanel);
-	m_outer = new QBoxLayout(QBoxLayout::LeftToRight, this);
-	m_outer->setContentsMargins(6, 4, 6, 4);
-	auto* lay = new QHBoxLayout;
-	m_label = new QLabel(this);
+	setAttribute(Qt::WA_NoSystemBackground);
+	setFocusPolicy(Qt::StrongFocus);
+	m_card = new QFrame(this);
+	m_card->setObjectName(QStringLiteral("rjPopup"));
+	m_card->setAttribute(Qt::WA_StyledBackground);
+	m_card->setStyleSheet(QStringLiteral("QFrame#rjPopup{background:palette(window);border:1px solid palette(mid);border-radius:12px}"));
+	auto* v = new QVBoxLayout(m_card);
+	v->setContentsMargins(20, 18, 20, 14);
+	v->setSpacing(8);
+	auto* head = new QHBoxLayout;
+	head->setSpacing(8);
+	m_icon = new QLabel(m_card);
+	m_title = new QLabel(m_card);
+	m_title->setWordWrap(true);
+	m_title->setTextFormat(Qt::PlainText);
+	QFont tf = m_title->font();
+	tf.setBold(true);
+	tf.setPointSizeF(tf.pointSizeF() * 1.2);
+	m_title->setFont(tf);
+	head->addWidget(m_icon, 0, Qt::AlignTop);
+	head->addWidget(m_title, 1);
+	v->addLayout(head);
+	m_label = new QLabel(m_card);
 	m_label->setWordWrap(true);
-	m_line = new QLineEdit(this);
-	m_combo = new QComboBox(this);
-	// Lange Pfade dürfen die Spalte nicht verbreitern; die aufgeklappte Liste zeigt sie ganz.
-	m_combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	m_combo->setMinimumContentsLength(6);
-	m_check = new QCheckBox(this);
-	m_label->setBuddy(m_line);
-	m_outer->addWidget(m_label, 1);
-	m_outer->addLayout(lay, 1);
-	lay->addWidget(m_line, 1);
-	lay->addWidget(m_combo, 1);
-	lay->addWidget(m_check);
+	m_label->setTextFormat(Qt::PlainText);
+	v->addWidget(m_label);
+	m_field = new QLabel(m_card);
+	m_field->setWordWrap(true);
+	m_field->setTextFormat(Qt::PlainText);
+	v->addWidget(m_field);
+	m_line = new QLineEdit(m_card);
+	v->addWidget(m_line);
+	m_list = new QListWidget(m_card);
+	m_list->setMinimumHeight(160);
+	m_list->installEventFilter(this);
+	v->addWidget(m_list);
+	m_check = new QCheckBox(m_card);
+	v->addWidget(m_check);
+	m_field->setBuddy(m_line);
+	m_row = new QHBoxLayout;
+	m_row->setSpacing(8);
+	m_row->addStretch(1);
+	m_cancel = new QPushButton(rjText(backend, "bar.cancel"), m_card);
+	connect(m_cancel, &QPushButton::clicked, this, [this] { finish(-1); });
+	m_row->addWidget(m_cancel);
+	// Weitere Knöpfe zwischen „Abbrechen“ und dem Hauptknopf: in umgekehrter Reihenfolge einfügen, der erste steht rechts.
 	for (int i = 0; i < 3; ++i)
 	{
-		auto* b = new QPushButton(this);
-		connect(b, &QPushButton::clicked, this, [this, i] {
-			auto done = m_done;
-			hide();
-			if (done)
-				done(i);
-		});
-		lay->addWidget(b);
+		auto* b = new QPushButton(m_card);
+		b->setAutoDefault(false);
+		connect(b, &QPushButton::clicked, this, [this, i] { finish(i); });
 		m_buttons << b;
 	}
-	m_cancel = new QPushButton(rjText(backend, "bar.cancel"), this);
-	connect(m_cancel, &QPushButton::clicked, this, [this] {
-		auto done = m_done;
-		hide();
-		if (done)
-			done(-1);
-		emit cancelled();
-	});
-	lay->addWidget(m_cancel);
-	connect(m_line, &QLineEdit::returnPressed, m_buttons[0], &QPushButton::click);
+	for (int i = 2; i >= 0; --i)
+		m_row->addWidget(m_buttons[i]);
+	// Hauptknopf dunkel wie im Mockup.
+	m_buttons[0]->setStyleSheet(QStringLiteral("QPushButton{background:palette(window-text);color:palette(window);border:1px solid palette(window-text);border-radius:6px;padding:6px 14px}"));
+	m_cancel->setAutoDefault(false);
+	v->addSpacing(6);
+	v->addLayout(m_row);
+	m_keys = new QLabel(m_card);
+	m_keys->setForegroundRole(QPalette::PlaceholderText);
+	QFont kf = m_keys->font();
+	kf.setPointSizeF(kf.pointSizeF() * 0.85);
+	m_keys->setFont(kf);
+	v->addWidget(m_keys);
+	// Enter im Eingabefeld: QLineEdit reicht die Taste weiter, `keyPressEvent` löst den Hauptknopf aus. Kein zusätzliches
+	// `returnPressed` – sonst bestätigte derselbe Tastendruck auch ein Popup, das als Folge geöffnet wird.
+	connect(m_list, &QListWidget::itemDoubleClicked, m_buttons[0], &QPushButton::click);
+	setHost(parent);
 	hide();
 }
 
-void ActionBar::reset(const QString& text)
+void ActionBar::setHost(QWidget* host)
 {
+	if (m_host)
+		m_host->removeEventFilter(this);
+	m_host = host;
+	if (!host)
+		return;
+	if (parentWidget() != host)
+		setParent(host);
+	host->installEventFilter(this);
+	if (isVisible())
+		place();
+}
+
+void ActionBar::place()
+{
+	if (!m_host)
+		return;
+	setGeometry(m_host->rect());
+	const int w = qMin(440, qMax(260, width() - 40));
+	m_card->setFixedWidth(w);
+	m_card->adjustSize();
+	// Umbrechender Text: Höhe bei der tatsächlichen Breite (sizeHint rechnet mit einer anderen Breite und schneidet ab).
+	const int need = m_card->layout() && m_card->layout()->hasHeightForWidth() ? qMax(m_card->sizeHint().height(), m_card->layout()->totalHeightForWidth(w)) : m_card->sizeHint().height();
+	const int h = qMin(need, qMax(120, height() - 20));
+	m_card->resize(w, h);
+	m_card->move((width() - w) / 2, qMax(10, (height() - h) / 2));
+	raise();
+}
+
+void ActionBar::paintEvent(QPaintEvent*)
+{
+	QPainter p(this);
+	p.fillRect(rect(), QColor(0, 0, 0, 64));
+}
+
+bool ActionBar::eventFilter(QObject* o, QEvent* e)
+{
+	if (o == m_host && (e->type() == QEvent::Resize || e->type() == QEvent::Show) && isVisible())
+	{
+		place();
+		if (e->type() == QEvent::Show)
+			takeFocus();
+	}
+	if (o == m_list && e->type() == QEvent::KeyPress)
+	{
+		auto* k = static_cast<QKeyEvent*>(e);
+		if (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter)
+		{
+			m_buttons[0]->click();
+			return true;
+		}
+	}
+	return QFrame::eventFilter(o, e);
+}
+
+void ActionBar::reset(const QString& text, const QString& title, const QString& icon, bool warn)
+{
+	// Ein noch offenes Popup, das ein neues verdrängt, gilt als abgebrochen (wer auf die Antwort wartet, hängt nicht).
+	if (auto old = std::exchange(m_done, nullptr))
+		QTimer::singleShot(0, this, [old] { old(-1); });
 	m_cancel->setText(rjText(m_backend, "bar.cancel"));
+	m_cancel->show();
+	m_escape = m_cancel;
+	if (!icon.isEmpty() || warn)
+	{
+		const QIcon ic = warn ? faIcon(QStringLiteral("triangle-exclamation"), QColor(0xb3, 0x74, 0x00)) : faIcon(icon, palette().color(QPalette::WindowText));
+		m_icon->setPixmap(ic.pixmap(QSize(20, 20) * 1));
+		m_icon->show();
+	}
+	else
+		m_icon->hide();
+	m_title->setText(title);
 	m_label->setText(text);
-	m_outer->setDirection(QBoxLayout::LeftToRight);
+	m_label->setVisible(!text.isEmpty());
+	m_field->hide();
 	m_line->hide();
-	m_combo->hide();
+	m_list->hide();
 	m_check->hide();
 	for (auto* b : m_buttons)
 		b->hide();
 	m_done = nullptr;
-	show();
 }
 
-void ActionBar::ask(const QString& text, const QStringList& buttons, std::function<void(int)> done)
+void ActionBar::open(QWidget* focus)
 {
-	reset(text);
+	// Tastenhinweis: Enter = Hauptknopf, Esc = Abbrechen (bei Hinweisen beides „Schließen“).
+	if (m_buttons[0]->isVisibleTo(m_card))
+		m_keys->setText(rjText(m_backend, "popup.keys").arg(m_buttons[0]->text().remove(QLatin1Char('&')), m_escape->text().remove(QLatin1Char('&'))));
+	else
+		m_keys->setText(rjText(m_backend, "popup.keys.close").arg(m_escape->text().remove(QLatin1Char('&'))));
+	const bool fromSession = focusInSession();
+	show();
+	place();
+	m_focusTarget = fromSession ? nullptr : focus;
+	takeFocus();
+	// Ein Popup beim Aufbau eines Tabs (z. B. „Warteschlange wiederherstellen“) verliert den Fokus sonst an den Tab oder
+	// den Baum, und Enter/Esc gehen ins Leere: nach dem Aufbau nochmals holen.
+	QTimer::singleShot(0, this, [this] { takeFocus(); });
+	QTimer::singleShot(250, this, [this] { takeFocus(); });
+}
+
+void ActionBar::takeFocus()
+{
+	if (!m_focusTarget || !isVisible() || focusInSession())
+		return;
+	if (QWidget* f = QApplication::focusWidget(); f && isAncestorOf(f))
+		return;
+	m_focusTarget->setFocus(Qt::PopupFocusReason);
+}
+
+void ActionBar::finish(int i)
+{
+	m_focusTarget = nullptr;
+	auto done = m_done;
+	m_done = nullptr;
+	hide();
+	if (done)
+		done(i);
+	if (i < 0)
+		emit cancelled();
+}
+
+void ActionBar::ask(const QString& text, const QStringList& buttons, std::function<void(int)> done, bool warn)
+{
+	const auto [title, body] = splitTitle(text);
+	reset(body, title, QString(), warn);
 	for (int i = 0; i < buttons.size() && i < m_buttons.size(); ++i)
 	{
 		m_buttons[i]->setText(buttons[i]);
 		m_buttons[i]->show();
+		// Ein eigener Knopf mit dem Text „Abbrechen“ ersetzt den allgemeinen (kein doppeltes „Abbrechen“), auch als Hauptknopf.
+		if (QString(buttons[i]).remove(QLatin1Char('&')) == rjText(m_backend, "bar.cancel"))
+		{
+			m_cancel->hide();
+			m_escape = m_buttons[i];
+		}
 	}
+	if (buttons.isEmpty())
+		m_cancel->setText(rjText(m_backend, "bar.close"));
 	m_done = std::move(done);
-	(buttons.isEmpty() ? m_cancel : m_buttons[0])->setFocus();
+	open(buttons.isEmpty() ? m_cancel : m_buttons[0]);
 }
 
-void ActionBar::prompt(const QString& text, const QString& value, std::function<void(const QString&)> done)
+void ActionBar::prompt(const QString& text, const QString& value, std::function<void(const QString&)> done, const QString& title)
 {
-	reset(text);
+	reset(QString(), title.isEmpty() ? rjText(m_backend, "popup.title.input") : title, QStringLiteral("pen-to-square"), false);
+	m_field->setText(text);
+	m_field->setVisible(!text.isEmpty());
+	m_field->setBuddy(m_line);
 	m_line->setText(value);
 	m_line->show();
 	m_line->selectAll();
 	m_buttons[0]->setText(rjText(m_backend, "bar.ok"));
 	m_buttons[0]->show();
 	m_done = [this, done](int i) {
-		if (i == 0)
+		if (i == 0 && done)
 			done(m_line->text());
 	};
-	m_line->setFocus();
+	open(m_line);
 }
 
 void ActionBar::choose(const QString& text, const QList<QPair<QString, QString>>& items, std::function<void(const QString&)> done,
-                       const QString& checkText, std::function<void(const QString&, bool)> doneCheck)
+                       const QString& checkText, std::function<void(const QString&, bool)> doneCheck, const QString& title)
 {
-	reset(text);
-	m_label->setBuddy(m_combo);
-	m_combo->clear();
+	reset(QString(), title.isEmpty() ? rjText(m_backend, "popup.title.choose") : title, QString(), false);
+	m_field->setText(text);
+	m_field->setVisible(!text.isEmpty());
+	m_field->setBuddy(m_list);
+	m_list->clear();
 	for (const auto& it : items)
-		m_combo->addItem(it.first, it.second);
-	m_combo->view()->setMinimumWidth(qMin(m_combo->view()->sizeHintForColumn(0) + 32, 700));
-	m_combo->show();
-	// Auswahl unter der Frage: passt so in eine schmale Spalte.
-	m_outer->setDirection(QBoxLayout::TopToBottom);
+	{
+		auto* li = new QListWidgetItem(it.first, m_list);
+		li->setData(Qt::UserRole, it.second);
+		li->setToolTip(it.first);
+	}
+	if (m_list->count())
+		m_list->setCurrentRow(0);
+	m_list->show();
 	if (!checkText.isEmpty())
 	{
 		m_check->setText(checkText);
@@ -264,20 +451,32 @@ void ActionBar::choose(const QString& text, const QList<QPair<QString, QString>>
 	m_done = [this, done, doneCheck](int i) {
 		if (i != 0)
 			return;
+		const QString v = m_list->currentItem() ? m_list->currentItem()->data(Qt::UserRole).toString() : QString();
 		if (doneCheck)
-			doneCheck(m_combo->currentData().toString(), m_check->isChecked());
-		else
-			done(m_combo->currentData().toString());
+			doneCheck(v, m_check->isChecked());
+		else if (done)
+			done(v);
 	};
-	m_combo->setFocus();
+	open(m_list);
 }
 
-void ActionBar::inform(const QString& text)
+void ActionBar::selectValue(const QString& value)
 {
-	reset(text);
-	m_done = nullptr;
-	m_cancel->setText(rjText(m_backend, "bar.close"));
-	m_cancel->setFocus();
+	for (int i = 0; i < m_list->count(); ++i)
+		if (m_list->item(i)->data(Qt::UserRole).toString() == value)
+		{
+			m_list->setCurrentRow(i);
+			m_list->scrollToItem(m_list->item(i));
+			return;
+		}
+}
+
+void ActionBar::inform(const QString& text, bool warn, const QString& button)
+{
+	const auto [title, body] = splitTitle(text);
+	reset(body, title, QString(), warn);
+	m_cancel->setText(button.isEmpty() ? rjText(m_backend, "bar.close") : button);
+	open(m_cancel);
 }
 
 void ActionBar::dismiss()
@@ -290,7 +489,12 @@ void ActionBar::keyPressEvent(QKeyEvent* e)
 {
 	if (e->key() == Qt::Key_Escape)
 	{
-		m_cancel->click();
+		m_escape->click();
+		return;
+	}
+	if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)
+	{
+		(m_buttons[0]->isVisibleTo(m_card) ? m_buttons[0] : m_escape)->click();
 		return;
 	}
 	QFrame::keyPressEvent(e);
@@ -595,7 +799,6 @@ void PropertiesTab::build()
 	auto* lay = new QVBoxLayout(this);
 	lay->setContentsMargins(6, 6, 6, 6);
 	m_bar = new ActionBar(m_backend, this);
-	lay->addWidget(m_bar);
 	if (m_data.contains(QStringLiteral("error")))
 	{
 		lay->addWidget(new QLabel(rjText(m_backend, "edit.error").arg(m_data.value(QStringLiteral("error")).toString()), this));
@@ -2488,7 +2691,7 @@ void PropertiesTab::handleSaveResult(const QJsonObject& r)
 				           return;
 			           const char* choice[] = { "mine", "theirs", "both" };
 			           handleSaveResult(parse(edit({ { QStringLiteral("op"), QStringLiteral("save") }, { QStringLiteral("choice"), QString::fromLatin1(choice[i]) } })));
-		           });
+		           }, true);
 		return;
 	}
 	if (r.contains(QStringLiteral("error")))
@@ -2531,7 +2734,7 @@ void PropertiesTab::applyToChildren(const QString& kind, const QString& label)
 		m_status->setText(r.contains(QStringLiteral("error")) ? r.value(QStringLiteral("error")).toString()
 		                                                      : rjText(m_backend, "status.applied").arg(r.value(QStringLiteral("count")).toInt()));
 		emit indexChanged();
-	});
+	}, true);
 }
 
 void PropertiesTab::saveTemplate()
@@ -2545,8 +2748,8 @@ void PropertiesTab::saveTemplate()
 			                                                 { QStringLiteral("name"), name },
 			                                                 { QStringLiteral("default"), def == QLatin1String("1") } }));
 			              m_status->setText(r.contains(QStringLiteral("error")) ? r.value(QStringLiteral("error")).toString() : S("Vorlage gespeichert"));
-		              });
-	});
+		              }, QString(), nullptr, rjText(m_backend, "popup.title.template"));
+	}, rjText(m_backend, "popup.title.template"));
 }
 
 void PropertiesTab::wipeSecrets()
@@ -2578,7 +2781,7 @@ void PropertiesTab::requestClose(std::function<void()> close)
 		           }
 		           else if (i == 1)
 			           close();
-	           });
+	           }, true);
 }
 
 // ------------------------------------------------------------------ SnmpTab
@@ -2793,6 +2996,8 @@ MacroTab::MacroTab(RjBackend* backend, const QString& id, QWidget* parent)
 	top->addRow(new QLabel(rjText(backend, "macro.fits.devices"), this), checkRow({ { QStringLiteral("server"), rjText(backend, "macro.fits.server") }, { QStringLiteral("switch"), rjText(backend, "macro.fits.switch") }, { QStringLiteral("netz"), rjText(backend, "macro.fits.netz") } }, &m_fitDevices));
 	auto* fitsHint = new QLabel(rjText(backend, "macro.fits.hint"), this);
 	fitsHint->setObjectName(QStringLiteral("rjMuted"));
+	// Umbrechen: einzeilig machte der Hinweis das Hauptfenster rund 1500 px breit (#67).
+	fitsHint->setWordWrap(true);
 	top->addRow(QString(), fitsHint);
 	connect(m_tags, &QLineEdit::textEdited, this, [this] {
 		if (!m_loading)
@@ -4397,7 +4602,6 @@ ConnectPromptTab::ConnectPromptTab(RjBackend* backend, const QString& targetId, 
 	m_security = new SecurityBar(backend, this);
 	lay->addWidget(head);
 	lay->addWidget(m_message);
-	lay->addWidget(m_bar);
 	lay->addWidget(m_security);
 	lay->addStretch(1);
 }
@@ -4606,12 +4810,11 @@ PatchdayTab::PatchdayTab(RjBackend* backend, const QStringList& ids, QWidget* pa
 	auto* hint = new QLabel(rjText(backend, "patch.dry_run"), this);
 	hint->setWordWrap(true);
 	lay->addWidget(hint);
-	lay->addWidget(m_bar);
 	lay->addWidget(m_table, 1);
 	lay->addWidget(m_log);
 	lay->addLayout(buttons);
 	connect(run, &QPushButton::clicked, this, [this] {
-		m_bar->ask(rjText(m_backend, "patch.run.confirm").arg(m_ids.size()), { rjText(m_backend, "patch.run.button") }, [this](int i) {
+		m_bar->ask(m_ids.size() == 1 ? rjText(m_backend, "patch.run.confirm.one") : rjText(m_backend, "patch.run.confirm").arg(m_ids.size()), { rjText(m_backend, "patch.run.button") }, [this](int i) {
 			if (i == 0)
 				emit status(m_backend->startPatchday(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(m_ids)).toJson(QJsonDocument::Compact)), true));
 		});
@@ -5086,7 +5289,6 @@ UpdateTab::UpdateTab(RjBackend* backend, QWidget* parent)
 	auto* lay = new QVBoxLayout(this);
 	lay->setSpacing(6);
 	m_bar = new ActionBar(backend, this);
-	lay->addWidget(m_bar);
 	// Abschnittskopf wie im Entwurf: klein, gedämpft, in Großbuchstaben.
 	auto section = [this, lay](const QString& text) {
 		auto* l = new QLabel(text.toUpper(), this);
@@ -5429,7 +5631,7 @@ void UpdateTab::apply()
 		m_bar->ask(m_backend->text(QStringLiteral("update.apply.confirm")).arg(open), { m_backend->text(QStringLiteral("update.apply")) }, [start](int b) {
 			if (b == 0)
 				start();
-		});
+		}, true);
 	else
 		start();
 }

@@ -9,6 +9,7 @@ in den **Eigenschaften** des Ziels bzw. Ordners (F4).
 
 | Gruppe | Bereich | Worum es geht |
 |---|---|---|
+| Allgemein | [Sitzungen und Ziele](#sitzungen-und-ziele) | Tab nach dem Ende einer Sitzung, Vorgabe für neue Ziele |
 | Sicherheit | [Sperre und Zwischenablage](#sperre-und-zwischenablage) | Automatisch sperren, kopierte Kennwörter löschen, Schlüsselfehler |
 | | [Tastatur](#tastatur) | Tastenfolgen, Tastenkürzel in Sitzungen, Tastatur in RDP |
 | | [Cipher-Suites](#cipher-suites) | Ältere SSH-Verfahren für Altgeräte |
@@ -20,6 +21,20 @@ in den **Eigenschaften** des Ziels bzw. Ordners (F4).
 | Updates | [Programm-Updates](#programm-updates) | Nach Updates suchen, Proxy, Installation |
 
 In remotejoe advanced kommen weitere Bereiche hinzu (Lizenz, Erweiterungen und die Bereiche der Erweiterungen).
+
+---
+
+## Allgemein
+
+### Sitzungen und Ziele
+
+| Einstellung | Vorgabe | Wirkung |
+|---|---|---|
+| Nach dem Ende einer Sitzung | Tab offen lassen (Wiederverbinden) | Mit **Tab schließen** schließt remotejoe den Tab, wenn die Sitzung am Ziel beendet wird: bei SSH, Telnet und PowerShell mit `exit` oder `logout`, bei RDP durch Abmelden oder Trennen in Windows (nur wenn Windows dafür einen Grund meldet). Bricht die Verbindung ab (Netz weg, Zeitüberschreitung, Anmeldung gescheitert, Neustart ohne Grund), bleibt der Tab mit der Meldung und **Wiederverbinden** offen. Serielle Konsole, VNC, Web und Dateitransfer sind nicht betroffen. |
+| Bei neuen Zielen „Übersichtsseite bei Einfachklick nicht öffnen“ vorbelegen | Aus | Gilt für Ziele, die ab jetzt angelegt werden (einzeln, mit **Mehrere Ziele** oder durch Erweiterungen). Vorhandene Ziele bleiben unverändert; das Häkchen lässt sich je Ziel in den Eigenschaften (F4) wieder entfernen. |
+
+Gespeichert in der `config.toml`, Abschnitt `[general]`: `session_end = "keep"` oder `"close"`,
+`new_target_no_overview = false` oder `true`. Ältere Programmversionen lassen den Abschnitt beim Speichern stehen.
 
 ---
 

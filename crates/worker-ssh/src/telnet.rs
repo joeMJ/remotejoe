@@ -291,7 +291,12 @@ pub async fn open(host: &str, port: u16, timeout: Duration, user: String, passwo
         let mut buf = vec![0u8; 8192];
         loop {
             match rd.read(&mut buf).await {
-                Ok(0) | Err(_) => {
+                // Gegenstelle schließt sauber (FIN): gewolltes Ende (logout, exit); Lesefehler: Abbruch.
+                Ok(0) => {
+                    let _ = ev_tx.send(ShellEvent::Ended);
+                    break;
+                }
+                Err(_) => {
                     let _ = ev_tx.send(ShellEvent::Closed);
                     break;
                 }

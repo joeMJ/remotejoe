@@ -195,6 +195,11 @@ async fn run(mut rx: mpsc::UnboundedReceiver<ToWorker>, out: rj_ipc::worker::Sen
                         }
                     }
                     Some(ShellEvent::Exit(code)) => send(FromWorker::Log(format!("Shell beendet mit Code {code}"))),
+                    Some(ShellEvent::Ended) => {
+                        shell = None;
+                        conn = None;
+                        send(FromWorker::State(SessionState::Ended { reason: "Sitzung am Ziel beendet".into() }));
+                    }
                     Some(ShellEvent::Closed) | None => {
                         shell = None;
                         conn = None;

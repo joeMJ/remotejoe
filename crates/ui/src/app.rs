@@ -101,6 +101,8 @@ pub struct App {
     pub idle: crate::idle::IdleWatch,
     /// Änderungen aus Erweiterungen, die noch von selbst zu speichern sind.
     pub(crate) autosave: crate::autosave::Autosave,
+    /// Beim Speichern von KDBX 4.0 auf 4.1 umgestellt: Hinweis beim nächsten Abholen der Ereignisse (#77).
+    pub(crate) format_notice: bool,
     /// Gesperrt (von Hand oder nach Leerlauf).
     pub locked: bool,
     /// Proxmox-Konsolen: Ziel und Gast je Sitzung (zum Neuöffnen).
@@ -191,6 +193,7 @@ impl App {
             job_results: Default::default(),
             idle,
             autosave: Default::default(),
+            format_notice: false,
             locked: false,
             console_sources: Default::default(),
             known_hosts,
@@ -243,6 +246,7 @@ impl App {
         let scheme = app.terminal_scheme();
         app.sessions.set_scheme(scheme);
         app.sessions.set_scrollback(app.config.terminal.clamped_scrollback());
+        app.sessions.set_close_on_end(app.config.general.close_on_end());
         crate::plugins::attach(&mut app);
         app
     }
@@ -1775,6 +1779,9 @@ impl App {
         }
         if let Some(error) = self.autosave_tick(std::time::Instant::now()) {
             out.push(UiEvent::AutosaveFailed { error });
+        }
+        if std::mem::take(&mut self.format_notice) {
+            out.push(UiEvent::FormatUpgraded);
         }
         if let Some(before) = self.stagger.as_ref().map(|s| s.results.len()) {
             self.stagger_tick();
