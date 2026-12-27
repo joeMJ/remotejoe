@@ -11,6 +11,7 @@ publish.workspace = true
 name = "rj_core"
 
 [dependencies]
+socket2 = "0.6"
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

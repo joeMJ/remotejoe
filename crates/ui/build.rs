@@ -34,7 +34,7 @@ fn main() {
 /// Oberfläche des Kerns (die Erweiterungen bringen ihre Oberfläche in ihrer Bibliothek mit).
 const CORE: &[&str] = &[
     "cpp/mainwindow.h", "cpp/mainwindow.cpp", "cpp/editor.h", "cpp/editor.cpp", "cpp/views.cpp", "cpp/titlebar.h", "cpp/titlebar.cpp",
-    "cpp/appearance.h", "cpp/appearance.cpp", "cpp/settingstab.h", "cpp/settingstab.cpp", "cpp/masstab.h", "cpp/masstab.cpp",
+    "cpp/appearance.h", "cpp/appearance.cpp", "cpp/settingstab.h", "cpp/settingstab.cpp", "cpp/trustpage.h", "cpp/trustpage.cpp", "cpp/masstab.h", "cpp/masstab.cpp",
     "cpp/mergetab.h", "cpp/mergetab.cpp", "cpp/sharedtab.h", "cpp/sharedtab.cpp", "cpp/reporttab.h", "cpp/reporttab.cpp",
     "cpp/waysedit.h", "cpp/waysedit.cpp", "cpp/exporttab.h", "cpp/exporttab.cpp", "cpp/overviewtab.h", "cpp/overviewtab.cpp",
     "cpp/folderoverviewtab.h", "cpp/folderoverviewtab.cpp", "cpp/orphantab.h", "cpp/orphantab.cpp", "cpp/credmergetab.h",

@@ -68,6 +68,18 @@ fn geaenderter_schluessel_nur_mit_zustimmung() {
     let cli = CliService::default();
     let abfrage = |t| cli.run(t, &[DialogStep::cmd("show version")], &CliOptions { limit_secs: 10, switch_cli: false, ..Default::default() }).unwrap_err();
 
+    // #11: Auch beim Erstkontakt dürfen weder CLI noch SFTP einen Schlüssel eintragen.
+    let leer = KnownHosts::new(dir.path().join("unbekannt"));
+    for sftp in [false, true] {
+        let ticket = cli.issue(spec(), leer.clone(), None);
+        let error = if sftp { cli.file_op(ticket, "sftp", "list", &serde_json::json!({})).unwrap_err() } else { abfrage(ticket) };
+        let info = hostkeys::frage(&error).expect("Rückfrage beim Erstkontakt");
+        assert_eq!(info["unknown"], true);
+        assert_eq!(info["previous"], "");
+        assert!(info["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+        assert!(!leer.path().exists(), "ohne Zustimmung nichts speichern");
+    }
+
     // Ohne Zustimmung: abgelehnt, nichts gespeichert; die Angaben stehen bereit.
     let e = abfrage(cli.issue(spec(), known.clone(), None));
     assert!(rj_plugin_api::host_key_changed(&e), "{e}");

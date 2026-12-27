@@ -45,6 +45,13 @@ pub fn app_with_vault(dir: &std::path::Path) -> (App, std::path::PathBuf, Master
     (app, path, key)
 }
 
+/// Host key eines Test-Servers auf 127.0.0.1 als angenommener Eintrag (`key` in OpenSSH-Schreibweise).
+pub fn trusted_ssh(port: u16, key: &str) -> rj_core::TrustEntry {
+    let s = rj_core::trust::TrustStore::with(Vec::new());
+    rj_ssh::known_hosts::KnownHosts::from_store(s.clone()).remember_openssh("127.0.0.1", port, key).unwrap();
+    s.entries().remove(0)
+}
+
 /// Bearbeitungsbefehl (wie aus der Oberfläche) mit JSON-Antwort.
 pub fn cmd(app: &mut App, v: Value) -> Value {
     serde_json::from_str(&app.edit(&v.to_string())).unwrap()

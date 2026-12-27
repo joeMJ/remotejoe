@@ -420,6 +420,7 @@ impl Worker {
         let base = rj_core::config::data_dir().ok_or("kein Datenverzeichnis")?;
         let key = opts.profile.clone().unwrap_or_else(|| format!("{}-{}", url.host, url.port));
         let profile = profile_dir(&base, &key);
+        AcceptedCerts::begin(&opts.trust);
         std::fs::create_dir_all(&profile).map_err(|e| format!("Profil: {e}"))?;
         rj_web::cache::touch(&profile);
         rj_web::cache::trim(&profile, rj_web::cache::settings().limit_mb);
@@ -1049,8 +1050,7 @@ impl Worker {
         if self.0.ignore_cert.get() || self.0.allowed_once.borrow().contains(&(key.clone(), AcceptedCerts::fingerprint(&der))) {
             return (NSURLSessionAuthChallengeDisposition::UseCredential, cred());
         }
-        let Some(profile) = self.0.profile.borrow().clone() else { return default };
-        let known = AcceptedCerts::load(&profile);
+        let known = AcceptedCerts::session();
         let problems = vec![problem.unwrap_or_else(|| "nicht vertrauenswürdig".into())];
         match known.decide(&key, &der, &problems) {
             CertDecision::Valid | CertDecision::Accepted => (NSURLSessionAuthChallengeDisposition::UseCredential, cred()),
@@ -1085,11 +1085,7 @@ impl Worker {
             return;
         }
         if remember {
-            if let Some(profile) = self.0.profile.borrow().clone() {
-                let mut known = AcceptedCerts::load(&profile);
-                known.accept(&a.key, &a.der);
-                let _ = known.save(&profile);
-            }
+            self.send(FromWorker::Trust(AcceptedCerts::remember(&a.key, &a.der)));
         }
         self.0.allowed_once.borrow_mut().insert((a.key, AcceptedCerts::fingerprint(&a.der)));
         self.load(&a.uri);

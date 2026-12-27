@@ -20,6 +20,8 @@ use tokio::sync::{mpsc, oneshot};
 struct Options {
     term: Option<String>,
     known_hosts: Option<String>,
+    /// Angenommene Host keys aus der Schlüsseldatenbank; neue meldet der Hilfsprozess zurück.
+    trust: Vec<rj_core::TrustEntry>,
     /// Ziel hinter einem Tunnel: Host-Schlüssel wird unter diesem Namen (`host:port`) geprüft.
     host_key_alias: Option<String>,
     /// Ältere, unsichere Verfahren zusätzlich anbieten (Option am Ziel).
@@ -152,8 +154,8 @@ async fn run(mut rx: mpsc::UnboundedReceiver<ToWorker>, out: rj_ipc::worker::Sen
                 if connecting.is_none() && shell.is_none() && request.is_some() && creds.is_some() {
                     if let (Some(r), Some(c)) = (request.take(), creds.take()) {
                         send(FromWorker::State(SessionState::Connecting));
-                        let ask = ask_tx.clone();
-                        connecting = Some(tokio::spawn(async move { establish(r, c, ask).await }));
+                        let (ask, report) = (ask_tx.clone(), out.clone());
+                        connecting = Some(tokio::spawn(async move { establish(r, c, ask, report).await }));
                     }
                 }
             }
@@ -215,6 +217,7 @@ async fn establish(
     r: ConnectRequest,
     c: CredentialPayload,
     ask: rj_ssh::client::HostKeyAsk,
+    report: rj_ipc::worker::Sender,
 ) -> Result<(Option<SshConnection>, Shell, bool), String> {
     let opts: Options = serde_json::from_str(&r.options_json).unwrap_or_default();
     if opts.serial {
@@ -230,11 +233,12 @@ async fn establish(
         let shell = rj_ssh::telnet::open(&r.host, r.port, timeout, c.username.clone(), Secret::from_bytes(c.password.0.clone()), &term, r.width, r.height).await?;
         return Ok((None, shell, false));
     }
-    let known = opts
-        .known_hosts
-        .map(KnownHosts::new)
-        .or_else(KnownHosts::default_location)
-        .ok_or("Kein Ort für bekannte Host-Schlüssel")?;
+    let known = match opts.known_hosts {
+        Some(p) => KnownHosts::new(p),
+        None => KnownHosts::from_store(rj_core::trust::TrustStore::with(opts.trust).on_add(move |e| {
+            let _ = report.send(&FromWorker::Trust(serde_json::to_string(e).unwrap_or_default()));
+        })),
+    };
     let mut auth = Vec::new();
     if let Some(k) = &c.private_key {
         auth.push(Auth::Key { pem: Secret::from_bytes(k.0.clone()), passphrase: None });

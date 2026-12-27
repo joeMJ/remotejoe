@@ -108,9 +108,13 @@ pub enum Conn {
 impl Conn {
     /// Verbinden. Unbekannte Host-Schlüssel und Zertifikate werden über die Karte erfragt (`shared`).
     pub fn open(ep: &Endpoint, shared: &Arc<Shared>, known: &KnownHosts) -> Res<Conn> {
+        Self::open_until(ep, shared, known, &shared.closing)
+    }
+
+    pub(super) fn open_until(ep: &Endpoint, shared: &Arc<Shared>, known: &KnownHosts, stop: &std::sync::atomic::AtomicBool) -> Res<Conn> {
         let r = match ep.opts.scheme {
-            FilesScheme::Ftp => open_ftp(ep, shared),
-            FilesScheme::Sftp => open_sftp(ep, shared, known),
+            FilesScheme::Ftp => open_ftp(ep, shared, &known.store()),
+            FilesScheme::Sftp => open_sftp(ep, shared, known, stop),
         };
         // Jeder Fehlschlag steht im Protokoll (auch nach angenommenem Zertifikat oder Schlüssel).
         if let Err(e) = &r {
@@ -258,10 +262,10 @@ fn ftp_options(ep: &Endpoint, accepted: Option<String>, accept_once: bool) -> ft
     }
 }
 
-fn open_ftp(ep: &Endpoint, shared: &Arc<Shared>) -> Res<Conn> {
+fn open_ftp(ep: &Endpoint, shared: &Arc<Shared>, trust: &rj_core::trust::TrustStore) -> Res<Conn> {
     let key = format!("{}:{}", ep.host, ep.port);
     let log = shared.log_sink();
-    let accepted = crate::https_ticket::known().get(&key).cloned();
+    let accepted = trust.certificate(rj_core::TrustKind::Https, &ep.host, ep.port);
     match ftp::Session::connect(ftp_options(ep, accepted.clone(), false), log.clone()) {
         Ok(s) => Ok(Conn::Ftp(Box::new(s))),
         Err(rj_files::FilesError::Certificate { fingerprint }) => {
@@ -290,7 +294,10 @@ fn open_ftp(ep: &Endpoint, shared: &Arc<Shared>) -> Res<Conn> {
             }
             match shared.ask(q) {
                 Some(a) if a.accept => {
-                    crate::https_ticket::accept(&key, &fingerprint).map_err(|e| ConnError { text: e, lost: false, cancelled: false })?;
+                    // Gesperrt oder nur lesbar: gilt nur für diese Verbindung.
+                    if !trust.accept_certificate(rj_core::TrustKind::Https, &ep.host, ep.port, &fingerprint) {
+                        trust.note_once();
+                    }
                     shared.log(LogKind::Status, &format!("Zertifikat angenommen: {fingerprint}"));
                     ftp::Session::connect(ftp_options(ep, Some(fingerprint), false), log).map(|s| Conn::Ftp(Box::new(s))).map_err(from_ftp)
                 }
@@ -306,18 +313,24 @@ fn open_ftp(ep: &Endpoint, shared: &Arc<Shared>) -> Res<Conn> {
     }
 }
 
-fn open_sftp(ep: &Endpoint, shared: &Arc<Shared>, known: &KnownHosts) -> Res<Conn> {
+fn open_sftp(ep: &Endpoint, shared: &Arc<Shared>, known: &KnownHosts, stop: &std::sync::atomic::AtomicBool) -> Res<Conn> {
+    use crate::overview::remote::until_lock;
+    let cancelled = |text| ConnError { text, lost: false, cancelled: true };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| ConnError { text: e.to_string(), lost: false, cancelled: false })?;
     let (ask, mut q) = tokio::sync::mpsc::unbounded_channel::<(rj_ssh::known_hosts::HostKeyQuestion, tokio::sync::oneshot::Sender<HostKeyAnswer>)>();
     let sh = shared.clone();
+    let store = known.store();
     rt.spawn(async move {
         while let Some((question, reply)) = q.recv().await {
-            let sh = sh.clone();
+            let (sh, store) = (sh.clone(), store.clone());
             let answer = tokio::task::spawn_blocking(move || {
                 if question.status == HostKeyStatus::Unknown {
                     let qq = Question::security("hostkey", &question.text(), &question.detail(), &question.host, question.port, &question.algorithm, &question.fingerprint, None, false);
                     match sh.ask(qq) {
                         Some(a) if a.accept => {
+                            if !store.writable() {
+                                store.note_once();
+                            }
                             sh.log(LogKind::Status, &format!("Server-Schlüssel angenommen: {} {}", question.algorithm, question.fingerprint));
                             HostKeyAnswer::Accept
                         }
@@ -349,10 +362,10 @@ fn open_sftp(ep: &Endpoint, shared: &Arc<Shared>, known: &KnownHosts) -> Res<Con
     auth.push(Auth::KeyboardInteractive(pw));
     let params = SshParams { host: ep.host.clone(), port: ep.port, user: ep.user.clone(), auth, connect_timeout: ep.connect_timeout, keepalive: ep.keepalive, legacy: ep.legacy };
     shared.log(LogKind::Status, &format!("Verbinde mit {}:{} …", ep.host, ep.port));
-    let conn = rt.block_on(SshConnection::connect(&params, known.clone(), ask)).map_err(|e| ConnError { text: e.to_string(), lost: false, cancelled: false })?;
+    let conn = rt.block_on(until_lock(stop, SshConnection::connect(&params, known.clone(), ask))).map_err(cancelled)?.map_err(|e| ConnError { text: e.to_string(), lost: false, cancelled: false })?;
     shared.log(LogKind::Status, &format!("Angemeldet als {}", ep.user));
     shared.log(LogKind::Befehl, "sftp (Subsystem)");
-    let f = rt.block_on(conn.sftp_files()).map_err(|e| ConnError { text: e.to_string(), lost: false, cancelled: false })?;
+    let f = rt.block_on(until_lock(stop, conn.sftp_files())).map_err(cancelled)?.map_err(|e| ConnError { text: e.to_string(), lost: false, cancelled: false })?;
     shared.log(LogKind::Status, "SFTP-Sitzung bereit");
     Ok(Conn::Sftp { rt, conn, f })
 }

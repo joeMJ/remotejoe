@@ -102,6 +102,9 @@ pub mod qobject {
         #[cxx_name = "hasUnsavedChanges"]
         fn has_unsaved_changes(self: &RjBackend) -> bool;
         #[qinvokable]
+        #[cxx_name = "requiresUnlock"]
+        fn requires_unlock(self: &RjBackend) -> bool;
+        #[qinvokable]
         #[cxx_name = "isVaultOpen"]
         fn is_vault_open(self: &RjBackend) -> bool;
         #[qinvokable]
@@ -329,6 +332,12 @@ impl qobject::RjBackend {
         unsafe { self.rust_mut().get_unchecked_mut() }.app.as_mut()
     }
 
+    // Nur für Bedienaktionen. Poll, Sperren, Entsperren und Systemereignisse
+    // müssen auch bei geschützter Sitzung den Kern erreichen.
+    fn interactive(self: Pin<&mut Self>) -> Option<&mut App> {
+        self.app_mut().filter(|a| a.locked_vault.is_none())
+    }
+
     fn init(self: Pin<&mut Self>, demo: bool) {
         // SAFETY: siehe `app_mut`.
         let r = unsafe { self.rust_mut().get_unchecked_mut() };
@@ -445,6 +454,10 @@ impl qobject::RjBackend {
         self.app().is_some_and(|a| a.has_unsaved_changes())
     }
 
+    fn requires_unlock(&self) -> bool {
+        self.app().is_some_and(|a| a.locked_vault.is_some())
+    }
+
     fn is_vault_open(&self) -> bool {
         self.app().is_some_and(|a| a.demo || (a.vault.is_some() && !a.locked))
     }
@@ -465,7 +478,7 @@ impl qobject::RjBackend {
         let full = id.to_string();
         let (tid, sel) = crate::app::WaySel::split(&full);
         let Ok(u) = uuid::Uuid::parse_str(tid) else { return q(r#"{"error":"Ziel ungültig"}"#) };
-        q(match self.app_mut() {
+        q(match self.interactive() {
             Some(a) => a.connect_way(u, sel, (!cred.is_empty()).then_some(cred.as_str()), remember, width.max(1) as u32, height.max(1) as u32),
             None => r#"{"error":"nicht bereit"}"#.into(),
         })
@@ -500,7 +513,7 @@ impl qobject::RjBackend {
     }
 
     fn workspace_json(&self) -> QString {
-        let Some(a) = self.app() else { return q("{}") };
+        let Some(a) = self.app().filter(|a| a.locked_vault.is_none()) else { return q("{}") };
         let sessions: serde_json::Map<String, serde_json::Value> = a
             .workspace
             .tabs
@@ -533,37 +546,37 @@ impl qobject::RjBackend {
     }
 
     fn tile_session(self: Pin<&mut Self>, session: u64, tab: u64) -> bool {
-        self.app_mut().is_some_and(|a| a.workspace.tile(session, tab))
+        self.interactive().is_some_and(|a| a.workspace.tile(session, tab))
     }
 
     fn set_arrangement(self: Pin<&mut Self>, tab: u64, mode: &QString) -> bool {
         let Some(m) = Arrangement::parse(&mode.to_string()) else { return false };
-        self.app_mut().is_some_and(|a| a.workspace.set_arrangement(tab, m))
+        self.interactive().is_some_and(|a| a.workspace.set_arrangement(tab, m))
     }
 
     fn detach_tab(self: Pin<&mut Self>, tab: u64) -> u64 {
-        self.app_mut().and_then(|a| a.workspace.detach(tab)).unwrap_or(0)
+        self.interactive().and_then(|a| a.workspace.detach(tab)).unwrap_or(0)
     }
 
     fn attach_tab(self: Pin<&mut Self>, tab: u64) -> bool {
-        self.app_mut().is_some_and(|a| a.workspace.attach(tab))
+        self.interactive().is_some_and(|a| a.workspace.attach(tab))
     }
 
     fn activate_tab(self: Pin<&mut Self>, tab: u64) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.workspace.activate(tab);
         }
     }
 
     fn close_session(self: Pin<&mut Self>, session: u64) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.close_session(session);
         }
     }
 
     fn detect_fields(self: Pin<&mut Self>, id: &QString, url: &QString, ignore_certificate: bool) -> QString {
         let (id, url) = (id.to_string(), url.to_string());
-        q(match (uuid::Uuid::parse_str(&id), self.app_mut()) {
+        q(match (uuid::Uuid::parse_str(&id), self.interactive()) {
             (Ok(t), Some(a)) => a.detect_fields(t, &url, ignore_certificate),
             _ => serde_json::json!({ "error": "Ziel nicht gefunden" }).to_string(),
         })
@@ -571,7 +584,7 @@ impl qobject::RjBackend {
 
     fn import_preview(self: Pin<&mut Self>, path: &QString, password: &QString) -> QString {
         let (p, pw) = (path.to_string(), password.to_string());
-        q(match self.app_mut().map(|a| a.import_preview(&p, &pw)) {
+        q(match self.interactive().map(|a| a.import_preview(&p, &pw)) {
             Some(Ok((s, report))) => serde_json::json!({ "summary": s, "report": report }).to_string(),
             Some(Err(e)) => serde_json::json!({ "error": e }).to_string(),
             None => "{}".into(),
@@ -579,7 +592,7 @@ impl qobject::RjBackend {
     }
 
     fn import_apply(self: Pin<&mut Self>) -> QString {
-        q(match self.app_mut().map(|a| a.import_apply()) {
+        q(match self.interactive().map(|a| a.import_apply()) {
             Some(Ok(s)) | Some(Err(s)) => s,
             None => String::new(),
         })
@@ -587,7 +600,7 @@ impl qobject::RjBackend {
 
     fn start_patchday(self: Pin<&mut Self>, ids_json: &QString, execute: bool) -> QString {
         let ids: Vec<Uuid> = serde_json::from_str::<Vec<String>>(&ids_json.to_string()).unwrap_or_default().iter().filter_map(|s| Uuid::parse_str(s).ok()).collect();
-        q(match self.app_mut().map(|a| a.start_patchday(&ids, execute)) {
+        q(match self.interactive().map(|a| a.start_patchday(&ids, execute)) {
             Some(Ok(n)) => if n == 1 { "1 Ziel gestartet".to_string() } else { format!("{n} Ziele gestartet") },
             Some(Err(e)) => e,
             None => String::new(),
@@ -608,20 +621,20 @@ impl qobject::RjBackend {
 
     fn guests_json(self: Pin<&mut Self>, target: &QString) -> QString {
         let Some(id) = uuid(target) else { return q("{\"error\":\"Ziel ungültig\"}") };
-        q(self.app_mut().map(|a| a.guests_json(id)).unwrap_or_else(|| "{\"error\":\"gesperrt\"}".into()))
+        q(self.interactive().map(|a| a.guests_json(id)).unwrap_or_else(|| "{\"error\":\"gesperrt\"}".into()))
     }
 
     fn guest_action(self: Pin<&mut Self>, target: &QString, guest: &QString, action: &QString) -> QString {
         let Some(id) = uuid(target) else { return q("{\"error\":\"Ziel ungültig\"}") };
         let (g, a) = (guest.to_string(), action.to_string());
-        q(self.app_mut().map(|x| x.guest_action(id, &g, &a)).unwrap_or_else(|| "{\"error\":\"gesperrt\"}".into()))
+        q(self.interactive().map(|x| x.guest_action(id, &g, &a)).unwrap_or_else(|| "{\"error\":\"gesperrt\"}".into()))
     }
 
     fn guest_console(self: Pin<&mut Self>, target: &QString, guest: &QString, title: &QString, console_host: &QString, width: i32, height: i32) -> QString {
         let Some(id) = uuid(target) else { return q("{\"error\":\"Ziel ungültig\"}") };
         let (g, t, h) = (guest.to_string(), title.to_string(), console_host.to_string());
         q(self
-            .app_mut()
+            .interactive()
             .map(|x| x.guest_console(id, &g, &t, &h, width.max(0) as u32, height.max(0) as u32))
             .unwrap_or_else(|| "{\"error\":\"gesperrt\"}".into()))
     }
@@ -636,13 +649,13 @@ impl qobject::RjBackend {
 
     fn key_event(self: Pin<&mut Self>, session: u64, key: u32, modifiers: u32, text: &QString, down: bool) {
         let t = text.to_string();
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.key(session, key, modifiers, &t, down);
         }
     }
 
     fn mouse_event(self: Pin<&mut Self>, session: u64, x: i32, y: i32, button: i32, down: bool) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.mouse(session, x, y, button, down);
         }
     }
@@ -655,21 +668,21 @@ impl qobject::RjBackend {
 
     fn paste(self: Pin<&mut Self>, session: u64, text: &QString) {
         let t = text.to_string();
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.paste(session, &t);
         }
     }
 
     fn offer_clipboard(self: Pin<&mut Self>, session: u64, text: &QString) {
         let t = text.to_string();
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.offer_clipboard(session, &t);
         }
     }
 
     fn offer_clipboard_files(self: Pin<&mut Self>, session: u64, paths: &QString) {
         let list: Vec<String> = paths.to_string().lines().map(str::to_string).filter(|p| !p.is_empty()).collect();
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.offer_clipboard_files(session, &list);
         }
     }
@@ -696,40 +709,40 @@ impl qobject::RjBackend {
     }
 
     fn terminal_scroll(self: Pin<&mut Self>, session: u64, lines: i32) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.scroll_terminal(session, lines);
         }
     }
 
     fn terminal_scroll_page(self: Pin<&mut Self>, session: u64, back: bool) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.scroll_terminal_page(session, back);
         }
     }
 
     fn select_text(self: Pin<&mut Self>, session: u64, r0: u32, c0: u32, r1: u32, c1: u32) -> QString {
-        q(self.app_mut().and_then(|a| a.sessions.select(session, (r0 as usize, c0 as usize), (r1 as usize, c1 as usize))).unwrap_or_default())
+        q(self.interactive().and_then(|a| a.sessions.select(session, (r0 as usize, c0 as usize), (r1 as usize, c1 as usize))).unwrap_or_default())
     }
 
     fn request_terminal_all_text(self: Pin<&mut Self>, session: u64) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.request_all_text(session);
         }
     }
 
     fn terminal_all_text(self: Pin<&mut Self>, session: u64) -> QString {
-        let text = self.app_mut().and_then(|a| a.sessions.take_all_text(session));
+        let text = self.interactive().and_then(|a| a.sessions.take_all_text(session));
         q(serde_json::json!({ "ready": text.is_some(), "text": text.unwrap_or_default() }).to_string())
     }
 
     fn disconnect(self: Pin<&mut Self>, session: u64) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.sessions.disconnect(session);
         }
     }
 
     fn reconnect(self: Pin<&mut Self>, session: u64) {
-        if let Some(a) = self.app_mut() {
+        if let Some(a) = self.interactive() {
             a.reconnect_session(session);
         }
     }
@@ -753,8 +766,7 @@ impl qobject::RjBackend {
     fn lock(self: Pin<&mut Self>) -> QString {
         q(match self.app_mut() {
             Some(a) => {
-                let d = a.config.security.disconnect_on_lock;
-                a.lock(d).err().unwrap_or_default()
+                a.lock(true).err().unwrap_or_default()
             }
             None => String::new(),
         })

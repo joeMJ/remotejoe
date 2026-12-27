@@ -59,8 +59,6 @@ fn macros_run_in_a_real_ssh_session() {
             return;
         }
     };
-    let kh = rj_ssh::known_hosts::KnownHosts::default_location().unwrap();
-    kh.remember_openssh("127.0.0.1", sshd.port, &sshd.host_key_pub()).unwrap();
     let mut v = Vault::create(&dir.join("m.kdbx"), MasterKey::password("pw"), KdfChoice::Weak, rj_core::config::IndexStorage::KdbxCustomData);
     let entry = v
         .add_credential(CredentialData { title: "Konto".into(), username: rj_testkit::sshd::USER.into(), password: Secret::from_str_exact(rj_testkit::sshd::PASSWORD), ..Default::default() })
@@ -76,6 +74,7 @@ fn macros_run_in_a_real_ssh_session() {
     let mut app = App::new(false);
     app.config_path = None;
     app.index = idx;
+    app.index.trusted.push(rj_ui::testing::trusted_ssh(sshd.port, &sshd.host_key_pub()));
     app.vault = Some(v);
     app.sessions = Manager::new(workers(), Reconnect { auto: false, max: Duration::from_secs(60) });
 

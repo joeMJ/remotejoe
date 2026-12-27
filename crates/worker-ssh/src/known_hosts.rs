@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use rj_core::trust::TrustStore;
+use rj_core::{TrustEntry, TrustKind};
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 
 /// Ergebnis der Prüfung.
@@ -72,6 +74,11 @@ impl HostKeyQuestion {
 
 pub fn fingerprint(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// Fingerabdruck eines Schlüssels in OpenSSH-Schreibweise.
+pub fn fingerprint_openssh(key: &str) -> Option<String> {
+    PublicKey::from_openssh(key).ok().map(|k| fingerprint(&k))
 }
 
 /// Fingerabdruck in der älteren Schreibweise (MD5, 16 Bytes mit Doppelpunkten), die manche Geräte noch anzeigen.
@@ -155,32 +162,80 @@ fn hosts_match(field: &str, id: &str) -> bool {
     hit
 }
 
-/// Liste bekannter Host-Schlüssel in einer Datei im Format von OpenSSH
+/// Liste bekannter Host-Schlüssel: im Programm der Stand aus der Schlüsseldatenbank ([`KnownHosts::from_store`]), für die
+/// Übernahme alter Bestände und in Tests eine Datei im Format von OpenSSH
 /// (`known_hosts`). Gelesen werden auch gehashte Einträge, Listen und
 /// Platzhalter sowie das frühere eigene Format `host:port`, das beim
 /// nächsten Schreiben umgestellt wird.
 #[derive(Debug, Clone)]
 pub struct KnownHosts {
-    path: PathBuf,
+    place: Place,
+}
+
+#[derive(Debug, Clone)]
+enum Place {
+    File(PathBuf),
+    Store(TrustStore),
+}
+
+/// Zeile einer OpenSSH-Datei als Eintrag der Schlüsseldatenbank. Muster, Listen und verschlüsselte Namen behalten ihr
+/// Feld als Rechner (Port 0).
+fn entry_of(hosts: &str, alg: &str, key: &str) -> TrustEntry {
+    let plain = !hosts.starts_with('|') && !hosts.contains([',', '*', '?', '!']);
+    let (host, port) = match hosts.strip_prefix('[').and_then(|h| h.rsplit_once("]:")).and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?))) {
+        Some(x) if plain => x,
+        _ if plain => (hosts.to_string(), 22),
+        _ => (hosts.to_string(), 0),
+    };
+    let fp = PublicKey::from_openssh(&format!("{alg} {key}")).map(|k| fingerprint(&k)).unwrap_or_default();
+    TrustEntry { data: key.to_string(), ..TrustEntry::new(TrustKind::Ssh, &host, port, alg, &fp) }
 }
 
 impl KnownHosts {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        KnownHosts { path: path.into() }
+        KnownHosts { place: Place::File(path.into()) }
     }
 
-    /// Standardort: Datenordner des Programms.
+    /// Stand aus der Schlüsseldatenbank.
+    pub fn from_store(store: TrustStore) -> Self {
+        KnownHosts { place: Place::Store(store) }
+    }
+
+    /// Der Zwischenstand dahinter (alle Verbindungsarten); bei einer Datei ein leerer.
+    pub fn store(&self) -> TrustStore {
+        match &self.place {
+            Place::Store(s) => s.clone(),
+            Place::File(_) => TrustStore::default(),
+        }
+    }
+
+    /// Ablage bis 0.1.91: `known_hosts` im Datenordner des Programms. Nur noch für die Übernahme.
     pub fn default_location() -> Option<Self> {
         rj_core::config::data_dir().map(|d| KnownHosts::new(d.join("known_hosts")))
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        match &self.place {
+            Place::File(p) => p,
+            Place::Store(_) => Path::new(""),
+        }
+    }
+
+    /// Alle Einträge für die Schlüsseldatenbank.
+    pub fn entries(&self) -> Vec<TrustEntry> {
+        self.lines().iter().filter_map(|l| if let Line::Entry { hosts, alg, key } = l { Some(entry_of(hosts, alg, key)) } else { None }).collect()
     }
 
     fn lines(&self) -> Vec<Line> {
-        let Ok(bytes) = std::fs::read(&self.path) else { return Vec::new() };
-        let Ok(text) = rj_core::charset::validate_utf8(&bytes, &self.path.display().to_string()) else {
+        let path = match &self.place {
+            Place::File(p) => p,
+            Place::Store(s) => {
+                let hosts = |e: &TrustEntry| if e.port == 0 { e.host.clone() } else { host_id(&e.host, e.port) };
+                return s.of(TrustKind::Ssh).iter().map(|e| Line::Entry { hosts: hosts(e), alg: e.algorithm.clone(), key: e.data.clone() }).collect();
+            }
+        };
+        let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+        let Ok(text) = rj_core::charset::validate_utf8(&bytes, &path.display().to_string()) else {
             return Vec::new();
         };
         text.lines()
@@ -267,12 +322,20 @@ impl KnownHosts {
         if new.is_empty() {
             return Ok(());
         }
-        if let Some(d) = self.path.parent() {
+        let path = match &self.place {
+            Place::File(p) => p,
+            // Gesperrt oder nur lesbar: gilt für diese Verbindung, gemerkt wird nichts (der Kern weist darauf hin).
+            Place::Store(s) => {
+                s.accept(new.iter().map(|(id, alg, b64)| entry_of(id, alg, b64)).collect());
+                return Ok(());
+            }
+        };
+        if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         // Lesen und Schreiben unter einer Sperre, damit gleichzeitig angenommene
         // Schlüssel anderer Sitzungen nicht verloren gehen.
-        let _lock = rj_core::fsutil::WriteLock::acquire_wait(&self.path, std::time::Duration::from_secs(5))?;
+        let _lock = rj_core::fsutil::WriteLock::acquire_wait(path, std::time::Duration::from_secs(5))?;
         let mut out = String::new();
         for line in self.lines() {
             match line {
@@ -287,7 +350,7 @@ impl KnownHosts {
         for (id, alg, b64) in &new {
             out.push_str(&format!("{id} {alg} {b64}\n"));
         }
-        rj_core::fsutil::atomic_write_locked(&self.path, out.as_bytes())
+        rj_core::fsutil::atomic_write_locked(path, out.as_bytes())
     }
 }
 
@@ -370,5 +433,28 @@ mod tests {
         assert_eq!(kh.check("192.0.2.5", 22, &ed), HostKeyStatus::Known);
         assert_eq!(kh.check("a.wild.example.test", 22, &ed), HostKeyStatus::Known);
         assert_eq!(kh.check("bad.wild.example.test", 22, &ed), HostKeyStatus::Unknown);
+    }
+
+    /// Der Stand aus der Schlüsseldatenbank prüft wie die Datei; Muster und andere Ports bleiben erhalten.
+    #[test]
+    fn store_behaves_like_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = KnownHosts::new(dir.path().join("known_hosts"));
+        std::fs::write(file.path(), format!("# Kommentar\n[192.0.2.1]:2222 {ED}\n*.example.test {ED}\n2001:db8::1 {EC}\n")).unwrap();
+        let store = TrustStore::with(file.entries());
+        let db = KnownHosts::from_store(store.clone());
+        assert_eq!(store.entries().iter().map(|e| (e.host.as_str(), e.port)).collect::<Vec<_>>(), [("192.0.2.1", 2222), ("*.example.test", 0), ("2001:db8::1", 22)]);
+        let (ed, ec) = (PublicKey::from_openssh(ED).unwrap(), PublicKey::from_openssh(EC).unwrap());
+        for (h, p, k) in [("192.0.2.1", 2222, &ed), ("192.0.2.1", 22, &ed), ("a.example.test", 22, &ed), ("a.example.test", 22, &ec), ("2001:db8::1", 22, &ec), ("2001:db8::1", 22, &ed)] {
+            assert_eq!(db.check(h, p, k), file.check(h, p, k), "{h}:{p}");
+        }
+        db.remember("192.0.2.9", 22, &ed).unwrap();
+        assert_eq!(db.check("192.0.2.9", 22, &ed), HostKeyStatus::Known);
+        let added = store.take_added();
+        assert_eq!((added.len(), added[0].fingerprint.as_str()), (1, fingerprint(&ed).as_str()));
+        // Gesperrt: kein Fehler, aber nichts gemerkt.
+        store.clear();
+        db.remember("192.0.2.9", 22, &ed).unwrap();
+        assert_eq!(db.check("192.0.2.9", 22, &ed), HostKeyStatus::Unknown);
     }
 }

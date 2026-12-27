@@ -357,7 +357,7 @@ void screenshots(MainWindow& w, const QString& dir)
 		save(w.tabs(), dir, QStringLiteral("tabs-gekuerzt.png"));
 		w.tabs()->setTabText(1, original);
 	}
-	w.showUnlock(false);
+	w.showUnlock();
 	pump(300);
 	save(&w, dir, QStringLiteral("entsperren.png"));
 	w.showNewVault();
@@ -708,7 +708,7 @@ std::int32_t rjRunApplication()
 	// Echter Start: zuerst die Entsperrmaske für die Schlüsseldatenbank.
 	if (!demo)
 	{
-		w.showUnlock(false);
+		w.showUnlock();
 		w.tryKeyringUnlock();
 	}
 	if (useSingle)

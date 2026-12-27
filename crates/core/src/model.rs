@@ -22,13 +22,14 @@ use uuid::Uuid;
 /// 10 (0.1.87) „Klick“ in Prozent des Bildes, 11 (0.1.88) Angaben von Erweiterungen an Zielen (`Target::extra`),
 /// 12 (0.1.88) Angaben von Erweiterungen an Ordnern und Zielen in neuer Form (Vererbung über Ordnerebenen),
 /// 13 (0.1.88) Angaben von Erweiterungen an Ordnern mit eigenen Vorgabewerten, 14 (0.1.89) Vorlagenordner mit den Ordnern
-/// der Erweiterungen (Festlegung des Nutzers).
-pub const SCHEMA_VERSION: u32 = 14;
+/// der Erweiterungen (Festlegung des Nutzers), 15 (0.1.92) angenommene Host keys und Zertifikate (`Index::trusted`) und
+/// feste Kennzeichen der Vorlagen (`Login::kind`, `Folder::template`).
+pub const SCHEMA_VERSION: u32 = 15;
 /// Programmversion, die [`SCHEMA_VERSION`] eingeführt hat: Mindestversion jeder gespeicherten Datenbank.
-pub const MODEL_MIN_PROGRAM: &str = "0.1.89";
+pub const MODEL_MIN_PROGRAM: &str = "0.1.92";
 /// Fingerabdruck der Typdefinitionen in dieser Datei zur Datenbankversion (Test `data_model_change_requires_a_higher_database_version`
 /// in `schema.rs`): ändert sich das Datenmodell, schlägt der Test fehl, bis die Datenbankversion steigt und der Wert erneuert ist.
-pub const MODEL_FINGERPRINT: (u32, u64) = (14, 0xfb12_7571_49c4_2cd3);
+pub const MODEL_FINGERPRINT: (u32, u64) = (15, 0x69d7_ffff_6536_05e7);
 /// Bis 0.1.86: Ohne zusätzliche Zugangswege wurde Schema 3 geschrieben, mit Zugangswegen Schema 4. Nur noch für
 /// den Hinweis beim Laden älterer Dateien.
 pub const SCHEMA_VERSION_WITHOUT_WAYS: u32 = 3;
@@ -63,6 +64,58 @@ pub struct Index {
     /// Anmeldeobjekte: wiederverwendbare Zugangsdaten, im Baum in einem Ordner abgelegt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logins: Vec<Login>,
+    /// Angenommene Host keys und Zertifikate aller Verbindungsarten; sie gelten an allen Arbeitsplätzen (siehe
+    /// [`crate::trust`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted: Vec<TrustEntry>,
+}
+
+/// Verbindungsart eines angenommenen Host keys oder Zertifikats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustKind {
+    /// SSH, SFTP und Tunnel.
+    Ssh,
+    Rdp,
+    /// Webseiten der Web-Ziele, je Ziel.
+    Web,
+    /// HTTPS-Zugriffe der Erweiterungen und FTPS.
+    Https,
+    /// Abfragen der Hypervisoren.
+    Hypervisor,
+    Vnc,
+    /// Vom Anwender erlaubte Host keys eines Servers, den ein Gerät selbst anspricht (Liste einer Erweiterung).
+    Allowed,
+}
+
+/// Angenommener Host key bzw. angenommenes Zertifikat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustEntry {
+    pub id: Uuid,
+    pub kind: TrustKind,
+    /// Rechner; bei Mustern und verschlüsselten Namen aus einer OpenSSH-Datei das ganze Feld (dann `port` 0).
+    pub host: String,
+    pub port: u16,
+    /// Schlüsselart, z. B. `ssh-ed25519`, bei Zertifikaten `X.509`.
+    pub algorithm: String,
+    /// `SHA256:…` bei Host keys, sonst SHA-256 als Bytes mit Doppelpunkten (klein).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    /// Ältere Schreibweise (MD5) zu demselben Host key, nur in der Liste erlaubter Host keys.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint_md5: String,
+    /// Der Host key selbst (Base64 wie in OpenSSH) bzw. das Zertifikat (PEM), wo die Verbindungsart ihn braucht.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
+    /// Angenommen am (`JJJJ-MM-TT HH:MM`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accepted: String,
+    /// Von Hand eingetragen oder geändert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
+    /// Gilt nur für dieses Ziel (Web-Ziele: Kennung des Profils).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// Anmeldeobjekt: Name, Ablageordner und der KDBX-Eintrag mit Benutzername und Kennwort.
@@ -74,6 +127,10 @@ pub struct Login {
     /// Ordner im Baum, in dem das Objekt steht.
     pub folder: Uuid,
     pub entry: CredentialRef,
+    /// Art der Anmelde-Vorlage (Schlüssel aus [`SITE_LOGIN_KINDS`] oder einer Erweiterung). Nur an Vorlagen; daran wird
+    /// sie erkannt, auch wenn sie umbenannt ist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 impl Index {
@@ -96,6 +153,7 @@ impl Default for Index {
             templates: Vec::new(),
             favorites: Vec::new(),
             logins: Vec::new(),
+            trusted: Vec::new(),
         }
     }
 }
@@ -115,6 +173,10 @@ pub struct Folder {
     /// lassen es beim Speichern weg; der Ordner bleibt dann ein gewöhnlicher Ordner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<FolderRole>,
+    /// Kennzeichen eines Vorlagenordners der Erweiterungen (Pfad seiner ursprünglichen Namen, mit `/` verbunden); daran
+    /// wird er erkannt, auch wenn er umbenannt ist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// Angaben von Erweiterungen (Plugins) an diesem Ordner, je Schlüssel ein JSON-Wert. Der Kern deutet sie nicht;
     /// sie bleiben beim Laden und Speichern unverändert erhalten, auch ohne die Erweiterung.
     #[serde(default, flatten, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -160,6 +222,7 @@ impl Folder {
             meta: Meta::default(),
             children: Vec::new(),
             role: None,
+            template: None,
             extra: std::collections::BTreeMap::new(),
         }
     }
@@ -1338,7 +1401,7 @@ impl Index {
     /// Alle KDBX-UUIDs, auf die der Index verweist.
     pub fn referenced_entries(&self) -> std::collections::BTreeSet<Uuid> {
         let mut out = std::collections::BTreeSet::new();
-        self.for_each_settings(|s| out.extend(s.credentials.values().map(|c| c.entry)));
+        self.for_each_settings(|s| out.extend(s.credentials.values().chain(s.secrets.values()).map(|c| c.entry)));
         for t in &self.tunnels {
             if let TunnelKind::Wireguard { config_entry } = &t.kind {
                 out.insert(config_entry.entry);

@@ -4,7 +4,7 @@
 //! Anhang `JJJJ-MM-TT_hh-mm-ss.txt`, sein Anlass ein Zusatzfeld `Anlass JJJJ-MM-TT_hh-mm-ss`. Bleibt die
 //! Konfiguration gleich, entsteht kein neuer Stand; nur „Zuletzt geprüft“ wird gesetzt. Es bleiben höchstens `keep`
 //! Stände, der älteste fällt weg. Die Datei ist auch in KeePassXC lesbar (Kennwort aus dem Eintrag
-//! „Konfigsicherung“ der Haupt-KDBX).
+//! „Configuration Backup“ der Haupt-KDBX).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -172,7 +172,7 @@ mod tests {
         let path = dir.path().join("Ordner Test [12345678].kdbx");
         let pw = Secret::from_str_exact(&random_password());
         let dev = Uuid::from_u128(7);
-        let mut s = ConfigStore::open_or_create(&path, &pw, KdfChoice::Weak, "Konfigsicherung Ordner Test").unwrap();
+        let mut s = ConfigStore::open_or_create(&path, &pw, KdfChoice::Weak, "Configuration Backup Ordner Test").unwrap();
         assert!(s.add(dev, "Switches", "SW-EG", "ssh://192.0.2.240", "Serie-A", "2026-11-16_10-00-00", "manuell", "hostname SW-EG\nvlan 1\n", 5));
         // Gleich bis auf Leerraum am Zeilenende: kein neuer Stand.
         assert!(!s.add(dev, "Switches", "SW-EG", "ssh://192.0.2.240", "Serie-A", "2026-11-16_10-05-00", "manuell", "hostname SW-EG  \nvlan 1\n\n", 5));

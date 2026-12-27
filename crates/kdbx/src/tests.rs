@@ -152,6 +152,47 @@ fn external_change_is_merged() {
     }
 }
 
+/// Zwei Arbeitsplätze nehmen gleichzeitig Host keys an: kein Konflikt, beide Einträge bleiben – auch wenn eine Seite
+/// zugleich etwas anderes geändert hat.
+#[test]
+fn accepted_keys_never_cause_a_conflict() {
+    use rj_core::{TrustEntry, TrustKind};
+    for fremd_mehr in [false, true] {
+        for eigen_mehr in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut a, path, key) = new_vault(dir.path(), IndexStorage::KdbxCustomData);
+            a.save(None).unwrap();
+            let mut b = Vault::open(&path, key.clone(), IndexStorage::KdbxCustomData).unwrap();
+            let accept = |v: &mut Vault, host: &str, more: bool| {
+                let mut i = v.index().index.clone();
+                i.trusted.push(TrustEntry::new(TrustKind::Ssh, host, 22, "ssh-ed25519", host));
+                if more {
+                    i.root.name = host.into();
+                }
+                v.set_index(i).unwrap();
+            };
+            accept(&mut b, "b", fremd_mehr);
+            b.save(None).unwrap();
+            accept(&mut a, "a", eigen_mehr);
+            let r = a.save(None);
+            if fremd_mehr && eigen_mehr {
+                assert!(matches!(r, Err(VaultError::Conflict { .. })), "echte Änderungen auf beiden Seiten fragen weiter");
+                a.save(Some(ConflictChoice::LoadTheirs)).unwrap();
+            } else {
+                assert!(r.unwrap());
+            }
+            let c = Vault::open(&path, key, IndexStorage::KdbxCustomData).unwrap();
+            let mut hosts: Vec<&str> = c.index().index.trusted.iter().map(|t| t.host.as_str()).collect();
+            hosts.sort();
+            assert_eq!(hosts, ["a", "b"], "fremd {fremd_mehr}, eigen {eigen_mehr}");
+            let name = if fremd_mehr { "b" } else if eigen_mehr { "a" } else { "Wurzel" };
+            assert_eq!(c.index().index.root.name, name);
+            assert_eq!(a.index().index, c.index().index);
+            assert!(!a.is_dirty());
+        }
+    }
+}
+
 #[test]
 fn index_conflict_requires_choice() {
     let dir = tempfile::tempdir().unwrap();

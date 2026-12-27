@@ -46,6 +46,7 @@ pub mod plugin_fetch;
 pub mod plugin_file;
 pub mod theme;
 pub mod tree;
+pub mod trust;
 pub mod update;
 pub mod vaultlock;
 pub mod webcache;

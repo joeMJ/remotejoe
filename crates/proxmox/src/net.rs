@@ -133,7 +133,7 @@ impl Write for TlsWriter {
 pub fn connect(base: &Base, check: &CertCheck, timeout: Duration) -> io::Result<Conn> {
     use std::net::ToSocketAddrs;
     let addr = (base.host.as_str(), base.port).to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Adresse nicht auflösbar"))?;
-    let sock = TcpStream::connect_timeout(&addr, timeout)?;
+    let sock = rj_core::check_io::connect_timeout(&addr, timeout)?;
     sock.set_nodelay(true).ok();
     if !base.tls {
         return Ok(Conn { reader: Box::new(sock.try_clone()?), socket: sock.try_clone().ok(), writer: Box::new(sock) });

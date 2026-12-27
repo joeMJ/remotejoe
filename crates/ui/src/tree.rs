@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(t[3].name, "Büro Ost 🏢");
         let all = serde_json::to_string(&t).unwrap();
         assert!(all.contains("versteckt⟦U+200B⟧name"));
-        assert_eq!(count(&t), 40 + 20 + 5, "40 Ziele, 20 Gruppen, 5 Standorte");
+        assert_eq!(count(&t), 40 + 20 + 5, "40 Ziele, 20 Gruppen, 5 Ortsknoten");
     }
 
     /// Nur Darstellung: APs stehen unter ihrem Controller (gleicher Ordner), zugeklappt mit Anzahl; Ziele in anderen

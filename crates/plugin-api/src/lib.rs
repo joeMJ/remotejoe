@@ -505,6 +505,21 @@ pub trait HostExt {
     fn https_accept_certificate(&mut self, host_port: &str, fingerprint: &str) -> Result<(), String> {
         self.call_json("https_accept_certificate", json!({ "host": host_port, "fingerprint": fingerprint })).map(|_| ())
     }
+    /// Liste erlaubter Host keys (Server, die ein Gerät selbst anspricht) aus der Schlüsseldatenbank; gesperrt: leer.
+    /// Ab 0.1.92.
+    fn allowed_host_keys(&mut self) -> Vec<rj_core::TrustEntry> {
+        self.call_json("allowed_host_keys", Value::Null).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    }
+    /// Diese Liste ganz ersetzen (Fehler, wenn die Schlüsseldatenbank gesperrt oder nur lesbar ist). Ab 0.1.92.
+    fn set_allowed_host_keys(&mut self, keys: &[rj_core::TrustEntry]) -> Result<(), String> {
+        self.call_json("set_allowed_host_keys", json!({ "keys": keys })).map(|_| ())
+    }
+    /// Früheren eigenen Bestand solcher Host keys anbieten: Der Kern übernimmt ihn nach dem Entsperren einmal je
+    /// Schlüsseldatenbank, zusammen mit den Dateien dieses Arbeitsplatzes und nach Rückfrage. `source`: fester Schlüssel für
+    /// den Merker; `origin`: Herkunft, wie die Rückfrage sie nennt. Ab 0.1.92.
+    fn offer_allowed_host_keys(&mut self, source: &str, origin: &str, keys: &[rj_core::TrustEntry]) {
+        let _ = self.call_json("offer_allowed_host_keys", json!({ "source": source, "origin": origin, "keys": keys }));
+    }
     /// Zugangsdaten eines Ziels bzw. Ordners für SNMP als Schein.
     fn snmp_ticket(&mut self, folder: Uuid) -> Result<CliTicket, String> {
         self.call_json("snmp_ticket", json!({ "folder": folder })).and_then(|v| v.get("ticket").and_then(Value::as_u64).map(CliTicket).ok_or_else(|| "Kein SNMP-Zugang".to_string()))
@@ -520,7 +535,7 @@ pub trait HostExt {
     fn cfgstore_state(&mut self, folder: Uuid, name: &str) -> Result<Value, String> {
         self.call_json("cfgstore_state", json!({ "folder": folder, "name": name }))
     }
-    /// Eintrag „Konfigsicherung“ in der Haupt-KDBX anlegen (nach Rückfrage in der Oberfläche).
+    /// Eintrag „Configuration Backup“ in der Haupt-KDBX anlegen (nach Rückfrage in der Oberfläche).
     fn cfgstore_ensure_entry(&mut self) -> Result<(), String> {
         self.call_json("cfgstore_ensure_entry", Value::Null).map(|_| ())
     }
@@ -617,10 +632,10 @@ impl InvView {
     }
 }
 
-/// Stammt ein Fehlertext von einem geänderten Host-Schlüssel? Dann wurde nicht verbunden und kein Kennwort gesendet; die
+/// Stammt ein Fehlertext von einem unbekannten oder geänderten Host-Schlüssel? Dann wurde nicht verbunden und kein Kennwort gesendet; die
 /// Oberfläche zeigt dazu die Warnkarte aus `rjhostkey.h`.
 pub fn host_key_changed(error: &str) -> bool {
-    error.contains("Host-Schlüssel von ") && error.contains("hat sich geändert")
+    error.contains("Host-Schlüssel von ") && (error.contains("hat sich geändert") || error.contains("ist unbekannt"))
 }
 
 /// Typisierte Hilfen über dem nebenläufigen Zugang.
@@ -814,7 +829,7 @@ pub struct Manifest {
     /// Älteste Version von remotejoe, mit der sie läuft.
     pub min_remotejoe: String,
     /// Erweiterungen, die geladen und lizenziert sein müssen, z. B. eine Hersteller-Erweiterung ihre Oberfunktion:
-    /// Kennung, wahlweise mit Mindestversion („standorte>=1.2.0“), siehe [`dependency`].
+    /// Kennung, wahlweise mit Mindestversion („beispiel>=1.2.0“), siehe [`dependency`].
     #[serde(default)]
     pub braucht: Vec<String>,
     /// Anschlussstellen, die sie anderen Erweiterungen anbietet, mit Fassung („adapter@3“; ohne Angabe Fassung 1),
@@ -827,8 +842,8 @@ pub struct Manifest {
     pub nutzt: Vec<String>,
 }
 
-/// Angabe aus `braucht` zerlegen: Kennung und Mindestversion („standorte“ → ("standorte", None),
-/// „standorte>=1.2.0“ → ("standorte", Some("1.2.0"))).
+/// Angabe aus `braucht` zerlegen: Kennung und Mindestversion („beispiel“ → ("beispiel", None),
+/// „beispiel>=1.2.0“ → ("beispiel", Some("1.2.0"))).
 pub fn dependency(entry: &str) -> (&str, Option<&str>) {
     match entry.split_once(">=") {
         Some((id, min)) => (id.trim(), Some(min.trim())),

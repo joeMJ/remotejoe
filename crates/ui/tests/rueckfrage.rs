@@ -1,6 +1,6 @@
 //! Host-Schlüssel-Rückfrage: ohne Antwort wird nach Ablauf der Frist
 //! abgelehnt, beim Schließen der Sitzung ebenfalls. Gegen einen lokalen sshd
-//! (OpenSSH) mit leerer Liste bekannter Host-Schlüssel.
+//! (OpenSSH, ohne Root-Rechte) mit leerer Liste bekannter Host-Schlüssel.
 
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ fn wait(app: &mut App, what: &str, mut f: impl FnMut(&UiEvent) -> bool) -> UiEve
 
 #[test]
 fn host_key_question_rejects_on_timeout_and_on_close() {
-    let sshd = match rj_testkit::sshd::Sshd::start() {
+    let sshd = match rj_testkit::sshd::Sshd::start_without_login() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("ÜBERSPRUNGEN: {}", e.0);
@@ -57,7 +57,6 @@ fn host_key_question_rejects_on_timeout_and_on_close() {
     let workers = rj_testkit::worker_dir();
     app.sessions = Manager::new(workers, Reconnect { auto: false, max: Duration::from_secs(60) });
     app.sessions.question_timeout = Duration::from_secs(2);
-    let kh = rj_ssh::known_hosts::KnownHosts::default_location().unwrap();
 
     // 1. Keine Antwort: nach der Frist abgelehnt, Verbindung scheitert.
     let r = app.connect(tid, None, false, 80, 24);
@@ -76,7 +75,7 @@ fn host_key_question_rejects_on_timeout_and_on_close() {
     // Eine späte Zustimmung wirkt nicht mehr.
     app.sessions.answer(s, 1, true);
     assert_eq!(app.sessions.open_questions(), 0);
-    assert!(!std::fs::read_to_string(kh.path()).unwrap_or_default().contains("ssh-"), "nichts gespeichert");
+    assert!(app.index.trusted.is_empty(), "nichts gespeichert");
     app.close_session(s);
 
     // 2. Sitzung (Tab) schließen während der Rückfrage: abgelehnt.
@@ -88,5 +87,40 @@ fn host_key_question_rejects_on_timeout_and_on_close() {
     let closed = wait(&mut app, "Schließen", |e| matches!(e, UiEvent::QuestionClosed { .. }));
     assert!(matches!(&closed, UiEvent::QuestionClosed { reason, .. } if reason == "closed"), "{closed:?}");
     assert_eq!(app.sessions.open_questions(), 0);
-    assert!(!std::fs::read_to_string(kh.path()).unwrap_or_default().contains("ssh-"), "nichts gespeichert");
+    assert!(app.index.trusted.is_empty(), "nichts gespeichert");
+    app.close_session(s);
+
+    // 3. Annehmen: Der Eintrag liegt in der Schlüsseldatenbank, das nächste Verbinden fragt nicht mehr.
+    // (Der Testserver lehnt jede Anmeldung ab; geprüft wird nur der Schlüssel davor.)
+    let connected = |app: &mut App, what: &str, s| {
+        let e = wait(app, what, |e| matches!(e, UiEvent::Question { .. }) || matches!(e, UiEvent::State { s: es, state, .. } if *es == s && state == "failed"));
+        assert!(matches!(&e, UiEvent::State { detail, .. } if detail.contains("Anmeldung")), "{what}: {e:?}");
+    };
+    app.connect(tid, None, false, 80, 24);
+    let UiEvent::Question { s, q, info, .. } = wait(&mut app, "dritte Rückfrage", |e| matches!(e, UiEvent::Question { .. })) else { unreachable!() };
+    app.sessions.answer(s, q, true);
+    connected(&mut app, "Verbindung", s);
+    app.poll();
+    assert_eq!(app.index.trusted.len(), 1);
+    let e = &app.index.trusted[0];
+    assert_eq!((e.host.as_str(), e.port, &e.fingerprint, &e.algorithm), ("127.0.0.1", sshd.port, &info.fingerprint, &info.key_type));
+    assert!(!e.accepted.is_empty());
+    assert_eq!(app.vault.as_ref().unwrap().index().index.trusted, app.index.trusted);
+    app.close_session(s);
+    let r: serde_json::Value = serde_json::from_str(&app.connect(tid, None, false, 80, 24)).unwrap();
+    connected(&mut app, "ohne Rückfrage", r["session"].as_u64().unwrap() as _);
+    app.close_session(r["session"].as_u64().unwrap() as _);
+
+    // 4. Gesperrt, während die Rückfrage offen ist: Die Zustimmung gilt nur für diese Verbindung, mit Hinweis.
+    app.index.trusted.clear();
+    app.connect(tid, None, false, 80, 24);
+    let UiEvent::Question { s, q, .. } = wait(&mut app, "vierte Rückfrage", |e| matches!(e, UiEvent::Question { .. })) else { unreachable!() };
+    app.trust.clear();
+    app.sessions.answer(s, q, true);
+    let mut hint = false;
+    wait(&mut app, "Verbindung ohne Speichern", |e| {
+        hint |= matches!(e, UiEvent::TrustOnce {});
+        matches!(e, UiEvent::State { s: es, state, detail } if *es == s && state == "failed" && detail.contains("Anmeldung"))
+    });
+    assert!(hint && app.index.trusted.is_empty());
 }

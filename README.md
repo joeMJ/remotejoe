@@ -122,8 +122,8 @@ Die vollständige Anleitung steht in [`docs/INSTALLATION.md`](docs/INSTALLATION.
   IP, MAC, Rechnername, System) mit Quelle und Zeitpunkt, von Hand korrigierbar, neue abweichende Werte zum Übernehmen;
   Notizen des Ziels; Ping und Traceroute. Ohne Anmeldung kommen Adresse, MAC (im selben Netz) und – bei RDP mit NLA –
   der Rechnername; **Inventar abfragen** liest den Rest mit den Zugangsdaten des Ziels (Linux über SSH,
-  Windows über PowerShell per OpenSSH bzw. WinRM). Ein noch unbekannter SSH-Host-Schlüssel wird dabei übernommen und
-  gemeldet, ein geänderter nie (außer mit „Bei Schlüsselfehlern trotzdem fortfahren“, siehe Einstellungen). Gäste von Proxmox und Hyper-V zeigen ihr Inventar vom Hypervisor. Das Inventar liegt
+  Windows über PowerShell per OpenSSH bzw. WinRM). Bei unbekanntem oder geändertem SSH-Host-Schlüssel fragt remotejoe nach.
+  Die Einstellung „Bei Schlüsselfehlern trotzdem fortfahren“ erlaubt die einzelne Verbindung mit Warnung, ohne den Schlüssel zu speichern. Gäste von Proxmox und Hyper-V zeigen ihr Inventar vom Hypervisor. Das Inventar liegt
   als Datei im Datenordner (`inventar/`), nicht in der Schlüsseldatenbank.
   Ob sich das Inventar an einem Ziel anmelden darf, ist je Ziel bzw. Ordner einstellbar („Abfragen erlaubt“ in der
   Übersicht, Eigenschaften → Allgemein → Inventar). Web-Ziele sind ohne eigene Festlegung aus; ein „an“ am Ordner
@@ -230,8 +230,8 @@ Die vollständige Anleitung steht in [`docs/INSTALLATION.md`](docs/INSTALLATION.
   Installation geprüft (siehe [`docs/UPDATE.md`](docs/UPDATE.md)).
 - **Alle im Ordner verbinden**, neu verbinden oder trennen (gestaffelt, höchstens 4
   gleichzeitig).
-- **Sperre nach Leerlauf** (Vorgabe aus) und Sperren von Hand; nach dem Aufwachen aus dem
-  Standby werden abgebrochene Verbindungen sofort neu aufgebaut.
+- **Sperre nach Leerlauf** (Vorgabe aus) und Sperren von Hand trennen die Sitzungen.
+  Nach dem Entsperren wählen Sie im gewünschten Tab **Neu verbinden**.
 - Jede Verbindung läuft in einem eigenen Prozess: Absturz oder Hänger einer Sitzung betrifft
   die anderen nicht.
 
@@ -316,8 +316,11 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
    Ziele (zuerst als Trockenlauf).
 8. **Datei → Speichern** schreibt Schlüsseldatenbank und Index (atomar, mit Sicherungskopie `.bak`); hat
    jemand die Schlüsseldatenbank inzwischen geändert, fragt eine Leiste: eigene, fremde oder beide behalten.
-   **Datei → Sperren** (Strg+L) verwirft Schlüssel und Kennwörter im Speicher; laufende
-   Sitzungen bleiben bestehen, ihre Bilder sind verdeckt. **Extras → Einstellungen**, Bereich „Sperre und
+   **Datei → Sperren** (Strg+L) sperrt auch bei einem Speicherfehler. In diesem Fall bleiben die
+   ungespeicherte Datenbank und das Hauptkennwort bis zum Entsperren im Arbeitsspeicher.
+   Prüfen Sie danach, ob das Speichern gelingt. **Bekannte Einschränkung:** Laufende
+   Aktualisierungsprüfungen und Installationen auf Zielrechnern können ihre Verbindung behalten.
+   **Extras → Einstellungen**, Bereich „Sperre und
    Zwischenablage“, schaltet das automatische Sperren ein und legt fest, wann ein kopiertes Kennwort aus der
    Zwischenablage verschwindet. Alle Einstellungen im Überblick: [docs/EINSTELLUNGEN.md](docs/EINSTELLUNGEN.md).
 
@@ -399,7 +402,6 @@ connect_all_parallel = 4
 
 [security]
 lock_after_idle_mins = 0      # 0 = aus
-disconnect_on_lock = false
 
 [update]
 check_on_start = false        # beim Start im Hintergrund prüfen

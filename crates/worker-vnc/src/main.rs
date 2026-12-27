@@ -20,6 +20,8 @@ struct Options {
     view_only: bool,
     prefer_tls: Option<bool>,
     known_certs: Option<String>,
+    /// Angenommene Zertifikate aus der Schlüsseldatenbank; neue meldet der Hilfsprozess zurück.
+    trust: Vec<rj_core::TrustEntry>,
     extended_clipboard: Option<bool>,
     encoding: rj_core::VncEncoding,
     color_depth: rj_core::VncColorDepth,
@@ -185,10 +187,15 @@ fn run(out: Sender, rx: Receiver<ToWorker>, answers: Arc<Mutex<Receiver<(u32, Ce
                 clipboard: o.clipboard.unwrap_or_default(),
                 clipboard_limit: o.clipboard_limit.unwrap_or(16 * 1024 * 1024),
                 prefer_tls: o.prefer_tls.unwrap_or(true),
-                known_certs: o
-                    .known_certs
-                    .map(KnownCerts::new)
-                    .or_else(|| rj_core::config::data_dir().map(|d| KnownCerts::new(d.join("vnc_certs")))),
+                known_certs: Some(match o.known_certs {
+                    Some(p) => KnownCerts::new(p),
+                    None => {
+                        let out = out.clone();
+                        KnownCerts::from_store(rj_core::trust::TrustStore::with(o.trust).on_add(move |e| {
+                            let _ = out.send(&FromWorker::Trust(serde_json::to_string(e).unwrap_or_default()));
+                        }))
+                    }
+                }),
                 connect_timeout: Duration::from_secs(r.connect_timeout_secs.max(1) as u64),
                 extended_clipboard: o.extended_clipboard.unwrap_or(true),
                 encoding: o.encoding,

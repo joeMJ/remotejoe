@@ -191,6 +191,7 @@ impl Sess {
         for ev in self.sup.tick(wait) {
             match ev {
                 SupervisorEvent::Message { msg, .. } => match msg {
+                    FromWorker::Trust(t) => TRUST.with(|l| l.borrow_mut().push(serde_json::from_str(&t).expect("Eintrag vom Worker"))),
                     FromWorker::Custom(b) => self.custom.push(serde_json::from_slice(&b).expect("JSON vom Worker")),
                     FromWorker::Question { id: q, text, .. } => {
                         self.questions += 1;
@@ -303,10 +304,16 @@ fn unreachable_server_reports_an_error() {
     assert!(e["error"].as_str().unwrap().contains("127.0.0.1"), "{e}");
 }
 
+thread_local! {
+    /// Vom Hilfsprozess gemeldete Zertifikate; der nächste Start bekommt sie mit (wie aus der Schlüsseldatenbank).
+    static TRUST: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Startet den Worker gegen `url` (Anmeldeseite) und wartet auf die Anmeldung.
 fn login_run(home: &Path, url: &str, accept: bool, ignore: bool, rx: &mpsc::Receiver<(String, String)>) -> (Option<String>, Sess) {
     let mut o = opts_login(url);
     o["ignore_certificate"] = serde_json::json!(ignore);
+    o["trust"] = serde_json::json!(TRUST.with(|l| l.borrow().clone()));
     let mut s = Sess::start(home, &[], o, accept);
     let deadline = Instant::now() + Duration::from_secs(if accept { 60 } else { 10 });
     let mut posted = None;
@@ -415,25 +422,27 @@ fn certificate_question_remembered_per_profile() {
     drop(s);
     assert!(!profile_of(home.path()).join("zertifikate.json").exists(), "abgelehnt darf nichts gemerkt werden");
 
-    // Angenommen ⇒ Anmeldung; Fingerabdruck im Profil gespeichert.
+    // Angenommen ⇒ Anmeldung; der Eintrag geht an das Hauptprogramm, im Profil liegt nichts.
     let (posted, s) = login_run(home.path(), &url, true, false, &rx);
     expect_login(&posted, &s);
     assert_eq!(s.questions, 1);
-    assert!(profile_of(home.path()).join("zertifikate.json").is_file());
+    assert!(!profile_of(home.path()).join("zertifikate.json").exists());
+    assert_eq!(TRUST.with(|l| l.borrow().iter().map(|e| (e["kind"].clone(), e["host"].clone(), e["port"].clone())).collect::<Vec<_>>()), [("web".into(), "127.0.0.1".into(), port.into())]);
     drop(s);
 
-    // Neuer Start mit demselben Profil: keine Rückfrage mehr.
+    // Neuer Start mit dem Eintrag: keine Rückfrage mehr.
     let (posted, s) = login_run(home.path(), &url, true, false, &rx);
     expect_login(&posted, &s);
     assert_eq!(s.questions, 0);
     drop(s);
 
     // Option „Zertifikatsprüfung abschalten“: frisches Profil, keine Rückfrage, nichts gespeichert.
+    TRUST.with(|l| l.borrow_mut().clear());
     let fresh = tempfile::tempdir().unwrap();
     let (posted, s) = login_run(fresh.path(), &url, true, true, &rx);
     expect_login(&posted, &s);
     assert_eq!(s.questions, 0, "mit abgeschalteter Prüfung darf es keine Rückfrage geben: {:#?}", s.log);
-    assert!(!profile_of(fresh.path()).join("zertifikate.json").exists());
+    assert!(TRUST.with(|l| l.borrow().is_empty()), "nichts gemeldet");
 }
 
 /// Programm, das den Start belegt: hängt die übergebene Datei an eine Protokolldatei an.

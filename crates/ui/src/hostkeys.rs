@@ -1,4 +1,4 @@
-//! Geänderte Host-Schlüssel bei Hintergrundabfragen (Inventar, Befehlszeilen-Tickets, Dateiübertragung): Die Verbindung
+//! Unbekannte und geänderte Host-Schlüssel bei Hintergrundabfragen (Inventar, Befehlszeilen-Tickets, Dateiübertragung): Die Verbindung
 //! wird abgelehnt, bevor Zugangsdaten gesendet werden. Was abgelehnt wurde, merkt sich diese Stelle, damit die Oberfläche
 //! den Benutzer fragen kann: neuen Schlüssel übernehmen, nur dieses eine Mal annehmen oder nichts tun.
 //!
@@ -66,7 +66,7 @@ pub fn vergessen(host: &str, port: u16) {
     offen().retain(|o| o.frage.host != host || o.frage.port != port);
 }
 
-/// Geänderter Schlüssel abgelehnt.
+/// Unbekannter oder geänderter Schlüssel abgelehnt.
 pub fn abgelehnt(q: &HostKeyQuestion) {
     let mut l = offen();
     l.retain(|o| o.frage.host != q.host || o.frage.port != q.port);
@@ -75,7 +75,8 @@ pub fn abgelehnt(q: &HostKeyQuestion) {
 
 /// Fehlertext der Ablehnung; er enthält Adresse und Fingerabdruck, daran erkennt ihn [`frage`] wieder.
 pub fn fehlertext(q: &HostKeyQuestion) -> String {
-    format!("Der Host-Schlüssel von {}:{} hat sich geändert ({} {}). Es wurde nichts abgefragt und kein Kennwort gesendet.", q.host, q.port, q.algorithm, q.fingerprint)
+    let reason = if q.status == HostKeyStatus::Unknown { "ist unbekannt" } else { "hat sich geändert" };
+    format!("Der Host-Schlüssel von {}:{} {reason} ({} {}). Es wurde nichts abgefragt und kein Kennwort gesendet.", q.host, q.port, q.algorithm, q.fingerprint)
 }
 
 fn angaben(q: &HostKeyQuestion) -> Value {
@@ -83,7 +84,7 @@ fn angaben(q: &HostKeyQuestion) -> Value {
         HostKeyStatus::Changed { previous_fingerprint } => previous_fingerprint.as_str(),
         _ => "",
     };
-    json!({ "host": q.host, "port": q.port, "key_type": q.algorithm, "fingerprint": q.fingerprint, "previous": vorher })
+    json!({ "unknown": q.status == HostKeyStatus::Unknown, "host": q.host, "port": q.port, "key_type": q.algorithm, "fingerprint": q.fingerprint, "previous": vorher })
 }
 
 /// Gehört ein Fehlertext zu einem abgelehnten Schlüssel? Dann die Angaben für die Warnung; sie gilt damit als gezeigt.
@@ -129,6 +130,24 @@ mod tests {
 
     fn q(host: &str) -> HostKeyQuestion {
         HostKeyQuestion { host: host.into(), port: 22, algorithm: "ssh-ed25519".into(), fingerprint: format!("SHA256:{host}"), status: HostKeyStatus::Changed { previous_fingerprint: "SHA256:alt".into() }, key: ED.into() }
+    }
+
+    #[test]
+    fn unbekannter_schluessel_erst_nach_bestaetigung() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = KnownHosts::new(dir.path().join("known_hosts"));
+        let mut q = q("198.51.100.73");
+        q.status = HostKeyStatus::Unknown;
+        abgelehnt(&q);
+        let text = fehlertext(&q);
+        assert!(text.contains("ist unbekannt") && rj_plugin_api::host_key_changed(&text));
+        let info = frage(&text).unwrap();
+        assert_eq!(info["unknown"], true);
+        assert_eq!(info["previous"], "");
+        assert!(!known.path().exists());
+        uebernehmen(&known, &q.host, q.port, &q.fingerprint).unwrap();
+        assert!(known.path().exists());
+        assert!(frage(&text).is_none());
     }
 
     #[test]

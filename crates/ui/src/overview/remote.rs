@@ -2,6 +2,19 @@
 //! Zugangsdaten kommen aus der KDBX (`JobSpec`); unbekannte Host-Schlüssel werden abgelehnt.
 
 use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Beim Sperren auch eine laufende Netzwerkoperation abbrechen. Die Future
+/// bleibt zwischen den Abfragen dieselbe und wird bei Abbruch verworfen.
+pub(crate) async fn until_lock<T>(stop: &AtomicBool, work: impl std::future::Future<Output = T>) -> Result<T, String> {
+    let mut work = std::pin::pin!(work);
+    while !stop.load(Ordering::Acquire) && !crate::cli::abgebrochen() {
+        if let Ok(value) = tokio::time::timeout(Duration::from_millis(100), &mut work).await {
+            return Ok(value);
+        }
+    }
+    Err("Vorgang abgebrochen".into())
+}
 
 use rj_core::{PsrpTransport, Secret};
 use rj_ssh::client::{Auth, ShellEvent, SshConnection, SshParams};
@@ -13,13 +26,14 @@ use crate::patch::JobSpec;
 /// Zugang der Erweiterungen aus Aufgaben-Fäden (nebenläufiger Host und Dienst für Tickets).
 #[derive(Clone)]
 pub struct PluginCtx {
+    stop: std::sync::Arc<AtomicBool>,
     pub shared: std::sync::Arc<dyn rj_plugin_api::HostShared>,
     pub cli: std::sync::Arc<crate::cli_service::CliService>,
 }
 
 impl PluginCtx {
     pub fn of(app: &crate::app::App) -> Self {
-        PluginCtx { shared: rj_plugin_api::Host::shared(app), cli: app.cli.clone() }
+        PluginCtx { stop: app.inventory_stop.clone(), shared: rj_plugin_api::Host::shared(app), cli: app.cli.clone() }
     }
 }
 
@@ -201,20 +215,36 @@ fn windows_command() -> String {
 /// SSH mit den Zugangsdaten aus der KDBX: Linux-Befehl und Windows-PowerShell (über OpenSSH), Reihenfolge nach
 /// `prefer_windows`; liefert beides nichts, `show version` in einer Shell.
 pub fn ssh_inventory(spec: &JobSpec, port: u16, ip: Option<&str>, known: KnownHosts, prefer_windows: bool, px: &PluginCtx) -> Result<(Found, &'static str, Option<String>), String> {
-    let (rt, conn, note, params, ask) = ssh_open(spec, port, known.clone())?;
+    let (rt, conn, note, params, ask) = ssh_open_until(spec, port, known.clone(), &px.stop)?;
     ssh_inventory_on(spec, port, rt, conn, note, params, ask, known, ip, prefer_windows, px)
 }
 
 pub(crate) type AskSender = tokio::sync::mpsc::UnboundedSender<(rj_ssh::known_hosts::HostKeyQuestion, tokio::sync::oneshot::Sender<rj_ssh::client::HostKeyAnswer>)>;
 
-/// SSH-Verbindung für lesende Abfragen mit den Zugangsdaten des Ziels: unbekannter Host-Schlüssel wird übernommen und
-/// gemeldet, ein geänderter nie ohne Zustimmung ([`crate::hostkeys`]); ältere Verfahren nur, wenn das Gerät nichts anderes anbietet. Liefert die Laufzeit,
-/// die Verbindung und einen Hinweis (übernommener Schlüssel, ältere Verfahren).
+// Hintergrundaufträge dürfen keinen neuen Schlüssel dauerhaft eintragen.
+// Die Übernahme erfolgt separat über die bestätigte Karte in hostkeys::uebernehmen.
+fn background_key_answer(question: &rj_ssh::known_hosts::HostKeyQuestion, once: Option<&str>, allow_errors: bool) -> rj_ssh::client::HostKeyAnswer {
+    use rj_ssh::client::HostKeyAnswer;
+    if once == Some(question.fingerprint.as_str()) {
+        return HostKeyAnswer::AcceptOnce;
+    }
+    if allow_errors {
+        let changed = matches!(question.status, rj_ssh::known_hosts::HostKeyStatus::Changed { .. });
+        crate::keyerrors::warn(crate::keyerrors::text("hostkey", &question.host, question.port, &question.algorithm, &question.fingerprint, changed));
+        return HostKeyAnswer::AcceptOnce;
+    }
+    HostKeyAnswer::Reject
+}
+
+/// SSH für Inventar, CLI und SFTP. Unbekannte und geänderte Schlüssel lösen dieselbe Rückfrage aus.
 #[allow(clippy::type_complexity)]
 pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::runtime::Runtime, SshConnection, Option<String>, rj_ssh::client::SshParams, AskSender), String> {
+    ssh_open_until(spec, port, known, &AtomicBool::new(false))
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn ssh_open_until(spec: &JobSpec, port: u16, known: KnownHosts, stop: &AtomicBool) -> Result<(tokio::runtime::Runtime, SshConnection, Option<String>, rj_ssh::client::SshParams, AskSender), String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    // Unbekannter Host-Schlüssel: sofort übernehmen und melden. Geänderter: nie automatisch – außer mit „Bei
-    // Schlüsselfehlern trotzdem fortfahren“, dann nur für diese Verbindung (nicht gespeichert) und gemeldet.
     let (ask, mut q) = tokio::sync::mpsc::unbounded_channel::<(rj_ssh::known_hosts::HostKeyQuestion, tokio::sync::oneshot::Sender<rj_ssh::client::HostKeyAnswer>)>();
     let seen: std::sync::Arc<std::sync::Mutex<Option<rj_ssh::known_hosts::HostKeyQuestion>>> = Default::default();
     let seen2 = seen.clone();
@@ -223,22 +253,13 @@ pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::
     let einmal = crate::hostkeys::zugestimmt();
     rt.spawn(async move {
         while let Some((question, r)) = q.recv().await {
-            let answer = if question.status == rj_ssh::known_hosts::HostKeyStatus::Unknown {
-                rj_ssh::client::HostKeyAnswer::Accept
-            } else if einmal.as_ref() == Some(&question.fingerprint) {
-                rj_ssh::client::HostKeyAnswer::AcceptOnce
-            } else if crate::keyerrors::accept() {
-                crate::keyerrors::warn(crate::keyerrors::text("hostkey", &question.host, question.port, &question.algorithm, &question.fingerprint, true));
-                rj_ssh::client::HostKeyAnswer::AcceptOnce
-            } else {
-                rj_ssh::client::HostKeyAnswer::Reject
-            };
+            let answer = background_key_answer(&question, einmal.as_deref(), crate::keyerrors::accept());
             *seen2.lock().unwrap_or_else(|e| e.into_inner()) = Some(question);
             let _ = r.send(answer);
         }
     });
     let mut params = ssh_params(spec, port);
-    let mut connected = rt.block_on(SshConnection::connect(&params, known.clone(), ask.clone()));
+    let mut connected = rt.block_on(until_lock(stop, SshConnection::connect(&params, known.clone(), ask.clone())))?;
     // Ältere Geräte (z. B. KVM-Konsolen) bieten nur alte Verfahren an: für diese lesende Abfrage einmal mit ihnen versuchen.
     let mut legacy_used = false;
     // Manche Switches melden statt „No common …“ oft nur „Key exchange init failed“.
@@ -248,15 +269,13 @@ pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::
     }) {
         params.legacy = true;
         legacy_used = true;
-        connected = rt.block_on(SshConnection::connect(&params, known.clone(), ask.clone()));
+        connected = rt.block_on(until_lock(stop, SshConnection::connect(&params, known.clone(), ask.clone())))?;
     }
     let question = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let notes: Vec<String> = [
-        question.as_ref().filter(|q| q.status == rj_ssh::known_hosts::HostKeyStatus::Unknown).map(|q| {
-            format!("Neuer SSH-Host-Schlüssel von {}:{} übernommen: {} {}", q.host, q.port, q.algorithm, q.fingerprint)
-        }),
-        question.as_ref().filter(|q| q.status != rj_ssh::known_hosts::HostKeyStatus::Unknown && connected.is_ok()).map(|q| {
-            format!("Geänderter SSH-Host-Schlüssel von {}:{} nur für diese Verbindung angenommen: {} {}", q.host, q.port, q.algorithm, q.fingerprint)
+        question.as_ref().filter(|_| connected.is_ok()).map(|q| {
+            let kind = if q.status == rj_ssh::known_hosts::HostKeyStatus::Unknown { "Unbekannter" } else { "Geänderter" };
+            format!("{kind} SSH-Host-Schlüssel von {}:{} nur für diese Verbindung angenommen: {} {}", q.host, q.port, q.algorithm, q.fingerprint)
         }),
         legacy_used.then(|| "Ältere SSH-Verfahren verwendet – das Gerät bietet nur diese an".to_string()),
     ]
@@ -273,7 +292,6 @@ pub fn ssh_open(spec: &JobSpec, port: u16, known: KnownHosts) -> Result<(tokio::
             (rj_ssh::client::SshError::HostKeyRejected, None) => "Host-Schlüssel abgelehnt".to_string(),
             (e, _) => e.to_string(),
         };
-        // Auch beim Scheitern danach (z. B. Anmeldung) melden, dass ein Schlüssel übernommen wurde.
         match &note {
             Some(n) => format!("{msg}. {n}"),
             None => msg,
@@ -301,7 +319,7 @@ fn ssh_inventory_on(
     let order: [bool; 2] = if prefer_windows { [true, false] } else { [false, true] };
     for windows in order {
         let cmd = if windows { windows_command() } else { LINUX_SCRIPT.to_string() };
-        let r = rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), conn.exec(&cmd)).await });
+        let r = rt.block_on(until_lock(&px.stop, async { tokio::time::timeout(Duration::from_secs(20), conn.exec(&cmd)).await }))?;
         if let Ok(Ok((out, _, _))) = &r {
             let text = String::from_utf8_lossy(out);
             let f = if windows { text.lines().find_map(|l| parse_windows(l, ip)) } else { parse_linux(&text, ip) };
@@ -316,7 +334,7 @@ fn ssh_inventory_on(
     // bekäme die Erweiterung eine geschlossene Verbindung („Disconnected“).
     if crate::plugins::any_active() {
         let conn = if conn.is_closed() {
-            rt.block_on(SshConnection::connect(&params, known.clone(), ask.clone())).map_err(|e| match &note {
+            rt.block_on(until_lock(&px.stop, SshConnection::connect(&params, known.clone(), ask.clone())))?.map_err(|e| match &note {
                 Some(n) => format!("{e}. {n}"),
                 None => e.to_string(),
             })?
@@ -639,6 +657,35 @@ pub async fn cli_session_steps_with(conn: &SshConnection, steps: &[CliStep], lim
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_stops_pending_work_and_prevents_restart() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let stop = AtomicBool::new(false);
+        rt.block_on(async {
+            let waiting = async {
+                stop.store(true, Ordering::Release);
+                std::future::pending::<()>().await
+            };
+            let result = tokio::time::timeout(Duration::from_secs(2), until_lock(&stop, waiting)).await;
+            assert!(result.expect("Abbruch muss die laufende Operation beenden").is_err());
+            assert!(until_lock(&stop, async { panic!("erneuter Start trotz Sperre") }).await.is_err());
+            let next = AtomicBool::new(false);
+            assert_eq!(until_lock(&next, async { 7 }).await, Ok(7));
+        });
+    }
+
+    #[test]
+    fn background_host_keys_require_consent() {
+        use rj_ssh::client::HostKeyAnswer;
+        use rj_ssh::known_hosts::{HostKeyQuestion, HostKeyStatus};
+        for status in [HostKeyStatus::Unknown, HostKeyStatus::Changed { previous_fingerprint: "SHA256:alt".into() }] {
+            let q = HostKeyQuestion { host: "192.0.2.3".into(), port: 22, algorithm: "ssh-ed25519".into(), fingerprint: "SHA256:neu".into(), status, key: String::new() };
+            assert_eq!(background_key_answer(&q, None, false), HostKeyAnswer::Reject);
+            assert_eq!(background_key_answer(&q, Some("SHA256:alt"), false), HostKeyAnswer::Reject);
+            assert_eq!(background_key_answer(&q, Some("SHA256:neu"), false), HostKeyAnswer::AcceptOnce);
+        }
+    }
 
     #[test]
     fn gt_prompt_only_with_option() {

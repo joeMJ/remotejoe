@@ -42,10 +42,12 @@ Gespeichert in der `config.toml`, Abschnitt `[general]`: `session_end = "keep"` 
 
 ### Sperre und Zwischenablage
 
+Sperren trennt die Sitzungen. Nach dem Entsperren wählen Sie im gewünschten Tab **Neu verbinden**.
+Laufende Aktualisierungsprüfungen und Installationen auf Zielrechnern können ihre Verbindung behalten.
+
 | Einstellung | Vorgabe | Wirkung |
 |---|---|---|
 | Sperre nach Leerlauf | Aus | Nach der eingestellten Zeit ohne Eingabe wird die Schlüsseldatenbank gesperrt; zum Weiterarbeiten fragt remotejoe das Hauptkennwort ab. Von Hand: **Datei → Sperren** (Strg+L). |
-| Sitzungen beim Sperren trennen | Aus | Ohne diese Option bleiben laufende Sitzungen bestehen, ihre Bilder sind verdeckt. |
 | Kennwort-Kopie löschen | 30 s | So lange bleibt ein kopiertes Kennwort in der Zwischenablage; 0 = nie löschen. |
 | Bei Schlüsselfehlern trotzdem fortfahren | Aus | Unbekannte oder geänderte Host-Schlüssel und Zertifikate werden ohne Rückfrage angenommen – nur für diese eine Verbindung, gespeichert wird nichts; jeder Fall erscheint rot in der Fußzeile. **Vorsicht:** Ein geänderter Schlüssel kann auf einen fremden Server dazwischen hindeuten. |
 
@@ -72,6 +74,12 @@ Altgeräte einschalten, die nichts anderes können – und vorher prüfen, ob f�
 
 Die Option „Ältere Verfahren“ an einem Ziel bzw. Tunnel wirkt nur mit dieser Freigabe. Ohne sie meldet remotejoe bei
 Altgeräten „Schlüsselaustausch gescheitert“ und verweist auf diese Seite.
+
+### Bekannte Host keys und Zertifikate
+
+Liste aller angenommenen Host keys und Zertifikate mit Art, Rechner, Fingerprint und Zeitpunkt. Sie liegt in der
+Schlüsseldatenbank und gilt an allen Arbeitsplätzen. Der Stift ändert Rechner und Port, die Tonne löscht einen Eintrag;
+beim nächsten Verbinden wird dann wieder gefragt.
 
 ---
 

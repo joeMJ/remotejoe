@@ -3,18 +3,15 @@
 //! Nach Bestätigung werden nur die **neuen** als vertrauenswürdig gespeichert; geänderte nie
 //! automatisch – die bleiben beim nächsten Verbinden einzeln zu prüfen.
 //!
-//! Gespeichert wird jeweils dort, wo das Verbinden später nachsieht:
-//! SSH `known_hosts`, RDP der Zertifikatspeicher von FreeRDP (`freerdp/server/<host>_<port>.pem`),
-//! VNC `vnc_certs`, Web `web-profile/<profil>/zertifikate.json`, Proxmox `proxmox-zertifikate.json`.
+//! Gespeichert wird in der Liste angenommener Host keys und Zertifikate der Schlüsseldatenbank.
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rj_core::Protocol;
+use rj_core::trust::TrustStore;
+use rj_core::{Protocol, TrustEntry, TrustKind};
 use rj_ssh::known_hosts::{fingerprint, HostKeyStatus, KnownHosts};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -46,23 +43,6 @@ pub struct ProbeSpec {
     pub ticket: bool,
 }
 
-/// Wo gespeichert und nachgesehen wird (im Betrieb der Datenordner; in Tests eigene Orte).
-#[derive(Debug, Clone)]
-pub struct Stores {
-    pub known_hosts: Option<KnownHosts>,
-    pub data_dir: Option<PathBuf>,
-}
-
-impl Stores {
-    pub fn default_location() -> Stores {
-        Stores { known_hosts: KnownHosts::default_location(), data_dir: rj_core::config::data_dir() }
-    }
-
-    fn file(&self, name: &str) -> Option<PathBuf> {
-        self.data_dir.as_ref().map(|d| d.join(name))
-    }
-}
-
 /// Zustand einer Zeile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckState {
@@ -81,18 +61,22 @@ pub enum CheckState {
 #[derive(Debug, Clone)]
 pub enum SaveData {
     None,
-    /// SSH-Host-Schlüssel im OpenSSH-Format (`alg base64`).
-    Ssh(String),
-    /// RDP: PEM-Datei im Zertifikatspeicher von FreeRDP.
-    Rdp { path: PathBuf, pem: String },
-    /// VNC: Zeile `host:port fp` in `vnc_certs`.
-    Vnc { id: String, fp: String },
-    /// Web: angenommenes Zertifikat im Profil des Ziels.
-    Web { profile: PathBuf, host: String, der: Vec<u8> },
-    /// Proxmox: `host:port → fp` in `proxmox-zertifikate.json`.
-    Proxmox { key: String, fp: String },
-    /// Zugriffe der Erweiterungen: `host:port → fp` in `https-zertifikate.json`.
-    Ticket { key: String, fp: String },
+    Entry(Box<TrustEntry>),
+}
+
+fn entry(kind: TrustKind, spec: &ProbeSpec, fp: &str) -> SaveData {
+    SaveData::Entry(Box::new(TrustEntry::new(kind, &spec.host, spec.port, rj_core::trust::X509, fp)))
+}
+
+/// Abgeholtes Zertifikat mit dem angenommenen vergleichen.
+fn compare(kind: TrustKind, spec: &ProbeSpec, stores: &TrustStore, fp: String) -> (String, CheckState, SaveData) {
+    let state = match stores.certificate(kind, &spec.host, spec.port) {
+        Some(o) if o == fp => CheckState::Known,
+        Some(o) => CheckState::Changed { previous: o },
+        None => CheckState::New,
+    };
+    let save = entry(kind, spec, &fp);
+    (fp, state, save)
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +129,7 @@ fn kind_of(p: Protocol) -> &'static str {
 }
 
 /// Prüft alle Ziele (läuft im Hintergrundfaden, blockiert bis zum Ende oder Abbruch).
-pub fn run(rt: &tokio::runtime::Handle, specs: Vec<ProbeSpec>, cancel: Arc<std::sync::atomic::AtomicBool>, stores: Stores) -> Vec<CheckRow> {
+pub fn run(rt: &tokio::runtime::Handle, specs: Vec<ProbeSpec>, cancel: Arc<std::sync::atomic::AtomicBool>, stores: TrustStore) -> Vec<CheckRow> {
     run_with_progress(rt, specs, cancel, stores, Arc::new(std::sync::atomic::AtomicUsize::new(0)))
 }
 
@@ -154,7 +138,7 @@ pub fn run_with_progress(
     rt: &tokio::runtime::Handle,
     specs: Vec<ProbeSpec>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    stores: Stores,
+    stores: TrustStore,
     done: Arc<std::sync::atomic::AtomicUsize>,
 ) -> Vec<CheckRow> {
     // Zertifizierungsstellen des Systems nur laden, wenn ein Web-Ziel dabei ist.
@@ -170,7 +154,15 @@ pub fn run_with_progress(
                     let kind = kind_of(spec.protocol);
                     return (i, row(spec, kind, String::new(), CheckState::Skipped("abgebrochen".into()), SaveData::None));
                 }
-                (i, probe(spec, stores, roots).await)
+                let result = if spec.protocol == Protocol::Ssh {
+                    match crate::overview::remote::until_lock(&cancel, probe(spec.clone(), stores, roots, cancel.clone())).await {
+                        Ok(r) => r,
+                        Err(_) => row(spec, kind_of(Protocol::Ssh), String::new(), CheckState::Skipped("abgebrochen".into()), SaveData::None),
+                    }
+                } else {
+                    probe(spec, stores, roots, cancel).await
+                };
+                (i, result)
             });
         }
         let mut rows: Vec<(usize, CheckRow)> = Vec::new();
@@ -189,39 +181,46 @@ fn row(spec: ProbeSpec, kind: &'static str, fingerprint: String, state: CheckSta
     CheckRow { spec, kind, fingerprint, state, save }
 }
 
-async fn probe(spec: ProbeSpec, stores: Stores, roots: Option<Arc<rustls::RootCertStore>>) -> CheckRow {
+async fn probe(spec: ProbeSpec, stores: TrustStore, roots: Option<Arc<rustls::RootCertStore>>, cancel: Arc<std::sync::atomic::AtomicBool>) -> CheckRow {
     let kind = kind_of(spec.protocol);
     if let Some(why) = spec.skip.clone() {
         return row(spec, kind, String::new(), CheckState::Skipped(why), SaveData::None);
     }
     if spec.protocol == Protocol::Ssh {
-        return probe_ssh(spec, stores.known_hosts.as_ref()).await;
+        return probe_ssh(spec, &KnownHosts::from_store(stores)).await;
     }
     // Die übrigen Prüfungen arbeiten mit blockierenden Sockets.
     let s2 = spec.clone();
-    match tokio::task::spawn_blocking(move || probe_blocking(s2, &stores, roots)).await {
+    let stop = cancel.clone();
+    match tokio::task::spawn_blocking(move || {
+        rj_core::check_io::with_sockets(&stop, || probe_blocking(s2, &stores, roots))
+    }).await {
+        _ if cancel.load(std::sync::atomic::Ordering::Acquire) => row(spec, kind, String::new(), CheckState::Skipped("abgebrochen".into()), SaveData::None),
         Ok(r) => r,
         Err(e) => row(spec, kind, String::new(), CheckState::Unreachable(e.to_string()), SaveData::None),
     }
 }
 
-async fn probe_ssh(spec: ProbeSpec, known: Option<&KnownHosts>) -> CheckRow {
+async fn probe_ssh(spec: ProbeSpec, known: &KnownHosts) -> CheckRow {
     let kind = kind_of(spec.protocol);
     let key = match rj_ssh::client::probe_host_key(&spec.host, spec.port, PROBE_TIMEOUT, spec.legacy).await {
         Ok(k) => k,
         Err(e) => return row(spec, kind, String::new(), CheckState::Unreachable(e.to_string()), SaveData::None),
     };
     let fp = fingerprint(&key);
-    let state = match known.map(|k| k.check(&spec.host, spec.port, &key)) {
-        Some(HostKeyStatus::Known) => CheckState::Known,
-        Some(HostKeyStatus::Changed { previous_fingerprint }) => CheckState::Changed { previous: previous_fingerprint },
-        Some(HostKeyStatus::Unknown) | None => CheckState::New,
+    let state = match known.check(&spec.host, spec.port, &key) {
+        HostKeyStatus::Known => CheckState::Known,
+        HostKeyStatus::Changed { previous_fingerprint } => CheckState::Changed { previous: previous_fingerprint },
+        HostKeyStatus::Unknown => CheckState::New,
     };
     let openssh = key.to_openssh().unwrap_or_default();
-    row(spec, kind, fp, state, SaveData::Ssh(openssh))
+    let mut part = openssh.split_whitespace();
+    let (alg, data) = (part.next().unwrap_or_default(), part.next().unwrap_or_default());
+    let e = TrustEntry { data: data.into(), ..TrustEntry::new(TrustKind::Ssh, &spec.host, spec.port, alg, &fp) };
+    row(spec, kind, fp, state, SaveData::Entry(Box::new(e)))
 }
 
-fn probe_blocking(spec: ProbeSpec, stores: &Stores, roots: Option<Arc<rustls::RootCertStore>>) -> CheckRow {
+fn probe_blocking(spec: ProbeSpec, stores: &TrustStore, roots: Option<Arc<rustls::RootCertStore>>) -> CheckRow {
     let kind = if spec.ticket { "HTTPS-Zertifikat (Erweiterungen)" } else { kind_of(spec.protocol) };
     let r = match spec.protocol {
         _ if spec.ticket => probe_ticket(&spec, stores),
@@ -268,7 +267,7 @@ fn io_text(e: std::io::Error) -> String {
 
 fn connect(host: &str, port: u16) -> Result<TcpStream, Outcome> {
     let addr = (host, port).to_socket_addrs().map_err(|e| fail(io_text(e)))?.next().ok_or_else(|| fail("Adresse nicht auflösbar"))?;
-    let s = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).map_err(|e| fail(io_text(e)))?;
+    let s = rj_core::check_io::connect_timeout(&addr, PROBE_TIMEOUT).map_err(|e| fail(io_text(e)))?;
     s.set_read_timeout(Some(PROBE_TIMEOUT)).map_err(fail)?;
     s.set_write_timeout(Some(PROBE_TIMEOUT)).map_err(fail)?;
     Ok(s)
@@ -355,7 +354,7 @@ fn tls_certificate(mut sock: TcpStream, host: &str, roots: Option<Arc<rustls::Ro
 
 /// RDP: X.224-Verbindungsanfrage mit Wunsch nach TLS bzw. NLA, dann TLS-Handshake bis zum Zertifikat.
 /// Es werden keine Zugangsdaten gesendet (NLA beginnt erst nach dem TLS-Handshake).
-fn probe_rdp(spec: &ProbeSpec, stores: &Stores) -> Probed {
+fn probe_rdp(spec: &ProbeSpec, stores: &TrustStore) -> Probed {
     let mut sock = connect(&spec.host, spec.port)?;
     // TPKT (4) + X.224 Connection Request (7) + RDP_NEG_REQ (8): requestedProtocols = SSL | HYBRID.
     let req: [u8; 19] = [0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0, 0, 0, 0, 0, 0x01, 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00];
@@ -385,22 +384,17 @@ fn probe_rdp(spec: &ProbeSpec, stores: &Stores) -> Probed {
     let (der, _) = tls_certificate(sock, &spec.host, None)?;
     let fp = hex(&der, false);
     let pem = pem_encode(&der);
-    let path = rdp_cert_path(stores, &spec.host, spec.port).ok_or_else(|| fail("kein Datenordner"))?;
-    let state = match std::fs::read_to_string(&path) {
-        Ok(old) if normalize_pem(&old) == normalize_pem(&pem) => CheckState::Known,
-        Ok(old) => CheckState::Changed { previous: pem_decode(&old).map(|d| hex(&d, false)).unwrap_or_else(|| "anderes Zertifikat gespeichert".into()) },
-        Err(_) => CheckState::New,
+    let (fp, state, save) = compare(TrustKind::Rdp, spec, stores, fp);
+    let save = match save {
+        SaveData::Entry(e) => SaveData::Entry(Box::new(TrustEntry { data: pem, ..*e })),
+        s => s,
     };
-    Ok((fp, state, SaveData::Rdp { path, pem }))
+    Ok((fp, state, save))
 }
 
-/// Ort im Zertifikatspeicher von FreeRDP 3 (`<ConfigPath>/server/<host>_<port>.pem`, Host klein geschrieben).
-fn rdp_cert_path(stores: &Stores, host: &str, port: u16) -> Option<PathBuf> {
-    stores.file("freerdp").map(|d| d.join("server").join(format!("{}_{port}.pem", host.to_ascii_lowercase())))
-}
-
-fn normalize_pem(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
+/// SHA-256 eines Zertifikats im PEM-Format (klein, mit Doppelpunkten).
+pub(crate) fn pem_fingerprint(pem: &str) -> Option<String> {
+    pem_decode(pem).filter(|d| !d.is_empty()).map(|d| hex(&d, false))
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -446,21 +440,14 @@ fn pem_decode(pem: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- VNC, Web, Proxmox
 
-fn probe_vnc(spec: &ProbeSpec, stores: &Stores) -> Probed {
+fn probe_vnc(spec: &ProbeSpec, stores: &TrustStore) -> Probed {
     let der = match rj_vnc::client::probe_certificate(&spec.host, spec.port, PROBE_TIMEOUT) {
         Ok(Some(d)) => d,
         Ok(None) => return Err(Outcome::Skip("kein VeNCrypt mit Zertifikat (nichts zu prüfen)".into())),
         Err(e) => return Err(fail(e)),
     };
     let fp = rj_vnc::client::cert_fingerprint(&der);
-    let id = format!("{}:{}", spec.host, spec.port);
-    let old = stores.file("vnc_certs").and_then(|p| rj_vnc::client::KnownCerts::new(p).lookup(&id));
-    let state = match old {
-        Some(o) if o == fp => CheckState::Known,
-        Some(o) => CheckState::Changed { previous: o },
-        None => CheckState::New,
-    };
-    Ok((fp.clone(), state, SaveData::Vnc { id, fp }))
+    Ok(compare(TrustKind::Vnc, spec, stores, fp))
 }
 
 impl ProbeSpec {
@@ -476,7 +463,7 @@ impl ProbeSpec {
     }
 }
 
-fn probe_web(spec: &ProbeSpec, stores: &Stores, roots: Option<Arc<rustls::RootCertStore>>) -> Probed {
+fn probe_web(spec: &ProbeSpec, stores: &TrustStore, roots: Option<Arc<rustls::RootCertStore>>) -> Probed {
     let opts: rj_web::WebOptions = serde_json::from_str(&spec.options_json).unwrap_or_default();
     let url = rj_web::start_url(&opts, &spec.host, spec.port).map_err(fail)?;
     if !url.https {
@@ -491,208 +478,125 @@ fn probe_web(spec: &ProbeSpec, stores: &Stores, roots: Option<Arc<rustls::RootCe
     if trusted {
         return Ok((fp, CheckState::Valid, SaveData::None));
     }
-    let base = stores.data_dir.clone().ok_or_else(|| fail("kein Datenordner"))?;
-    let key = opts.profile.clone().unwrap_or_else(|| format!("{}-{}", url.host, url.port));
-    let profile = rj_web::profile_dir(&base, &key);
+    let profile = opts.profile.clone().unwrap_or_else(|| format!("{}-{}", url.host, url.port));
     let key = rj_web::AcceptedCerts::key(&url.host, url.port);
-    let state = match rj_web::AcceptedCerts::load(&profile).decide(&key, &der, &["?".to_string()]) {
+    let state = match rj_web::AcceptedCerts::from_entries(&crate::trust::web_entries(stores, &profile)).decide(&key, &der, &["?".to_string()]) {
         rj_web::CertDecision::Accepted => CheckState::Known,
         rj_web::CertDecision::Ask { previous: Some(o), .. } => CheckState::Changed { previous: o },
         _ => CheckState::New,
     };
-    Ok((fp, state, SaveData::Web { profile, host: key, der }))
+    let e = rj_web::AcceptedCerts::entry(&key, &fp, Some(&crate::trust::web_target(&profile)));
+    Ok((fp, state, SaveData::Entry(Box::new(e))))
 }
 
-fn proxmox_known(stores: &Stores) -> BTreeMap<String, String> {
-    stores.file("proxmox-zertifikate.json").and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-fn probe_proxmox(spec: &ProbeSpec, stores: &Stores) -> Probed {
+fn probe_proxmox(spec: &ProbeSpec, stores: &TrustStore) -> Probed {
     let sock = connect(&spec.host, spec.port)?;
     let (der, _) = tls_certificate(sock, &spec.host, None)?;
-    let fp = rj_proxmox::net::fingerprint(&der);
-    let key = format!("{}:{}", spec.host, spec.port);
-    let state = match proxmox_known(stores).get(&key) {
-        Some(o) if *o == fp => CheckState::Known,
-        Some(o) => CheckState::Changed { previous: o.clone() },
-        None => CheckState::New,
-    };
-    Ok((fp.clone(), state, SaveData::Proxmox { key, fp }))
+    Ok(compare(TrustKind::Hypervisor, spec, stores, rj_proxmox::net::fingerprint(&der)))
 }
 
-fn ticket_known(stores: &Stores) -> BTreeMap<String, String> {
-    stores.file("https-zertifikate.json").and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-/// HTTPS-Zertifikat für die Zugriffe der Erweiterungen: Abdruck wie die HTTPS-Tickets (SHA-256 des Serverzertifikats),
-/// verglichen mit `https-zertifikate.json`. Anerkannte Zertifikate zählen hier nicht – die Tickets verlangen den Abdruck.
-fn probe_ticket(spec: &ProbeSpec, stores: &Stores) -> Probed {
+/// HTTPS-Zertifikat für die Zugriffe der Erweiterungen: Abdruck wie die HTTPS-Tickets (SHA-256 des Serverzertifikats).
+/// Anerkannte Zertifikate zählen hier nicht – die Tickets verlangen den Abdruck.
+fn probe_ticket(spec: &ProbeSpec, stores: &TrustStore) -> Probed {
     let sock = connect(&spec.host, spec.port)?;
     let (der, _) = tls_certificate(sock, &spec.host, None)?;
-    let fp = rj_proxmox::net::fingerprint(&der);
-    let key = format!("{}:{}", spec.host, spec.port);
-    let state = match ticket_known(stores).get(&key) {
-        Some(o) if *o == fp => CheckState::Known,
-        Some(o) => CheckState::Changed { previous: o.clone() },
-        None => CheckState::New,
-    };
-    Ok((fp.clone(), state, SaveData::Ticket { key, fp }))
+    Ok(compare(TrustKind::Https, spec, stores, rj_proxmox::net::fingerprint(&der)))
 }
 
 // ---------------------------------------------------------------- Speichern
 
 /// Speichert alle neuen Zeilen. Gibt (gespeichert, Fehlermeldungen) zurück; gespeicherte Zeilen
 /// stehen danach auf `Saved`. Geänderte, bekannte, gültige und nicht erreichbare bleiben unberührt.
-pub fn accept_new(rows: &mut [CheckRow], stores: &Stores) -> (usize, Vec<String>) {
+pub fn accept_new(rows: &mut [CheckRow], stores: &TrustStore) -> (usize, Vec<String>) {
     accept_new_with_progress(rows, stores, &std::sync::atomic::AtomicUsize::new(0))
 }
 
 /// Wie `accept_new`; `progress` zählt die übernommenen Einträge (Fortschritt „n von x“).
-pub fn accept_new_with_progress(rows: &mut [CheckRow], stores: &Stores, progress: &std::sync::atomic::AtomicUsize) -> (usize, Vec<String>) {
-    let tick = |n: usize| {
-        progress.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-    };
-    // Je Speicherdatei sammeln und einmal schreiben: Hunderte Einträge einzeln zu schreiben (lesen,
-    // sichern, auf die Platte erzwingen) dauert unter Windows Minuten und blockiert die Oberfläche.
-    let mut ssh: Vec<(usize, (String, u16, String))> = Vec::new();
-    let mut vnc: Vec<(usize, (String, String))> = Vec::new();
-    let mut web: BTreeMap<PathBuf, Vec<(usize, String, Vec<u8>)>> = BTreeMap::new();
-    let mut prox: Vec<(usize, String, String)> = Vec::new();
-    let mut tickets: Vec<(usize, String, String)> = Vec::new();
-    let mut done: Vec<(usize, Result<(), String>)> = Vec::new();
-    for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.state == CheckState::New) {
-        match &r.save {
-            SaveData::None => {}
-            SaveData::Ssh(line) => ssh.push((i, (r.spec.host.clone(), r.spec.port, line.clone()))),
-            SaveData::Rdp { path, pem } => {
-                done.push((i, save_file(path, pem.as_bytes())));
-                tick(1);
-            }
-            SaveData::Vnc { id, fp } => vnc.push((i, (id.clone(), fp.clone()))),
-            SaveData::Web { profile, host, der } => web.entry(profile.clone()).or_default().push((i, host.clone(), der.clone())),
-            SaveData::Proxmox { key, fp } => prox.push((i, key.clone(), fp.clone())),
-            SaveData::Ticket { key, fp } => tickets.push((i, key.clone(), fp.clone())),
-        }
+pub fn accept_new_with_progress(rows: &mut [CheckRow], stores: &TrustStore, progress: &std::sync::atomic::AtomicUsize) -> (usize, Vec<String>) {
+    let new: Vec<(usize, TrustEntry)> = rows.iter().enumerate().filter(|(_, r)| r.state == CheckState::New).filter_map(|(i, r)| if let SaveData::Entry(e) = &r.save { Some((i, (**e).clone())) } else { None }).collect();
+    if new.is_empty() {
+        return (0, Vec::new());
     }
-    if !ssh.is_empty() {
-        let res = match &stores.known_hosts {
-            Some(k) => k.remember_openssh_many(&ssh.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>()).map_err(|e| e.to_string()),
-            None => Err("kein Datenordner".into()),
-        };
-        done.extend(ssh.iter().map(|(i, _)| (*i, res.clone())));
-        tick(ssh.len());
+    let ok = stores.accept(new.iter().map(|(_, e)| e.clone()).collect());
+    progress.fetch_add(new.len(), std::sync::atomic::Ordering::Relaxed);
+    if !ok {
+        return (0, vec!["Die Schlüsseldatenbank ist gesperrt oder nur lesbar; nichts übernommen.".into()]);
     }
-    if !vnc.is_empty() {
-        let res = match stores.file("vnc_certs") {
-            Some(p) => rj_vnc::client::KnownCerts::new(p).remember_many(&vnc.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>()).map_err(|e| e.to_string()),
-            None => Err("kein Datenordner".into()),
-        };
-        done.extend(vnc.iter().map(|(i, _)| (*i, res.clone())));
-        tick(vnc.len());
-    }
-    for (profile, list) in web {
-        let mut a = rj_web::AcceptedCerts::load(&profile);
-        for (_, host, der) in &list {
-            a.accept(host, der);
-        }
-        let res = a.save(&profile).map_err(|e| e.to_string());
-        done.extend(list.iter().map(|(i, ..)| (*i, res.clone())));
-        tick(list.len());
-    }
-    if !prox.is_empty() {
-        let res = match stores.file("proxmox-zertifikate.json") {
-            Some(p) => {
-                let mut k = proxmox_known(stores);
-                for (_, key, fp) in &prox {
-                    k.insert(key.clone(), fp.clone());
-                }
-                save_file(&p, &serde_json::to_vec_pretty(&k).unwrap_or_default())
-            }
-            None => Err("kein Datenordner".into()),
-        };
-        done.extend(prox.iter().map(|(i, ..)| (*i, res.clone())));
-        tick(prox.len());
-    }
-    if !tickets.is_empty() {
-        let res = match stores.file("https-zertifikate.json") {
-            Some(p) => {
-                let mut k = ticket_known(stores);
-                for (_, key, fp) in &tickets {
-                    k.insert(key.clone(), fp.clone());
-                }
-                save_file(&p, &serde_json::to_vec_pretty(&k).unwrap_or_default())
-            }
-            None => Err("kein Datenordner".into()),
-        };
-        done.extend(tickets.iter().map(|(i, ..)| (*i, res.clone())));
-        tick(tickets.len());
-    }
-    let mut saved = 0;
-    let mut errors = Vec::new();
-    done.sort_by_key(|(i, _)| *i);
-    for (i, res) in done {
-        match res {
-            Ok(()) => {
-                rows[i].state = CheckState::Saved;
-                saved += 1;
-            }
-            Err(e) => errors.push(format!("{}: {e}", rows[i].spec.name)),
-        }
-    }
-    (saved, errors)
-}
-
-fn save_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    rj_core::fsutil::atomic_write_with_backup(path, data).map_err(|e| e.to_string())
+    new.iter().for_each(|(i, _)| rows[*i].state = CheckState::Saved);
+    (new.len(), Vec::new())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::path::Path;
 
     fn spec(protocol: Protocol, host: &str, port: u16) -> ProbeSpec {
         ProbeSpec { target: Uuid::new_v4(), name: "t".into(), protocol, host: host.into(), port, legacy: false, options_json: String::new(), skip: None, extra: false, ticket: false }
     }
 
-    fn stores(dir: &Path) -> Stores {
-        Stores { known_hosts: Some(KnownHosts::new(dir.join("known_hosts"))), data_dir: Some(dir.to_path_buf()) }
+    fn stores() -> TrustStore {
+        TrustStore::with(Vec::new())
     }
 
     #[test]
-    fn accepting_hundreds_of_new_keys_writes_each_file_once_and_fast() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = stores(dir.path());
-        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKyAnCq2Gk7BPfqYFQiNcGYgWfm4W8KibIapJ/jZJJGt";
-        let mut rows: Vec<CheckRow> = (0..600)
-            .map(|i| row(spec(Protocol::Ssh, &format!("10.0.{}.{}", i / 250, i % 250), 22), "SSH-Host-Schlüssel", "fp".into(), CheckState::New, SaveData::Ssh(key.into())))
-            .collect();
-        rows.extend((0..300).map(|i| {
-            row(spec(Protocol::Vnc, &format!("10.1.0.{i}"), 5900), "VNC", "fp".into(), CheckState::New, SaveData::Vnc { id: format!("10.1.0.{i}:5900"), fp: format!("aa:{i:02x}") })
-        }));
-        let profile = dir.path().join("web-profile/x");
-        rows.extend((0..300).map(|i| {
-            row(spec(Protocol::Web, &format!("10.2.0.{i}"), 443), "Web", "fp".into(), CheckState::New, SaveData::Web { profile: profile.clone(), host: format!("10.2.0.{i}:443"), der: vec![i as u8; 8] })
-        }));
-        let t = std::time::Instant::now();
-        let (saved, errors) = accept_new(&mut rows, &s);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(saved, 1200);
-        assert!(t.elapsed() < std::time::Duration::from_secs(5), "zu langsam: {:?}", t.elapsed());
+    fn accepting_hundreds_of_new_keys_at_once() {
+        let s = stores();
+        let mk = |i: usize| {
+            let sp = spec(Protocol::Vnc, &format!("198.51.{}.{}", i / 250, i % 250), 5900);
+            let e = entry(TrustKind::Vnc, &sp, "aa");
+            row(sp, "VNC", "aa".into(), CheckState::New, e)
+        };
+        let mut rows: Vec<CheckRow> = (0..1200).map(mk).collect();
+        assert_eq!(accept_new(&mut rows, &s), (1200, Vec::new()));
         assert!(rows.iter().all(|r| r.state == CheckState::Saved));
-        let kh = std::fs::read_to_string(dir.path().join("known_hosts")).unwrap();
-        assert_eq!(kh.lines().count(), 600);
-        assert_eq!(std::fs::read_to_string(dir.path().join("vnc_certs")).unwrap().lines().count(), 300);
-        // Erneut übernehmen ändert nichts doppelt.
-        let mut again: Vec<CheckRow> = (0..3).map(|i| row(spec(Protocol::Ssh, &format!("10.0.0.{i}"), 22), "SSH", "fp".into(), CheckState::New, SaveData::Ssh(key.into()))).collect();
-        accept_new(&mut again, &s);
-        assert_eq!(std::fs::read_to_string(dir.path().join("known_hosts")).unwrap().lines().count(), 600);
+        accept_new(&mut (0..3).map(mk).collect::<Vec<_>>(), &s);
+        assert_eq!(s.entries().len(), 1200, "erneut übernehmen ändert nichts doppelt");
+        assert_eq!(accept_new(&mut [mk(1)], &TrustStore::default()).0, 0, "gesperrt: nichts übernommen");
     }
 
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()
+    }
+
+    pub(crate) fn observe_disconnect(listener: std::net::TcpListener, stop: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<bool> {
+        use std::io::Read;
+        use std::sync::atomic::Ordering;
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                if let Ok((s, _)) = listener.accept() { break s; }
+                assert!(std::time::Instant::now() < deadline, "kein Verbindungsaufbau");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stop.store(true, Ordering::Release);
+            match socket.read_to_end(&mut Vec::new()) {
+                Ok(_) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+            }
+        })
+    }
+
+    #[test]
+    fn lock_closes_pending_certificate_connections() {
+        use std::sync::atomic::AtomicBool;
+        let runtime = rt();
+        for protocol in [Protocol::Web, Protocol::Rdp, Protocol::Vnc, Protocol::Proxmox] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut probe = spec(protocol, "127.0.0.1", port);
+            if probe.protocol == Protocol::Web {
+                probe.options_json = format!(r#"{{"url":"https://127.0.0.1:{port}/"}}"#);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let peer = observe_disconnect(listener, cancel.clone());
+            let rows = run(runtime.handle(), vec![probe], cancel, stores());
+            assert!(peer.join().unwrap(), "Verbindung nach Sperre noch offen");
+            assert!(matches!(rows[0].state, CheckState::Skipped(_)));
+        }
     }
 
     #[test]
@@ -702,7 +606,7 @@ mod tests {
         tunnel.skip = Some("über Tunnel".into());
         let mut http = spec(Protocol::Web, "127.0.0.1", 80);
         http.options_json = r#"{"url":"http://127.0.0.1:80/"}"#.into();
-        let rows = run(rt().handle(), vec![spec(Protocol::Ssh, "127.0.0.1", closed), tunnel, spec(Protocol::Rdp, "127.0.0.1", closed), http], Default::default(), Stores { known_hosts: None, data_dir: None });
+        let rows = run(rt().handle(), vec![spec(Protocol::Ssh, "127.0.0.1", closed), tunnel, spec(Protocol::Rdp, "127.0.0.1", closed), http], Default::default(), TrustStore::default());
         assert_eq!(rows.len(), 4);
         assert!(matches!(rows[0].state, CheckState::Unreachable(_)), "{:?}", rows[0].state);
         assert_eq!(rows[1].state, CheckState::Skipped("über Tunnel".into()));
@@ -716,26 +620,25 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut extra = spec(Protocol::Ssh, "127.0.0.1", closed);
         extra.extra = true;
-        let rows = run(rt().handle(), vec![spec(Protocol::Rdp, "127.0.0.1", closed), extra], Default::default(), Stores { known_hosts: None, data_dir: None });
+        let rows = run(rt().handle(), vec![spec(Protocol::Rdp, "127.0.0.1", closed), extra], Default::default(), TrustStore::default());
         assert_eq!(rows.len(), 1, "zusätzliche SSH-Zeile ohne Antwort entfällt");
         assert_eq!(rows[0].spec.protocol, Protocol::Rdp);
     }
 
     #[test]
     fn only_new_rows_are_saved() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = stores(dir.path());
-        let mut rows = vec![
-            row(spec(Protocol::Ssh, "a", 22), "x", "fp".into(), CheckState::Changed { previous: "alt".into() }, SaveData::Ssh("x".into())),
-            row(spec(Protocol::Proxmox, "b", 8006), "x", "fp".into(), CheckState::Known, SaveData::Proxmox { key: "b:8006".into(), fp: "fp".into() }),
-            row(spec(Protocol::Proxmox, "c", 8006), "x", "fp-c".into(), CheckState::New, SaveData::Proxmox { key: "c:8006".into(), fp: "fp-c".into() }),
-        ];
+        let s = stores();
+        let mk = |host: &str, state| {
+            let sp = spec(Protocol::Proxmox, host, 8006);
+            let e = entry(TrustKind::Hypervisor, &sp, "fp");
+            row(sp, "x", "fp".into(), state, e)
+        };
+        let mut rows = vec![mk("a", CheckState::Changed { previous: "alt".into() }), mk("b", CheckState::Known), mk("c", CheckState::New)];
         let (n, errors) = accept_new(&mut rows, &s);
         assert_eq!((n, errors.len()), (1, 0));
         assert!(matches!(rows[0].state, CheckState::Changed { .. }));
         assert_eq!(rows[2].state, CheckState::Saved);
-        assert_eq!(proxmox_known(&s).get("c:8006").map(String::as_str), Some("fp-c"));
-        assert!(proxmox_known(&s).get("b:8006").is_none());
+        assert_eq!(s.entries().iter().map(|e| e.host.as_str()).collect::<Vec<_>>(), ["c"]);
     }
 
     /// Das PEM muss Zeichen für Zeichen dem von OpenSSL (und damit FreeRDP) entsprechen.
@@ -813,8 +716,7 @@ mod tests {
     fn ssh_key_is_new_then_saved_then_known_and_a_different_key_is_changed() {
         let Some(sshd) = user_sshd() else { return };
         let rt = rt();
-        let dir = tempfile::tempdir().unwrap();
-        let s = stores(dir.path());
+        let s = stores();
         let specs = || vec![spec(Protocol::Ssh, "127.0.0.1", sshd.port)];
 
         let mut rows = run(rt.handle(), specs(), Default::default(), s.clone());
@@ -828,15 +730,14 @@ mod tests {
         assert_eq!(rows[0].state, CheckState::Known);
 
         // Anderer Schlüssel unter derselben Adresse gespeichert: „geändert“, und Übernehmen lässt ihn stehen.
-        let other_dir = tempfile::tempdir().unwrap();
-        let s2 = stores(other_dir.path());
-        s2.known_hosts.as_ref().unwrap().remember_openssh("127.0.0.1", sshd.port, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq6lxXqVOFtYi0gm3VYw6c1BZrfF1t6wEXeL1qD5xQ9").unwrap();
-        let before = std::fs::read(other_dir.path().join("known_hosts")).unwrap();
+        let s2 = stores();
+        KnownHosts::from_store(s2.clone()).remember_openssh("127.0.0.1", sshd.port, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq6lxXqVOFtYi0gm3VYw6c1BZrfF1t6wEXeL1qD5xQ9").unwrap();
+        let before = s2.entries();
         let mut rows = run(rt.handle(), specs(), Default::default(), s2.clone());
         assert!(matches!(rows[0].state, CheckState::Changed { .. }), "{:?}", rows[0].state);
         let (n, _) = accept_new(&mut rows, &s2);
         assert_eq!(n, 0);
-        assert_eq!(std::fs::read(other_dir.path().join("known_hosts")).unwrap(), before);
+        assert_eq!(s2.entries(), before);
     }
 
     /// TLS-Server mit selbst ausgestelltem Zertifikat (`openssl s_server`), für Web und Proxmox.
@@ -884,8 +785,7 @@ mod tests {
             return;
         };
         let rt = rt();
-        let data = tempfile::tempdir().unwrap();
-        let s = stores(data.path());
+        let s = stores();
         let mut web = spec(Protocol::Web, "localhost", port);
         web.options_json = format!(r#"{{"url":"https://localhost:{port}/","profile":"ziel-1"}}"#);
         let px = spec(Protocol::Proxmox, "127.0.0.1", port);
@@ -905,16 +805,16 @@ mod tests {
         assert_eq!(rows[1].fingerprint, fp);
         assert_eq!(accept_new(&mut rows, &s).0, 2);
         // Gespeichert genau dort, wo der Web-Worker und die Proxmox-Anbindung nachsehen.
-        let saved = rj_web::AcceptedCerts::load(&rj_web::profile_dir(data.path(), "ziel-1"));
+        let saved = rj_web::AcceptedCerts::from_entries(&crate::trust::web_entries(&s, "ziel-1"));
         assert_eq!(saved.hosts.get(&rj_web::AcceptedCerts::key("localhost", port)), Some(&fp.to_uppercase()), "Schlüssel mit Port");
-        assert_eq!(proxmox_known(&s).get(&format!("127.0.0.1:{port}")), Some(&fp));
+        assert_eq!(s.certificate(TrustKind::Hypervisor, "127.0.0.1", port), Some(fp.clone()));
         let rows = run(rt.handle(), specs(), Default::default(), s.clone());
         assert_eq!((rows[0].state.clone(), rows[1].state.clone()), (CheckState::Known, CheckState::Known));
         let _ = child.kill();
         let _ = child.wait();
     }
 
-    /// Zugriffe der Erweiterungen: gleicher Abdruck wie die HTTPS-Tickets, gespeichert in `https-zertifikate.json`.
+    /// Zugriffe der Erweiterungen: gleicher Abdruck wie die HTTPS-Tickets, eigene Verbindungsart.
     #[test]
     fn extension_https_certificates_go_to_the_ticket_store() {
         let dir = tempfile::tempdir().unwrap();
@@ -923,8 +823,7 @@ mod tests {
             return;
         };
         let rt = rt();
-        let data = tempfile::tempdir().unwrap();
-        let s = stores(data.path());
+        let s = stores();
         let mut t = spec(Protocol::Web, "127.0.0.1", port);
         t.ticket = true;
         let mut rows = run(rt.handle(), vec![t.clone()], Default::default(), s.clone());
@@ -940,7 +839,7 @@ mod tests {
         assert_eq!(rows[0].state, CheckState::New, "{:?}", rows[0].state);
         assert_eq!(rows[0].fingerprint, fp);
         assert_eq!(accept_new(&mut rows, &s).0, 1);
-        assert_eq!(ticket_known(&s).get(&format!("127.0.0.1:{port}")), Some(&fp));
+        assert_eq!(s.certificate(TrustKind::Https, "127.0.0.1", port), Some(fp.clone()));
         let rows = run(rt.handle(), vec![t], Default::default(), s.clone());
         assert_eq!(rows[0].state, CheckState::Known);
         let _ = child.kill();
@@ -1023,15 +922,13 @@ while True:
             eprintln!("ÜBERSPRUNGEN: openssl oder python3 fehlt");
             return;
         };
-        let data = tempfile::tempdir().unwrap();
-        let s = stores(data.path());
+        let s = stores();
         let rt = rt();
         let mut rows = run(rt.handle(), vec![spec(Protocol::Rdp, "127.0.0.1", port)], Default::default(), s.clone());
         assert_eq!(rows[0].state, CheckState::New, "{:?}", rows[0].state);
         assert_eq!(rows[0].fingerprint, hex(&der, false));
         assert_eq!(accept_new(&mut rows, &s).0, 1);
-        let file = data.path().join("freerdp").join("server").join(format!("127.0.0.1_{port}.pem"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), std::fs::read_to_string(dir.path().join("c.pem")).unwrap());
+        assert_eq!(s.of(TrustKind::Rdp)[0].data, std::fs::read_to_string(dir.path().join("c.pem")).unwrap());
         let rows = run(rt.handle(), vec![spec(Protocol::Rdp, "127.0.0.1", port)], Default::default(), s.clone());
         assert_eq!(rows[0].state, CheckState::Known);
         let _ = child.kill();
@@ -1039,21 +936,19 @@ while True:
     }
 
     #[test]
-    fn vnc_vencrypt_certificate_is_fetched_and_stored_in_vnc_certs() {
+    fn vnc_vencrypt_certificate_is_fetched_and_stored() {
         let dir = tempfile::tempdir().unwrap();
         let Some((mut child, port, der)) = fake_server("vnc", dir.path()) else {
             eprintln!("ÜBERSPRUNGEN: openssl oder python3 fehlt");
             return;
         };
-        let data = tempfile::tempdir().unwrap();
-        let s = stores(data.path());
+        let s = stores();
         let rt = rt();
         let mut rows = run(rt.handle(), vec![spec(Protocol::Vnc, "127.0.0.1", port)], Default::default(), s.clone());
         assert_eq!(rows[0].state, CheckState::New, "{:?}", rows[0].state);
         assert_eq!(rows[0].fingerprint, hex(&der, false));
         assert_eq!(accept_new(&mut rows, &s).0, 1);
-        let known = rj_vnc::client::KnownCerts::new(data.path().join("vnc_certs"));
-        assert_eq!(known.lookup(&format!("127.0.0.1:{port}")), Some(hex(&der, false)));
+        assert_eq!(s.certificate(TrustKind::Vnc, "127.0.0.1", port), Some(hex(&der, false)));
         let rows = run(rt.handle(), vec![spec(Protocol::Vnc, "127.0.0.1", port)], Default::default(), s.clone());
         assert_eq!(rows[0].state, CheckState::Known);
         let _ = child.kill();

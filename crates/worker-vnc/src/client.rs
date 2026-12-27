@@ -81,17 +81,42 @@ impl From<bool> for CertAnswer {
 /// Bekannte Zertifikate (Fingerabdruck SHA-256 je Host und Port).
 #[derive(Debug, Clone)]
 pub struct KnownCerts {
-    path: std::path::PathBuf,
+    place: Place,
+}
+
+#[derive(Debug, Clone)]
+enum Place {
+    /// Ablage bis 0.1.91 (Übernahme, Tests).
+    File(std::path::PathBuf),
+    Store(rj_core::trust::TrustStore),
 }
 
 impl KnownCerts {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
-        KnownCerts { path: path.into() }
+        KnownCerts { place: Place::File(path.into()) }
+    }
+
+    /// Stand aus der Schlüsseldatenbank.
+    pub fn from_store(store: rj_core::trust::TrustStore) -> Self {
+        KnownCerts { place: Place::Store(store) }
+    }
+
+    /// Alle Einträge einer Datei (`host:port`, Fingerabdruck).
+    pub fn all(&self) -> Vec<(String, String)> {
+        let Place::File(p) = &self.place else { return Vec::new() };
+        std::fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).map(|(h, f)| (h.to_string(), f.trim().to_string())).collect()
     }
 
     /// Gespeicherter Fingerabdruck für `host:port`.
     pub fn lookup(&self, id: &str) -> Option<String> {
-        let text = std::fs::read_to_string(&self.path).ok()?;
+        let path = match &self.place {
+            Place::File(p) => p,
+            Place::Store(s) => {
+                let (h, p) = rj_core::trust::split_host_port(id)?;
+                return s.certificate(rj_core::TrustKind::Vnc, &h, p);
+            }
+        };
+        let text = std::fs::read_to_string(path).ok()?;
         text.lines().find_map(|l| l.split_once(' ').filter(|(h, _)| *h == id).map(|(_, f)| f.trim().to_string()))
     }
 
@@ -105,17 +130,25 @@ impl KnownCerts {
         if entries.is_empty() {
             return Ok(());
         }
-        if let Some(d) = self.path.parent() {
+        let path = match &self.place {
+            Place::File(p) => p,
+            Place::Store(s) => {
+                let new = entries.iter().filter_map(|(id, fp)| rj_core::trust::split_host_port(id).map(|(h, p)| rj_core::TrustEntry::new(rj_core::TrustKind::Vnc, &h, p, rj_core::trust::X509, fp)));
+                s.accept(new.collect());
+                return Ok(());
+            }
+        };
+        if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let _lock = rj_core::fsutil::WriteLock::acquire_wait(&self.path, Duration::from_secs(5))?;
-        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let _lock = rj_core::fsutil::WriteLock::acquire_wait(path, Duration::from_secs(5))?;
+        let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out: String =
             text.lines().filter(|l| !entries.iter().any(|(id, _)| l.starts_with(&format!("{id} ")))).map(|l| format!("{l}\n")).collect();
         for (id, fp) in entries {
             out.push_str(&format!("{id} {fp}\n"));
         }
-        rj_core::fsutil::atomic_write_locked(&self.path, out.as_bytes())
+        rj_core::fsutil::atomic_write_locked(path, out.as_bytes())
     }
 }
 
@@ -130,7 +163,7 @@ pub fn cert_fingerprint(der: &[u8]) -> String {
 pub fn probe_certificate(host: &str, port: u16, timeout: Duration) -> Result<Option<Vec<u8>>, VncError> {
     use std::net::ToSocketAddrs;
     let addr = (host, port).to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Adresse nicht auflösbar"))?;
-    let mut sock = TcpStream::connect_timeout(&addr, timeout)?;
+    let mut sock = rj_core::check_io::connect_timeout(&addr, timeout)?;
     sock.set_read_timeout(Some(timeout))?;
     sock.set_write_timeout(Some(timeout))?;
     let mut ver = [0u8; 12];
@@ -578,7 +611,7 @@ impl VncClient {
             .to_socket_addrs()?
             .next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Adresse nicht auflösbar"))?;
-        let sock = TcpStream::connect_timeout(&addr, p.connect_timeout)?;
+        let sock = rj_core::check_io::connect_timeout(&addr, p.connect_timeout)?;
         sock.set_nodelay(true).ok();
         sock.set_read_timeout(Some(p.connect_timeout))?;
         let mut r: Box<dyn Read + Send> = Box::new(sock.try_clone()?);

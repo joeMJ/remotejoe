@@ -497,6 +497,8 @@ impl App {
         let existing = id_of(c, "id").and_then(|id| self.index.login(id).cloned());
         let before = self.index.clone();
         let vault = self.vault.as_mut().ok_or("Die Schlüsseldatenbank ist gesperrt")?;
+        // Eine umbenannte Vorlage bleibt die Vorlage ihrer Art.
+        let kind = existing.as_ref().and_then(|l| l.kind.clone());
         let (id, entry) = match existing {
             Some(l) => {
                 let old = vault.credential(l.entry.entry).ok_or("Eintrag nicht in der Schlüsseldatenbank")?;
@@ -511,7 +513,7 @@ impl App {
                 (Uuid::new_v4(), e)
             }
         };
-        let login = rj_core::Login { id, name, folder, entry: CredentialRef { entry, last_title: Some(title) } };
+        let login = rj_core::Login { id, name, folder, entry: CredentialRef { entry, last_title: Some(title) }, kind };
         match self.index.logins.iter_mut().find(|l| l.id == id) {
             Some(l) => *l = login,
             None => self.index.logins.push(login),
@@ -664,7 +666,7 @@ impl App {
                 },
             };
         }
-        if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("patchday") | Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("terminal_save") | Some("hostkey_question") | Some("hostkey_accept") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
+        if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("patchday") | Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("terminal_save") | Some("trust") | Some("hostkey_question") | Some("hostkey_accept") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
             return err("Der Index ist schreibgeschützt (neuere Programmversion)");
         }
         let op = str_of(&c, "op").unwrap_or_default().to_string();
@@ -876,7 +878,6 @@ impl App {
                 "session_end": self.config.general.session_end,
                 "new_target_no_overview": self.config.general.new_target_no_overview,
                 "lock_after_idle_mins": self.config.security.lock_after_idle_mins,
-                "disconnect_on_lock": self.config.security.disconnect_on_lock,
                 "accept_key_errors": self.config.security.accept_key_errors,
                 "ssh_legacy_ciphers": self.config.security.ssh_legacy_ciphers,
                 "ssh_very_old_ciphers": self.config.security.ssh_very_old_ciphers,
@@ -909,9 +910,6 @@ impl App {
                 if let Some(m) = c.get("lock_after_idle_mins").and_then(Value::as_u64) {
                     self.config.security.lock_after_idle_mins = m.min(24 * 60) as u32;
                     self.idle.set_minutes(self.config.security.lock_after_idle_mins, std::time::Instant::now());
-                }
-                if let Some(d) = c.get("disconnect_on_lock").and_then(Value::as_bool) {
-                    self.config.security.disconnect_on_lock = d;
                 }
                 if let Some(a) = c.get("accept_key_errors").and_then(Value::as_bool) {
                     self.config.security.accept_key_errors = a;
@@ -1004,6 +1002,7 @@ impl App {
             "hostkey_accept" => crate::hostkeys::uebernehmen(&self.known_hosts_ref(), c["host"].as_str().unwrap_or_default(), c["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(22), c["fingerprint"].as_str().unwrap_or_default()).map(|()| json!({ "ok": true })),
             // Anlegen gilt als gespeichert (wie Änderungen aus Erweiterungen): sofort speichern; ein Fehler steht in
             // `save_error`, die Änderungen bleiben dann offen.
+            "trust" => self.op_trust(&c),
             "templates_folder_create" => self.templates_folder_create().map(|mut r| {
                 if r["created"].as_u64().unwrap_or(0) > 0 {
                     match self.save_now(std::time::Instant::now()) {
@@ -1059,11 +1058,12 @@ impl App {
                 // Im Hintergrund: Hunderte Dateien sicher zu schreiben dauert unter Windows Minuten.
                 let mut rows = self.cert_rows.clone();
                 let n = rows.iter().filter(|r| r.state == crate::certcheck::CheckState::New).count();
+                let trust = self.trust_ref();
                 let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 self.cert_done = done.clone();
                 self.cert_total = n;
                 let job = self.jobs.spawn(&format!("Schlüssel übernehmen ({n})"), move |job| {
-                    let (saved, errors) = crate::certcheck::accept_new_with_progress(&mut rows, &crate::certcheck::Stores::default_location(), &done);
+                    let (saved, errors) = crate::certcheck::accept_new_with_progress(&mut rows, &trust, &done);
                     Box::new(move |app: &mut App, _cancelled: bool| {
                         let json = json!({ "saved": saved, "errors": errors, "rows": rows.iter().map(|r| r.json()).collect::<Vec<_>>() }).to_string();
                         app.cert_rows = rows;
@@ -1338,6 +1338,9 @@ impl App {
     /// Startet ein Makro in einer verbundenen Terminal-Sitzung (SSH, Telnet, seriell) oder VNC-Sitzung. In VNC
     /// werden nur „Senden“ (als Tastendrücke getippt) und „Pause“ ausgeführt; „Warten auf“ gibt es dort nicht.
     fn run_macro(&mut self, c: &Value) -> Result<Value, String> {
+        if self.sessions.is_locked() {
+            return Err("Sitzung gesperrt".into());
+        }
         use rj_core::Protocol;
         let s = c.get("session").and_then(Value::as_u64).ok_or("Sitzung fehlt")?;
         let mid = id_of(c, "macro").ok_or("Makro fehlt")?;
@@ -2180,7 +2183,7 @@ impl App {
                 }
                 let folder = self.common_folder(&uses.iter().map(|u| u.node()).collect::<Vec<_>>());
                 let title = self.vault.as_ref().and_then(|v| v.credential(entries[0])).map(|c| c.data.title);
-                let login = rj_core::Login { id: Uuid::new_v4(), name, folder, entry: CredentialRef { entry: entries[0], last_title: title } };
+                let login = rj_core::Login { id: Uuid::new_v4(), name, folder, entry: CredentialRef { entry: entries[0], last_title: title }, kind: None };
                 let id = login.id;
                 self.index.logins.push(login);
                 id
@@ -2205,15 +2208,22 @@ impl App {
         Ok(json!({ "login": lid, "changed": uses.len() }))
     }
 
+    /// Einträge, die remotejoe selbst führt und auf die der Index nie verweist (Lizenz, Configuration Backup): Sie sind nicht
+    /// verwaist und dürfen nicht über „Verwaiste KDBX-Einträge“ in den Papierkorb gelangen.
+    fn program_entry(title: &str) -> bool {
+        title == crate::license::ENTRY_TITLE || title == crate::cfgstore::ENTRY_TITLE || title == crate::cfgstore::ENTRY_TITLE_OLD
+    }
+
     /// Verwaiste Einträge: eigene KDBX-Einträge (Gruppe `remotejoe`), auf die nichts im Index verweist – kein Ziel,
-    /// Ordner, Weg, Anmeldeobjekt, Tunnel oder SNMP-Gerät. Einträge außerhalb der Gruppe zählen nie. Ohne Kennwörter.
+    /// Ordner, Weg, Anmeldeobjekt, Tunnel oder SNMP-Gerät. Einträge außerhalb der Gruppe zählen nie; ebenso die Einträge,
+    /// die remotejoe selbst führt (Lizenz, Configuration Backup). Ohne Kennwörter.
     fn orphans_list(&self) -> Value {
         let Some(vault) = self.vault.as_ref() else { return json!({ "entries": [], "locked": true }) };
         let used = self.index.referenced_entries();
         let entries: Vec<Value> = vault
             .entries()
             .into_iter()
-            .filter(|e| vault.is_own_entry(e.uuid) && !used.contains(&e.uuid))
+            .filter(|e| vault.is_own_entry(e.uuid) && !used.contains(&e.uuid) && !Self::program_entry(&e.title))
             .map(|e| {
                 let (created, modified) = vault.entry_times(e.uuid);
                 json!({ "entry": e.uuid, "title": e.title, "username": e.username, "path": e.group_path.join(" › "), "created": created, "modified": modified })
@@ -2227,10 +2237,11 @@ impl App {
     fn orphans_move(&mut self, c: &Value, recycle: bool) -> Result<Value, String> {
         let used = self.index.referenced_entries();
         let vault = self.vault.as_mut().ok_or("Keine Schlüsseldatenbank geöffnet")?;
+        let own: std::collections::HashSet<Uuid> = vault.entries().into_iter().filter(|e| Self::program_entry(&e.title)).map(|e| e.uuid).collect();
         let mut moved = Vec::new();
         for e in ids_of(c, "entries") {
             let done = if recycle {
-                if used.contains(&e) {
+                if used.contains(&e) || own.contains(&e) {
                     continue;
                 }
                 vault.recycle_own(e)
@@ -2315,7 +2326,7 @@ impl App {
         let first = uses[0].node();
         let folder = if edit::folder(&self.index, first).is_some() { first } else { edit::parent_of(&self.index, first).unwrap_or(self.index.root.id) };
         let before = self.index.clone();
-        let login = rj_core::Login { id: Uuid::new_v4(), name: title.clone(), folder, entry: CredentialRef { entry, last_title: Some(title) } };
+        let login = rj_core::Login { id: Uuid::new_v4(), name: title.clone(), folder, entry: CredentialRef { entry, last_title: Some(title) }, kind: None };
         let lid = login.id;
         self.index.logins.push(login);
         for u in &uses {
@@ -2552,6 +2563,8 @@ impl App {
             Some("both") => Some(ConflictChoice::KeepBoth),
             _ => None,
         };
+        // Eintrag der Configuration Backups mit altem Titel („Konfigsicherung“) vor dem Schreiben umstellen.
+        self.cfgstore_rename_old_entry();
         let Some(v) = self.vault.as_mut() else {
             return json!({ "saved": false, "notice": "Vorführdaten werden nicht gespeichert" }).to_string();
         };
@@ -2569,6 +2582,7 @@ impl App {
                 if v.take_format_upgraded() {
                     self.format_notice = true;
                 }
+                self.trust_sync();
                 if saved && backup {
                     let _ = self.backup_start(None, false);
                 }
@@ -2698,9 +2712,10 @@ impl App {
         let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         self.cert_done = done.clone();
         self.cert_total = n;
+        let trust = self.trust_ref();
         let rt = self.rt_handle();
         let job = self.jobs.spawn_cancellable(format!("Schlüssel prüfen ({n} Ziele)"), move |job, cancel| {
-            let rows = crate::certcheck::run_with_progress(&rt, specs, cancel, crate::certcheck::Stores::default_location(), done);
+            let rows = crate::certcheck::run_with_progress(&rt, specs, cancel, trust, done);
             Box::new(move |app: &mut App, cancelled: bool| {
                 if cancelled {
                     return Vec::new();
@@ -2952,7 +2967,7 @@ pub(crate) mod tests {
             None => {
                 // Nur ein Ziel mit diesen Daten: Anmeldeobjekt direkt anlegen.
                 let entry = app.index.referenced_entries().into_iter().next().unwrap();
-                let l = rj_core::Login { id: Uuid::new_v4(), name: "Claude-Konto".into(), folder: Uuid::parse_str(&open).unwrap(), entry: CredentialRef { entry, last_title: None } };
+                let l = rj_core::Login { id: Uuid::new_v4(), name: "Claude-Konto".into(), folder: Uuid::parse_str(&open).unwrap(), entry: CredentialRef { entry, last_title: None }, kind: None };
                 let id = l.id;
                 app.index.logins.push(l);
                 rj_core::inherit::set_credential_mode(&mut app.index, Uuid::parse_str(&a).unwrap(), CredentialMode::Login(id));
@@ -3035,6 +3050,28 @@ pub(crate) mod tests {
         // Nach dem Speichern auch in der Datei.
         let v = rj_kdbx::Vault::open(&path, key, rj_core::config::IndexStorage::KdbxCustomData).unwrap();
         assert!(v.entries().iter().any(|x| serde_json::json!(x.uuid) == e));
+    }
+
+    /// Nie verwaist: Einträge, die remotejoe selbst führt (Lizenz, Configuration Backup, auch unter dem alten Titel), und die
+    /// Geheimnisse der Ziele (API-Schlüssel). Auch direkt aufgerufen kommen sie nicht in den Papierkorb.
+    #[test]
+    fn own_program_entries_and_target_secrets_are_never_orphans() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _, _) = app_with_vault(dir.path());
+        let root = app.index.root.id;
+        let a = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "web", "name": "Controller" }))["id"].as_str().unwrap().to_string();
+        let r = cmd(&mut app, json!({ "op": "update", "id": a, "fields": { "options": { "url": "https://192.0.2.7/" }, "secrets": { "API-Schlüssel": "abc123" } } }));
+        assert!(r["error"].is_null(), "{r}");
+        let mut ids: Vec<Uuid> = Vec::new();
+        for t in [crate::license::ENTRY_TITLE, crate::cfgstore::ENTRY_TITLE, crate::cfgstore::ENTRY_TITLE_OLD] {
+            ids.push(app.vault.as_mut().unwrap().add_credential(rj_kdbx::CredentialData { title: t.into(), username: "remotejoe".into(), password: rj_core::Secret::from_str_exact("x"), ..Default::default() }).unwrap());
+        }
+        let secret = app.index.referenced_entries();
+        assert_eq!(secret.len(), 1, "der API-Schlüssel ist zugeordnet");
+        ids.extend(secret);
+        assert_eq!(cmd(&mut app, json!({ "op": "orphans_list" }))["entries"], json!([]));
+        assert_eq!(cmd(&mut app, json!({ "op": "orphans_recycle", "entries": ids }))["moved"], json!([]));
+        assert_eq!(app.vault.as_ref().unwrap().entries().len(), 4, "alle noch da");
     }
 
     #[test]

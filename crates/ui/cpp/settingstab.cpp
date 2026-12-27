@@ -11,6 +11,7 @@ RjHostBackend* SettingsTab::hostBackend() const
 }
 #include "kbcapture.h"
 #include "views.h"
+#include "trustpage.h"
 
 #include "remotejoe-ui/src/bridge.cxxqt.h"
 
@@ -127,13 +128,17 @@ SettingsTab::SettingsTab(RjBackend* backend, QWidget* parent)
 	addArea(QStringLiteral("lock"), T("settings.lock.entry"), pageLock(), true, 1);
 	addArea(QStringLiteral("keys"), T("settings.keys"), pageKeys(), true, 1);
 	addArea(QStringLiteral("ciphers"), T("settings.ciphers"), pageCiphers(), true, 1);
+	addArea(QStringLiteral("trusted"), T("trust.title"),
+	        new TrustPage([this](const char* k) { return rjText(m_backend, k); }, [this](const QJsonObject& c) { return edit(c); }), false, 1);
+	// In der schmalen Bereichsliste kürzer; die Seite trägt den vollen Namen.
+	m_areas.value(QStringLiteral("trusted")).item->setText(0, T("trust.title.short"));
 	addGroupIcon(QStringLiteral("palette"), T("settings.group.look"), 0);
 	m_appearance = new AppearanceTab(m_backend);
 	connect(m_appearance, &AppearanceTab::appearanceChanged, this, &SettingsTab::appearanceChanged);
 	connect(m_appearance, &ToolTab::status, this, &ToolTab::status);
 	addArea(QStringLiteral("appearance"), T("appearance.title"), m_appearance, false, 1);
 	addArea(QStringLiteral("terminal"), T("term.title"), new TerminalSettingsTab(m_backend), true, 1);
-	// SNMP-Geräte: kein Bereich mehr in den Einstellungen (kommt später mit „Monitoring-Integration“). Ampeln im
+	// SNMP-Geräte: kein Bereich mehr in den Einstellungen. Ampeln im
 	// Baum und Zuordnung zu Zielen bleiben im Kern.
 	addGroupIcon(QStringLiteral("hard-drive"), T("settings.group.data"), 0);
 	addArea(QStringLiteral("backup"), T("settings.backup"), pageBackup(), true, 1);
@@ -192,7 +197,7 @@ void SettingsTab::addArea(const QString& key, const QString& title, QWidget* pag
 	// Symbol je Bereich; Bereiche der Erweiterungen bekommen ein allgemeines.
 	static const QHash<QString, QString> glyphs = {
 		{ QStringLiteral("lock"), QStringLiteral("lock") }, { QStringLiteral("keys"), QStringLiteral("keyboard") },
-		{ QStringLiteral("ciphers"), QStringLiteral("key") },
+		{ QStringLiteral("ciphers"), QStringLiteral("key") }, { QStringLiteral("trusted"), QStringLiteral("shield-halved") },
 		{ QStringLiteral("terminal"), QStringLiteral("terminal") }, { QStringLiteral("appearance"), QStringLiteral("palette") },
 		{ QStringLiteral("backup"), QStringLiteral("clock-rotate-left") }, { QStringLiteral("webcache"), QStringLiteral("eraser") }, { QStringLiteral("license"), QStringLiteral("certificate") },
 		{ QStringLiteral("mcp"), QStringLiteral("robot") },
@@ -294,8 +299,6 @@ QWidget* SettingsTab::pageLock()
 	for (int m : { 5, 10, 15, 30, 60 })
 		m_idle->addItem(T("idle.minutes").arg(m), m);
 	f->addRow(T("settings.idle"), m_idle);
-	m_disconnect = new QCheckBox(T("bar.idle.disconnect"), w);
-	f->addRow(QString(), m_disconnect);
 	f->addRow(QString(), hint(T("settings.lock.hint"), w));
 	m_clipSecs = new QSpinBox(w);
 	m_clipSecs->setRange(0, 3600);
@@ -316,13 +319,11 @@ QWidget* SettingsTab::pageLock()
 			return;
 		const int mins = m_idle->currentData().toInt();
 		edit({ { QStringLiteral("op"), QStringLiteral("set_settings") },
-		       { QStringLiteral("lock_after_idle_mins"), mins },
-		       { QStringLiteral("disconnect_on_lock"), m_disconnect->isChecked() } });
+		       { QStringLiteral("lock_after_idle_mins"), mins } });
 		emit status(rjText(m_backend, "status.idle").arg(mins == 0 ? rjText(m_backend, "idle.off") : rjText(m_backend, "idle.minutes").arg(mins)));
 		refreshSummaries();
 	};
 	connect(m_idle, &QComboBox::currentIndexChanged, this, saveIdle);
-	connect(m_disconnect, &QCheckBox::toggled, this, saveIdle);
 	connect(m_keyErrors, &QCheckBox::toggled, this, [this](bool on) {
 		if (m_loading)
 			return;
@@ -861,9 +862,10 @@ void SettingsTab::reload()
 	if (const int i = m_sessionEnd->findData(s.value(QStringLiteral("session_end")).toString(QStringLiteral("keep"))); i >= 0)
 		m_sessionEnd->setCurrentIndex(i);
 	m_newNoOverview->setChecked(s.value(QStringLiteral("new_target_no_overview")).toBool());
-	if (const int i = m_idle->findData(s.value(QStringLiteral("lock_after_idle_mins")).toInt()); i >= 0)
-		m_idle->setCurrentIndex(i);
-	m_disconnect->setChecked(s.value(QStringLiteral("disconnect_on_lock")).toBool());
+	const int idleMinutes = s.value(QStringLiteral("lock_after_idle_mins")).toInt();
+	if (m_idle->findData(idleMinutes) < 0)
+		m_idle->addItem(rjText(m_backend, "idle.minutes").arg(idleMinutes), idleMinutes);
+	m_idle->setCurrentIndex(m_idle->findData(idleMinutes));
 	m_keyErrors->setChecked(s.value(QStringLiteral("accept_key_errors")).toBool());
 	m_cipherOld->setChecked(s.value(QStringLiteral("ssh_legacy_ciphers")).toBool());
 	m_cipherVeryOld->setChecked(s.value(QStringLiteral("ssh_very_old_ciphers")).toBool());

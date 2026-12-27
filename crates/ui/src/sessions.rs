@@ -134,6 +134,8 @@ pub enum UiEvent {
     /// Schlüsselfehler, über den ohne Rückfrage hinweggegangen wurde (Einstellung „Bei Schlüsselfehlern trotzdem
     /// fortfahren“); `s` ist 0 bei Hintergrundaufgaben.
     KeyWarning { s: SessionId, text: String },
+    /// Zustimmung gilt nur für diese Verbindung: Die Schlüsseldatenbank ist gesperrt oder nur lesbar (Popup).
+    TrustOnce {},
     /// Geänderter Host-Schlüssel einer Hintergrundabfrage, den keine Ansicht zeigt (siehe `hostkeys`).
     HostKeyChanged { info: serde_json::Value },
     Clipboard { s: SessionId, text: String },
@@ -349,9 +351,9 @@ pub struct Manager {
     close_on_end: bool,
     /// Sitzungen über einen Tunnel: das Neuverbinden steuert die App (Tunnel zuerst).
     hold: std::collections::BTreeSet<SessionId>,
-    /// Gesperrt: Zugangsdaten sind gelöscht; Neuverbinden wartet auf das Entsperren.
+    /// Die Sperre verhindert auch nachträglich angeforderte Neuverbindungen.
     locked: bool,
-    deferred: std::collections::BTreeSet<SessionId>,
+    stopped_on_lock: std::collections::BTreeSet<SessionId>,
     /// Neuverbindungen gehaltener Sitzungen, die die App ausführt.
     app_requests: Vec<SessionId>,
     sup: Supervisor,
@@ -363,6 +365,13 @@ pub struct Manager {
     pending: Vec<UiEvent>,
     /// Offene Sicherheitsrückfragen mit Frist; danach gilt „Ablehnen“.
     questions: BTreeMap<(SessionId, u32), Instant>,
+    /// Angaben zu offenen Rückfragen und je Sitzung, wozu der Anwender „Annehmen“ gewählt hat.
+    asked: BTreeMap<(SessionId, u32), rj_ipc::msg::SecurityInfo>,
+    accepted: HashMap<SessionId, Vec<rj_ipc::msg::SecurityInfo>>,
+    /// Verzeichnis für FreeRDP je Sitzung (aus der Schlüsseldatenbank angelegt).
+    rdp_dirs: HashMap<SessionId, crate::trust::RdpDir>,
+    /// Angenommene Host keys und Zertifikate.
+    pub trust: rj_core::trust::TrustStore,
     /// Frist für Sicherheitsrückfragen.
     pub question_timeout: Duration,
     /// Farben aller Terminals (auch neuer).
@@ -408,7 +417,7 @@ impl Manager {
             close_on_end: false,
             hold: Default::default(),
             locked: false,
-            deferred: Default::default(),
+            stopped_on_lock: Default::default(),
             app_requests: Vec::new(),
             sup: Supervisor::new(),
             sessions: BTreeMap::new(),
@@ -418,6 +427,10 @@ impl Manager {
             reconnect,
             pending: Vec::new(),
             questions: BTreeMap::new(),
+            asked: Default::default(),
+            accepted: Default::default(),
+            rdp_dirs: Default::default(),
+            trust: Default::default(),
             question_timeout: QUESTION_TIMEOUT,
             scheme: Scheme::default(),
             scrollback: rj_ssh::terminal::HISTORY_DEFAULT,
@@ -478,6 +491,9 @@ impl Manager {
     /// Ganzen Inhalt des Terminals anfordern (Rücklauf und Bildschirm). Er kommt als Meldung des Workers zurück;
     /// danach meldet `UiEvent::Terminal` die Sitzung, und [`Manager::take_all_text`] liefert den Text.
     pub fn request_all_text(&mut self, s: SessionId) {
+        if self.locked {
+            return;
+        }
         self.all_text.remove(&s);
         if let Some(text) = self.sessions.get(&s).and_then(|x| x.demo_term.as_ref()).map(|t| t.all_text()) {
             self.all_text.insert(s, text);
@@ -489,6 +505,9 @@ impl Manager {
 
     /// Der angeforderte ganze Inhalt, einmalig; `None`, solange der Worker noch nicht geantwortet hat.
     pub fn take_all_text(&mut self, s: SessionId) -> Option<String> {
+        if self.locked {
+            return None;
+        }
         self.all_text.remove(&s)
     }
 
@@ -611,6 +630,9 @@ impl Manager {
     }
 
     fn start(&mut self, id: SessionId) {
+        if self.locked || self.stopped_on_lock(id) {
+            return;
+        }
         let Some(sess) = self.sessions.get(&id) else { return };
         let Some(prog) = worker_program(sess.spec.protocol) else { return };
         let path = self.worker_dir.join(exe_name(prog));
@@ -626,7 +648,11 @@ impl Manager {
         }
         match self.sup.spawn(ws) {
             Ok((wid, _pid)) => {
-                let spec = self.sessions[&id].spec.clone();
+                let mut spec = self.sessions[&id].spec.clone();
+                self.rdp_dirs.remove(&id);
+                if let Some(d) = crate::trust::prepare(spec.protocol, &mut spec.request, &self.trust) {
+                    self.rdp_dirs.insert(id, d);
+                }
                 self.by_worker.insert(wid, id);
                 let x = self.sessions.get_mut(&id).expect("vorhanden");
                 x.worker = Some(wid);
@@ -713,6 +739,11 @@ impl Manager {
     }
 
     fn send(&mut self, s: SessionId, m: &ToWorker) {
+        // Auch Makros und verzögerte Eingaben laufen hier zusammen. Ablehnen
+        // und die Verwaltung des Workers müssen während der Sperre weitergehen.
+        if self.locked && matches!(m, ToWorker::Input(_) | ToWorker::Clipboard(_) | ToWorker::Term(TermCmd::Paste(_)) | ToWorker::AnswerOnce { .. }) {
+            return;
+        }
         if let Some(w) = self.worker_of(s) {
             let _ = self.sup.send(w, m);
         }
@@ -739,6 +770,9 @@ impl Manager {
 
     /// Sichtbarer Text des Terminals (für den Start eines Makros: Eingabeaufforderung steht schon da).
     pub fn screen_text(&self, s: SessionId) -> Option<String> {
+        if self.locked {
+            return None;
+        }
         let x = self.sessions.get(&s)?;
         let tail = match (&x.demo_term, &x.view) {
             (Some(t), _) => t.tail_text(),
@@ -755,6 +789,9 @@ impl Manager {
 
     /// Taste aus der Oberfläche.
     pub fn key(&mut self, s: SessionId, qt_key: u32, modifiers: u32, text: &str, down: bool) {
+        if self.locked {
+            return;
+        }
         // Esc bricht eine laufende oder wartende Tastenfolge ab (und geht nicht ans Ziel); bei VNC läuft sie als Tippen.
         if qt_key == QT_KEY_ESCAPE && self.sessions.get(&s).is_some_and(|x| x.spec.protocol == Protocol::Vnc && x.typing.as_ref().is_some_and(|j| j.label == AUTO_LABEL)) {
             if down {
@@ -861,6 +898,9 @@ impl Manager {
             return Err("Keine Web-Sitzung".into());
         }
         let op = cmd.get("op").and_then(|v| v.as_str()).unwrap_or("");
+        if self.locked && !matches!(op, "bounds" | "visible" | "embed") {
+            return Err("Sitzung gesperrt".into());
+        }
         if !matches!(op, "nav" | "focus" | "edit" | "menu" | "detect" | "embed" | "bounds" | "visible" | "keys" | "find") {
             return Err(format!("Unbekannter Web-Befehl „{op}“"));
         }
@@ -878,6 +918,9 @@ impl Manager {
     /// Lokale Dateien (Pfade) in die Zwischenablage des Ziels anbieten – nur RDP, nur wenn das Ziel Dateien in
     /// Richtung Ziel erlaubt und die Summe unter dem Dateilimit bleibt; sonst eine Meldung mit Name und Größe.
     pub fn offer_clipboard_files(&mut self, s: SessionId, paths: &[String]) {
+        if self.locked {
+            return;
+        }
         let Some(x) = self.sessions.get(&s) else { return };
         if x.spec.protocol != Protocol::Rdp {
             return;
@@ -920,6 +963,7 @@ impl Manager {
     /// Antwort auf eine OSC-52-Leseanfrage.
     pub fn clipboard_read_answer(&mut self, s: SessionId, allow: bool, text: &str) {
         let Some(sess) = self.sessions.get_mut(&s) else { return };
+        let allow = allow && !self.locked;
         let pend = std::mem::take(&mut sess.osc52_pending);
         // Der Worker schreibt die Antwort ans Ziel; bei Ablehnung verwirft er die Anfrage.
         for id in pend {
@@ -928,15 +972,46 @@ impl Manager {
     }
 
     pub fn answer(&mut self, s: SessionId, q: u32, accept: bool) {
+        let accept = accept && !self.locked;
         // Nach Ablauf der Frist zählt keine Zustimmung mehr.
         if self.questions.remove(&(s, q)).is_none() {
             return;
         }
+        let info = self.asked.remove(&(s, q)).unwrap_or_default();
+        if accept && matches!(info.kind.as_str(), "hostkey" | "certificate") {
+            if !self.trust.writable() {
+                // Gesperrt oder nur lesbar: gilt für diese Verbindung, gespeichert wird nichts.
+                self.send(s, &ToWorker::AnswerOnce { question: q });
+                self.trust.note_once();
+                return;
+            }
+            self.accepted.entry(s).or_default().push(info);
+        }
         self.send(s, &ToWorker::Answer { question: q, accept });
+    }
+
+    /// Vom Hilfsprozess gemeldete bzw. von FreeRDP abgelegte Einträge übernehmen, soweit der Anwender zugestimmt hat.
+    fn adopt_trust(&mut self, s: SessionId, list: Vec<rj_core::TrustEntry>) {
+        let (Some(x), Some(ok)) = (self.sessions.get(&s), self.accepted.get(&s)) else { return };
+        let list: Vec<_> = list.into_iter().filter_map(|e| crate::trust::confirmed(e, &x.spec.request, ok)).collect();
+        if !list.is_empty() {
+            self.trust.accept(list);
+        }
+    }
+
+    fn adopt_rdp(&mut self, s: SessionId) {
+        if self.accepted.contains_key(&s) {
+            if let Some(l) = self.rdp_dirs.get(&s).map(|d| d.entries()) {
+                self.adopt_trust(s, l);
+            }
+        }
     }
 
     /// Text der Auswahl aus den Zellen des letzten Schnappschusses (ohne Rückfrage an den Worker).
     pub fn select(&mut self, s: SessionId, start: (usize, usize), end: (usize, usize)) -> Option<String> {
+        if self.locked {
+            return None;
+        }
         let x = self.sessions.get(&s)?;
         match (&x.demo_term, &x.view) {
             (Some(t), _) => selection_text_from_grid(&t.grid_rows(), start, end),
@@ -946,6 +1021,9 @@ impl Manager {
     }
 
     pub fn terminal(&self, s: SessionId) -> Option<TermSnapshot> {
+        if self.locked {
+            return None;
+        }
         let x = self.sessions.get(&s)?;
         match (&x.demo_term, &x.view) {
             (Some(t), _) => Some(snapshot_from_view(&t.view())),
@@ -1031,26 +1109,48 @@ impl Manager {
         }
     }
 
-    /// Sperren: Zugangsdaten aller Sitzungen überschreiben; Neuverbinden
-    /// wartet bis zum Entsperren.
+    pub fn stopped_on_lock(&self, s: SessionId) -> bool {
+        self.stopped_on_lock.contains(&s)
+    }
+
+    /// Die Tabs bleiben bestehen. Die zugehörigen Verbindungen enden endgültig.
     pub fn lock(&mut self) {
         self.locked = true;
+        self.app_requests.clear();
+        self.resume_until = None;
+        self.resumed.clear();
+        for s in self.ids() {
+            self.drop_questions(s, true, "closed");
+            self.stopped_on_lock.insert(s);
+            if let Some(w) = self.worker_of(s) {
+                self.by_worker.remove(&w);
+                self.sup.stop(w);
+                self.sup.forget(w);
+            }
+            self.emit_state(s, "disconnected", String::new());
+        }
+        self.all_text.clear();
         for x in self.sessions.values_mut() {
+            x.worker = None;
+            x.reconnect_at = None;
+            x.auto_reconnect = false;
+            x.osc52_pending.clear();
+            if x.view.is_some() {
+                x.view = Some(blank_view(x.spec.request.width as usize, x.spec.request.height as usize, &self.scheme));
+            }
+            x.auto = None;
+            x.typing = None;
             x.spec.credentials = CredentialPayload { username: String::new(), domain: None, password: SecretBytes(Vec::new()), private_key: None };
         }
     }
 
-    /// Entsperrt: Zugangsdaten je Sitzung neu setzen (`creds` je Ziel) und
-    /// zurückgestellte Verbindungen aufbauen.
+    /// Zugangsdaten je Ziel für das manuelle Neuverbinden wiederherstellen.
     pub fn unlock(&mut self, mut creds: impl FnMut(&ConnectSpec) -> Option<CredentialPayload>) {
         self.locked = false;
         for x in self.sessions.values_mut() {
             if let Some(c) = creds(&x.spec) {
                 x.spec.credentials = c;
             }
-        }
-        for s in std::mem::take(&mut self.deferred) {
-            self.reconnect(s);
         }
     }
 
@@ -1060,11 +1160,9 @@ impl Manager {
 
     pub fn reconnect(&mut self, s: SessionId) {
         if self.locked {
-            if self.sessions.contains_key(&s) && self.deferred.insert(s) {
-                self.pending.push(UiEvent::Notice { s, text: crate::texts::text("session.locked_reconnect").to_string() });
-            }
             return;
         }
+        self.stopped_on_lock.remove(&s);
         if let Some(w) = self.worker_of(s) {
             self.by_worker.remove(&w);
             self.sup.forget(w);
@@ -1080,13 +1178,17 @@ impl Manager {
         self.drop_questions(s, true, "closed");
         self.hold.remove(&s);
         self.resumed.remove(&s);
-        self.deferred.remove(&s);
+        self.stopped_on_lock.remove(&s);
         if let Some(w) = self.worker_of(s) {
             self.by_worker.remove(&w);
             self.sup.stop(w);
             self.sup.forget(w);
         }
         self.all_text.remove(&s);
+        self.adopt_rdp(s);
+        self.accepted.remove(&s);
+        self.rdp_dirs.remove(&s);
+        self.asked.retain(|k, _| k.0 != s);
         self.sessions.remove(&s);
     }
 
@@ -1170,6 +1272,9 @@ impl Manager {
 
     /// Startet die Tastenfolge des Ziels, wenn sie eingeschaltet ist und zum Verbinden passt.
     fn start_auto_keys(&mut self, s: SessionId) {
+        if self.locked {
+            return;
+        }
         let Some(x) = self.sessions.get_mut(&s) else { return };
         x.connect_count += 1;
         // Neue Verbindung: der administrative Tastaturmodus beginnt immer aus.
@@ -1199,6 +1304,9 @@ impl Manager {
 
     /// Startet das Tippen in einer verbundenen VNC-Sitzung; `label` erscheint in der Kopfzeile (z. B. der Makroname).
     pub fn start_typing(&mut self, s: SessionId, label: String, steps: Vec<TypeStep>) -> Result<(), String> {
+        if self.locked {
+            return Err("Sitzung gesperrt".into());
+        }
         let x = self.sessions.get_mut(&s).ok_or("Sitzung nicht gefunden")?;
         if x.spec.protocol != Protocol::Vnc {
             return Err("Text tippen gibt es nur in VNC-Sitzungen.".into());
@@ -1373,6 +1481,14 @@ impl Manager {
 
     fn on_message(&mut self, s: SessionId, msg: FromWorker) {
         match msg {
+            // Der Worker kann noch antworten, nachdem die Oberfläche gesperrt wurde.
+            FromWorker::Clipboard(_) | FromWorker::Term(TermMsg::Event(TermNotice::ClipboardStore(_) | TermNotice::AllText(_))) if self.locked => {}
+            FromWorker::Term(TermMsg::Event(TermNotice::ClipboardLoad { id })) if self.locked => {
+                self.term_cmd(s, TermCmd::ClipboardAnswer { id, text: None });
+            }
+            FromWorker::Question { id, .. } if self.locked => {
+                self.send(s, &ToWorker::Answer { question: id, accept: false });
+            }
             FromWorker::State(st) => {
                 let deliberate = matches!(st, SessionState::Ended { .. });
                 let (name, detail) = match st {
@@ -1392,6 +1508,9 @@ impl Manager {
                     // Gewollt beendet: wie „getrennt“ mit Grund und Knopf „Neu verbinden“, ohne Automatik.
                     SessionState::Ended { reason } => ("disconnected", reason),
                 };
+                if matches!(name, "connected" | "failed" | "disconnected") {
+                    self.adopt_rdp(s);
+                }
                 self.emit_state(s, name, detail);
                 if name == "connected" {
                     self.start_auto_keys(s);
@@ -1496,7 +1615,13 @@ impl Manager {
             }
             FromWorker::Question { id, text, detail, info } => {
                 self.questions.insert((s, id), Instant::now() + self.question_timeout);
+                self.asked.insert((s, id), info.clone());
                 self.pending.push(UiEvent::Question { s, q: id, text, detail, info, timeout_secs: self.question_timeout.as_secs() });
+            }
+            FromWorker::Trust(json) => {
+                if let Ok(e) = serde_json::from_str(&json) {
+                    self.adopt_trust(s, vec![e]);
+                }
             }
             FromWorker::Notice(text) => self.pending.push(UiEvent::Notice { s, text }),
             FromWorker::Pointer(p) => {
@@ -1871,6 +1996,34 @@ mod autokeys_tests {
 
     fn notice_texts(m: &mut Manager) -> Vec<String> {
         m.poll(Duration::from_millis(1)).into_iter().filter_map(|e| if let UiEvent::Notice { text, .. } = e { Some(text) } else { None }).collect()
+    }
+
+    #[test]
+    fn lock_cancels_reconnect_until_explicit_request() {
+        let (mut m, id) = manager_with(serde_json::json!({}));
+        m.app_requests.push(id);
+        m.lock();
+        m.reconnect(id);
+        m.unlock(|_| None);
+        assert!(m.take_reconnect_requests().is_empty());
+        assert!(m.stopped_on_lock(id));
+        assert_eq!(m.state(id), Some("disconnected"));
+        m.reconnect(id);
+        assert!(!m.stopped_on_lock(id));
+    }
+
+    #[test]
+    fn lock_discards_delayed_clipboard_and_terminal_replies() {
+        let (mut m, id) = manager_with(serde_json::json!({}));
+        m.lock();
+        m.on_message(id, FromWorker::Clipboard(ClipData::Text("Test".into())));
+        m.on_message(id, FromWorker::Term(TermMsg::Event(TermNotice::AllText("Test".into()))));
+        m.on_message(id, FromWorker::Term(TermMsg::Event(TermNotice::ClipboardLoad { id: 1 })));
+        assert!(!m.poll(Duration::ZERO).iter().any(|e| matches!(e, UiEvent::Clipboard { .. } | UiEvent::ClipboardReadRequest { .. })));
+        m.unlock(|_| None);
+        assert!(m.take_all_text(id).is_none());
+        m.on_message(id, FromWorker::Clipboard(ClipData::Text("Test".into())));
+        assert!(m.poll(Duration::ZERO).iter().any(|e| matches!(e, UiEvent::Clipboard { .. })));
     }
 
     #[test]

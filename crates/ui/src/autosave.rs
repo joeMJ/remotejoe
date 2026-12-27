@@ -207,7 +207,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn ohne_speichern_wird_nicht_gesperrt() {
+    fn speicherfehler_sperrt_und_erhaelt_aenderungen() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, path, _key) = app_with_vault(dir.path());
         app.save_with(None);
@@ -215,7 +215,15 @@ mod tests {
         // Die Datei lässt sich nicht mehr schreiben: An ihrer Stelle steht ein Ordner.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(app.lock(false).is_err());
-        assert!(!app.locked && app.vault.is_some() && app.has_unsaved_changes(), "Änderungen bleiben erhalten");
+        app.lock(false).unwrap();
+        assert!(app.locked && app.vault.is_none() && app.has_unsaved_changes());
+        let file = path.display().to_string();
+        app.unlock(file.clone(), rj_core::Secret::from_str_exact("falsch"), None, false);
+        app.poll();
+        assert!(app.locked && app.vault.is_none() && app.has_unsaved_changes());
+        app.unlock(file, rj_core::Secret::from_str_exact("Prüf ✓"), None, false);
+        app.poll();
+        assert!(!app.locked && app.has_unsaved_changes());
+        assert!(ordner(&app.index).contains(&"Eigen".to_string()));
     }
 }

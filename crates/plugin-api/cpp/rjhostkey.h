@@ -43,9 +43,10 @@ inline QFrame* rjHostKeyCardFor(RjHostBackend* backend, const QJsonObject& q, QW
 	const QString host = q.value(QStringLiteral("host")).toString(), fp = q.value(QStringLiteral("fingerprint")).toString();
 	const int port = q.value(QStringLiteral("port")).toInt(22);
 	const QString address = port == 22 ? host : QStringLiteral("%1:%2").arg(host).arg(port);
+	bool const unknown = q.value(QStringLiteral("unknown")).toBool();
 	auto* f = new QFrame(parent);
 	f->setObjectName(QStringLiteral("rjHostKeyCard"));
-	f->setAccessibleName(backend->text(QStringLiteral("hostkey.name")));
+	f->setAccessibleName(backend->text(unknown ? QStringLiteral("hostkey.unknown.name") : QStringLiteral("hostkey.name")));
 	f->setStyleSheet(QStringLiteral("QFrame#rjHostKeyCard { background: #f8ecd6; border: 1px solid #e3c48a; border-radius: 8px; } QFrame#rjHostKeyCard QLabel { color: #5c3605; background: transparent; }"));
 	auto* v = new QVBoxLayout(f);
 	v->setContentsMargins(14, 10, 14, 10);
@@ -58,11 +59,11 @@ inline QFrame* rjHostKeyCardFor(RjHostBackend* backend, const QJsonObject& q, QW
 		v->addWidget(l);
 		return l;
 	};
-	auto* title = label(backend->text(o.title).arg(o.name.isEmpty() ? address : o.name));
+	auto* title = label(backend->text(unknown ? QStringLiteral("hostkey.unknown.title") : o.title).arg(o.name.isEmpty() ? address : o.name));
 	QFont bold = title->font();
 	bold.setBold(true);
 	title->setFont(bold);
-	label(backend->text(QStringLiteral("hostkey.why")));
+	label(backend->text(unknown ? QStringLiteral("hostkey.unknown.why") : QStringLiteral("hostkey.why")));
 	auto line = [&](const char* key, const QString& value) {
 		if (!value.isEmpty())
 			label(backend->text(QString::fromLatin1(key)) + QLatin1Char(' ') + value);

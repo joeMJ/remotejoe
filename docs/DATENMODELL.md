@@ -14,8 +14,8 @@ Oberste Ebene:
 
 | Feld | Inhalt |
 |---|---|
-| `schema_version` | Datenbankversion (derzeit 14); steigt bei jeder Änderung am Datenmodell |
-| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.89); ein älteres Programm meldet das und öffnet sie nicht |
+| `schema_version` | Datenbankversion (derzeit 15); steigt bei jeder Änderung am Datenmodell |
+| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.92); ein älteres Programm meldet das und öffnet sie nicht |
 | `revision` | Zähler, wird bei jedem Speichern erhöht |
 | `root` | Wurzelordner mit dem ganzen Baum |
 | `tunnels` | Tunneldefinitionen (SSH-Kette, System; ältere WireGuard-Einträge bleiben lesbar, ohne Funktion) |
@@ -25,11 +25,14 @@ Oberste Ebene:
 | `views` | Ansichten: benannte Auswahl von Zielen; ein Ziel darf in mehreren Ansichten stehen |
 | `templates` | Vorlagen je Protokoll (Port, Optionen, Tunnel, Art der Zugangsdaten; eine Standardvorlage je Protokoll); **nie** Kennwörter oder Verweise auf KDBX-Einträge |
 | `favorites` | Favoriten (Ziele oder Ordner) in Anzeigereihenfolge |
+| `logins` | Anmeldeobjekte: `id`, `name`, `folder`, `entry` (Verweis); an Anmelde-Vorlagen `kind` (Art, z. B. `rdp`, `ssh`): Daran wird die Vorlage erkannt, auch wenn sie umbenannt ist |
+| `trusted` | Angenommene Host keys und Zertifikate aller Verbindungsarten, siehe „Angenommene Host keys und Zertifikate“ |
 
 Knoten im Baum (`children`, Feld `kind`):
 
 - **Ordner** (`folder`): `id`, `name`, `settings`, `meta`, `children`. Die Reihenfolge der
-  Kinder ist die Anzeigereihenfolge.
+  Kinder ist die Anzeigereihenfolge. Vorlagenordner der Erweiterungen tragen `template` (Pfad ihrer ursprünglichen
+  Namen); daran werden sie erkannt, auch wenn sie umbenannt sind.
 - **Ziel** (`target`): `id`, `name`, `protocol` (`rdp`, `ssh`, `vnc`, `web`, `proxmox`,
   `hyperv`, `psrp`, `telnet`, `serial`, `files`), `host`, optional `port` (sonst Standardport des Protokolls), `options`
   (protokollabhängig, z. B. Zwischenablage-Richtung, Auflösung, Formular-Anmeldung),
@@ -188,7 +191,8 @@ nächsten Speichern im neuen Format geschrieben.
   Zugangswegen; 5 → 6: Mindestversion in jeder Datei; 6 → 7: Bildeinstellungen an VNC-Zielen; 7 → 8: Tastenfolge
   an VNC-Zielen; 8 → 9: Schritt „Klick“ in der Tastenfolge; 9 → 10: „Klick“ in Prozent; 10 → 11 bis 12 → 13:
   Angaben von Erweiterungen an Zielen und Ordnern; 13 → 14: Vorlagenordner mit den Ordnern der Erweiterungen –
-  jeweils ohne Änderung vorhandener Daten).
+  jeweils ohne Änderung vorhandener Daten; 14 → 15: Liste `trusted`, Kennzeichen der Vorlagen; vorhandene Vorlagen
+  bekommen ihre Art einmal über den heutigen Namen).
 - Ist die Version neuer als die des Programms und fehlt `min_program` (Dateien bis 0.1.86), wird der Index
   nachsichtig gelesen (unbekannte Felder werden übergangen) und **schreibgeschützt** geöffnet.
 
@@ -201,13 +205,39 @@ nächsten Speichern im neuen Format geschrieben.
 - Hat sich nur auf einer Seite der Index geändert, wird diese Fassung übernommen. Haben sich
   beide Fassungen geändert, fragt die Oberfläche: eigene behalten, fremde laden oder beide
   behalten (eigene wird gespeichert, beide Fassungen zusätzlich gesichert).
+- Die Liste `trusted` wird dabei immer eintragsweise zusammengeführt. Nehmen zwei Arbeitsplätze gleichzeitig Schlüssel
+  an, bleiben beide Einträge, und es wird nicht gefragt. Haben beide dieselbe Stelle geändert, gilt der später
+  angenommene Eintrag.
+
+## Angenommene Host keys und Zertifikate
+
+`trusted[]`, ab Datenbankversion 15 (vorher Dateien je Arbeitsplatz):
+
+| Feld | Inhalt |
+|---|---|
+| `kind` | Verbindungsart: `ssh` (auch SFTP und Tunnel), `rdp`, `web`, `https` (Erweiterungen, FTPS), `hypervisor`, `vnc`, `allowed` (Server, die ein Gerät selbst anspricht) |
+| `host`, `port` | Gegenstelle; bei Mustern und verschlüsselten Namen aus einer OpenSSH-Datei das ganze Feld mit `port` 0 |
+| `algorithm`, `fingerprint` | Schlüsselart (Zertifikate: `X.509`) und SHA-256; `fingerprint_md5` nur bei `allowed` |
+| `data` | Host key (SSH, Base64) bzw. Zertifikat (RDP, PEM) |
+| `accepted`, `manual` | Zeitpunkt; von Hand geändert |
+| `target` | nur `web`: Ziel, für das der Eintrag gilt |
+
+Nur das Hauptprogramm schreibt die Liste. Hilfsprozesse bekommen beim Verbinden die Einträge für ihr Ziel und melden ein
+Annehmen zurück; übernommen wird nur, wozu der Anwender in dieser Sitzung zugestimmt hat. FreeRDP bekommt je Verbindung
+ein eigenes Verzeichnis (`daten/freerdp-sitzungen`), das danach verschwindet. Ist die Schlüsseldatenbank gesperrt oder
+nur lesbar, gilt eine Zustimmung nur für die Verbindung.
+
+Beim ersten Entsperren bietet remotejoe an, die Dateien älterer Fassungen zu übernehmen (`known_hosts`, `vnc_certs`,
+`https-zertifikate.json`, `proxmox-zertifikate.json`, `freerdp/server`, `web-profile/*/zertifikate.json`). Sie bleiben als
+Sicherung liegen und werden danach nicht mehr gelesen; `daten/vertrauen-uebernommen.json` merkt sich das je
+Schlüsseldatenbank.
 
 ## Weitere Ablagen außerhalb der KDBX
 
 | Datei (Linux / Windows) | Inhalt |
 |---|---|
-| `~/remotejoe/config.toml` / `%USERPROFILE%\remotejoe\config.toml` (alte Installationen: `~/.config/remotejoe/config.toml` / `%APPDATA%\remotejoe\config.toml`) | Pfad der KDBX, Schlüsseldatei, Fenster, Zeitlimits, `connect_all_parallel` (Vorgabe 4), Sperre nach Leerlauf (`lock_after_idle_mins`, Vorgabe 0 = aus; `disconnect_on_lock`), Update-Quelle `[update]` (`source`, `base_url`, `repo`, `token_entry` als Verweis auf einen KDBX-Eintrag, `check_on_start`, Vorgabe aus) |
-| `~/remotejoe/daten/` / `%USERPROFILE%\remotejoe\daten\` (alte Installationen: `~/.local/share/remotejoe/` / `%LOCALAPPDATA%\remotejoe\`) | `known_hosts` (SSH-Host-Schlüssel im Format von OpenSSH: `host` bzw. `[host]:port`, austauschbar mit `~/.ssh/known_hosts`; gelesen werden auch gehashte Einträge, Listen und Platzhalter, Einträge im früheren Format `host:port` werden beim nächsten Schreiben umgestellt), `vnc_certs` und `proxmox-zertifikate.json` (angenommene Fingerabdrücke), Web-Profile je Ziel (`web-profile/<Ziel-UUID>`, darin `zertifikate.json`) |
+| `~/remotejoe/config.toml` / `%USERPROFILE%\remotejoe\config.toml` (alte Installationen: `~/.config/remotejoe/config.toml` / `%APPDATA%\remotejoe\config.toml`) | Pfad der KDBX, Schlüsseldatei, Fenster, Zeitlimits, `connect_all_parallel` (Vorgabe 4), Sperre nach Leerlauf (`lock_after_idle_mins`, Vorgabe 0 = aus, `disconnect_on_lock` wird nur noch aus älteren Konfigurationen gelesen und hat keine Wirkung), Update-Quelle `[update]` (`source`, `base_url`, `repo`, `token_entry` als Verweis auf einen KDBX-Eintrag, `check_on_start`, Vorgabe aus) |
+| `~/remotejoe/daten/` / `%USERPROFILE%\remotejoe\daten\` (alte Installationen: `~/.local/share/remotejoe/` / `%LOCALAPPDATA%\remotejoe\`) | Web-Profile je Ziel (`web-profile/<Ziel-UUID>`), Lizenzen des Terminalservers (`freerdp/licenses`). Dateien mit Host keys und Zertifikaten aus älteren Fassungen bleiben nach der Übernahme als Sicherung liegen |
 
 In diesen Dateien stehen keine Kennwörter.
 

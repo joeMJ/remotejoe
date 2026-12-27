@@ -24,6 +24,7 @@
 #include "mcplogtab.h"
 #include "appearance.h"
 #include "settingstab.h"
+#include "trustpage.h"
 #include "masstab.h"
 #include "mergetab.h"
 #include "sharedtab.h"
@@ -1426,7 +1427,7 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 			if (m_backend->isVaultOpen())
 				popupAddMenu();
 			else
-				showUnlock(false);
+				showUnlock();
 		});
 		m_emptyHint->hide();
 		m_tree->viewport()->installEventFilter(this);
@@ -2270,7 +2271,7 @@ void MainWindow::buildMenus()
 {
 	QMenu* file = m_menuBar->addMenu(T(m_backend, "menu.file"));
 	file->addAction(T(m_backend, "menu.file.new"), this, [this] { m_overlay->openNew(); });
-	file->addAction(T(m_backend, "menu.file.open"), QKeySequence::Open, this, [this] { showUnlock(false); });
+	file->addAction(T(m_backend, "menu.file.open"), QKeySequence::Open, this, [this] { showUnlock(); });
 	file->addAction(T(m_backend, "menu.file.import"), this, [this] {
 		const QString path = QFileDialog::getOpenFileName(this, T(m_backend, "menu.file.import"), QString(),
 		                                                  QStringLiteral("Exportierte Verbindungslisten und remotejoe-Exporte (*.rdm *.json *.csv *.zip *.rtsz *.rtsx);;Alle Dateien (*)"));
@@ -4228,9 +4229,9 @@ void MainWindow::updateAdminIndicators()
 			}
 }
 
-void MainWindow::showUnlock(bool locked)
+void MainWindow::showUnlock()
 {
-	m_overlay->open(m_backend->kdbxPath(), locked);
+	m_overlay->open(m_backend->kdbxPath(), m_backend->requiresUnlock());
 }
 
 void MainWindow::showNewVault()
@@ -4505,6 +4506,11 @@ void MainWindow::refreshSessionTabIcons()
 
 void MainWindow::rebuildTabs()
 {
+	// Der Kern kann bereits gesperrt sein, bevor das Ereignis die Oberfläche erreicht.
+	if (m_sessionProtected || m_backend->requiresUnlock())
+	{
+		return;
+	}
 	m_workspace = parseObject(m_backend->workspaceJson());
 	QHash<std::uint64_t, QJsonObject> tabs;
 	for (const QJsonValue& t : m_workspace.value(QStringLiteral("tabs")).toArray())
@@ -4701,6 +4707,13 @@ void MainWindow::openSettings(const QString& section)
 
 void MainWindow::updateConnInfo()
 {
+	if (m_sessionProtected || m_backend->requiresUnlock())
+	{
+		m_connInfo->hide();
+		for (auto* label : { m_ciProto, m_ciTarget, m_ciSince, m_ciUser })
+			label->clear();
+		return;
+	}
 	const auto s = currentSession();
 	QJsonObject i = s ? parseObject(m_backend->sessionInfo(s)) : QJsonObject();
 	// Dateitransfer-Karte vorn: dieselben Angaben wie bei einer Sitzung.
@@ -4750,6 +4763,8 @@ void MainWindow::updateConnInfo()
 
 void MainWindow::updateStatus()
 {
+	if (m_sessionProtected || m_backend->requiresUnlock())
+		return;
 	QString state;
 	const auto s = currentSession();
 	if (auto* p = m_panes.value(s, nullptr))
@@ -4761,6 +4776,8 @@ void MainWindow::updateStatus()
 void MainWindow::poll()
 {
 	handleEvents(m_backend->poll());
+	if (m_sessionProtected)
+		return;
 	for (const auto s : std::as_const(m_dirtyTerminals))
 		if (auto* p = pane(s); p && p->terminal())
 			p->terminal()->refresh();
@@ -4797,6 +4814,14 @@ void MainWindow::handleEvents(const QString& json)
 			const QString t = e.value(QStringLiteral("t")).toString();
 			const auto s = std::uint64_t(e.value(QStringLiteral("s")).toInteger());
 			SessionPane* p = pane(s);
+			// Auch Ereignisse aus demselben Poll wie die Leerlaufsperre berücksichtigen.
+			if ((t == QLatin1String("clipboard") || t == QLatin1String("clip_files") || t == QLatin1String("clipboard_read_request")) &&
+			    (m_sessionProtected || m_backend->requiresUnlock()))
+			{
+				if (t == QLatin1String("clipboard_read_request"))
+					m_backend->clipboardReadAnswer(s, false, QString());
+				continue;
+			}
 			if (t == QLatin1String("state"))
 			{
 				if (p)
@@ -4844,6 +4869,8 @@ void MainWindow::handleEvents(const QString& json)
 			}
 			else if (t == QLatin1String("host_key_changed"))
 				showHostKeyChanged(e.value(QStringLiteral("info")).toObject());
+			else if (t == QLatin1String("trust_once"))
+				m_bar->inform(T(m_backend, "trust.once"), false);
 			else if (t == QLatin1String("key_warning"))
 			{
 				// Schlüsselfehler, über den ohne Rückfrage hinweggegangen wurde: rot in der Fußzeile – an der Sitzung,
@@ -4976,10 +5003,29 @@ void MainWindow::handleEvents(const QString& json)
 				reloadTree();
 			else if (t == QLatin1String("unlocked"))
 			{
+				for (auto* page : findChildren<TrustPage*>())
+					page->reload(true);
+				if (m_sessionProtected || !m_firstUnlock)
+				{
+					// Alte Sitzungsansichten samt Bildpuffern mit ihren Containern verwerfen.
+					if (!m_sessionProtected)
+						m_search->clear();
+					m_sessionProtected = false;
+					m_panes.clear();
+					m_dirtyTerminals.clear();
+					rebuildTabs();
+					m_center->setEnabled(true);
+					m_center->show();
+					m_menuBar->setEnabled(true);
+					statusBar()->setEnabled(true);
+				}
 				m_overlay->hide();
 				for (auto& w : m_windows)
 					if (w)
+					{
+						w->setEnabled(true);
 						w->show();
+					}
 				reloadViews();
 				// Erstes Entsperren: Startzustand bzw. Vorgabe des Baums anwenden (vorher war der Baum leer).
 				if (m_firstUnlock)
@@ -4994,18 +5040,7 @@ void MainWindow::handleEvents(const QString& json)
 				// Neue bzw. leere Schlüsseldatenbank: Hinweise zum ersten Ziel (nach dem Aufbau des Baums). Die Erweiterungen
 				// kommen nach dem Entsperren erst danach zum Zug – sind die Hinweise offen, erst wenn sie geschlossen sind
 				// (nie eine Frage einer Erweiterung zugleich mit den Hinweisen).
-				QTimer::singleShot(500, this, [this] {
-					auto modules = [this] {
-						for (auto& h : m_modules.unlocked)
-							h();
-					};
-					// Erst nach dem Abbau der Hinweise: `destroyed` kommt, bevor deren Knöpfe gelöscht sind; ein Fenster, das
-					// eine Erweiterung hier öffnet, ließe sie sonst blass stehen.
-					if (QWidget* hints = showFirstHints())
-						connect(hints, &QObject::destroyed, this, [this, modules] { QTimer::singleShot(0, this, modules); });
-					else
-						modules();
-				});
+				QTimer::singleShot(500, this, &MainWindow::afterUnlock);
 				// Lizenz aus der Schlüsseldatenbank übernommen: Hinweis mit Neustart (gilt erst danach).
 				licenseNoticeAfterUnlock();
 				// Geteilte Zugangsdaten (z. B. aus früheren Duplikaten): Hinweis mit Verweis auf die Prüfroutine.
@@ -5037,7 +5072,7 @@ void MainWindow::handleEvents(const QString& json)
 			else if (t == QLatin1String("unlock_failed"))
 			{
 				if (!m_overlay->isVisible())
-					showUnlock(false);
+					showUnlock();
 				m_overlay->setBusy(false, e.value(QStringLiteral("reason")).toString());
 				// Die Fußzeile nennt den Zustand statt weiter „wird entsperrt …“ (#57).
 				statusBar()->showMessage(T(m_backend, "status.unlock.failed"));
@@ -5165,7 +5200,12 @@ void MainWindow::handleEvents(const QString& json)
 				rebuildTabs();
 			}
 			else if (t == QLatin1String("format_upgraded"))
-				m_bar->inform(T(m_backend, "kdbx.format41.text"), false, T(m_backend, "kdbx.format41.ok"));
+			{
+				if (m_trustImporting)
+					m_format41Waiting = true;
+				else
+					m_bar->inform(T(m_backend, "kdbx.format41.text"), false, T(m_backend, "kdbx.format41.ok"));
+			}
 			else if (t == QLatin1String("autosave_failed"))
 				statusBar()->showMessage(T(m_backend, "status.autosave.failed").arg(e.value(QStringLiteral("error")).toString()));
 			else if (t == QLatin1String("resumed"))
@@ -5278,6 +5318,19 @@ void MainWindow::stepTab(int step)
 
 bool MainWindow::eventFilter(QObject* o, QEvent* e)
 {
+	// Auch anwendungsweite Aktionen erreichen sonst das verdeckte Hauptfenster.
+	// Normale Tasteneingabe und der Dateidialog der Entsperrmaske bleiben verfügbar.
+	if (m_sessionProtected)
+	{
+		if (e->type() == QEvent::Shortcut)
+			return true;
+		if (e->type() == QEvent::ShortcutOverride)
+		{
+			e->accept();
+			return true;
+		}
+		return QMainWindow::eventFilter(o, e);
+	}
 	// Auswahl- und Zahlenfelder bekommen den Fokus nur per Klick oder Tab, nicht durch das Mausrad (sonst hätte das
 	// Feld beim ersten Rollen schon den Fokus und der Wert würde verstellt).
 	if (e->type() == QEvent::Polish && (qobject_cast<QComboBox*>(o) || qobject_cast<QAbstractSpinBox*>(o)))
@@ -5437,7 +5490,7 @@ void MainWindow::lockNow(bool alreadyLocked)
 {
 	if (!alreadyLocked)
 	{
-		// Ungespeichertes speichert der Kern vorher; gelingt das nicht, bleibt die Schlüsseldatenbank offen.
+		// Die Sperre gilt auch bei einem Speicherfehler.
 		const QString refused = m_backend->lock();
 		if (!refused.isEmpty())
 		{
@@ -5447,10 +5500,42 @@ void MainWindow::lockNow(bool alreadyLocked)
 			return;
 		}
 	}
+	if (m_backend->requiresUnlock())
+	{
+		m_sessionProtected = true;
+		m_center->setEnabled(false);
+		m_center->hide();
+		m_menuBar->setEnabled(false);
+		statusBar()->setEnabled(false);
+		statusBar()->clearMessage();
+		updateConnInfo();
+		// Dialoge und Menüs besitzen eigene native Fenster. Beim Schließen
+		// können weitere Fenster zerstört werden, deshalb schwache Referenzen.
+		QList<QPointer<QWidget>> windows;
+		for (auto* w : QApplication::topLevelWidgets())
+			if (w->isVisible() && (qobject_cast<QDialog*>(w) || w->windowType() == Qt::Popup || qobject_cast<QMenu*>(w)))
+				windows.append(QPointer<QWidget>(w));
+		for (const auto& w : windows)
+		{
+			if (!w)
+				continue;
+			if (auto* dialog = qobject_cast<QDialog*>(w.data()))
+				dialog->reject();
+			else
+				w->close();
+			if (w && w->isVisible())
+				w->hide();
+		}
+	}
+	for (auto* page : findChildren<TrustPage*>())
+		page->clearOnLock();
 	// Abgerissene Fenster zeigen Sitzungsbilder: ebenfalls verbergen.
 	for (auto& w : m_windows)
 		if (w)
+		{
+			w->setEnabled(false);
 			w->hide();
+		}
 	for (auto* ed : findChildren<PropertiesTab*>())
 		ed->wipeSecrets();
 	for (auto* st : findChildren<SnmpTab*>())
@@ -5459,7 +5544,7 @@ void MainWindow::lockNow(bool alreadyLocked)
 		tt->wipeSecrets();
 	reloadTree();
 	statusBar()->showMessage(T(m_backend, "status.locked"));
-	showUnlock(true);
+	showUnlock();
 }
 
 void MainWindow::showCredentialChoiceForScreenshot()
@@ -5974,6 +6059,40 @@ void MainWindow::closeWindowThen(QWidget* w, std::function<void()> then)
 		then();
 }
 
+/// Nach dem Entsperren der Reihe nach, nie zwei Fenster übereinander: Hinweise zum ersten Ziel, einmalige Übernahme
+/// bekannter Host keys und Zertifikate, dann die Erweiterungen.
+void MainWindow::afterUnlock()
+{
+	if (m_sessionProtected || !m_backend->isVaultOpen())
+		return;
+	if (QApplication::activeModalWidget())
+	{
+		QTimer::singleShot(300, this, &MainWindow::afterUnlock);
+		return;
+	}
+	auto modules = [this] {
+		m_trustImporting = true;
+		TrustPage::offerImport(this, [this](const char* k) { return T(m_backend, k); }, [this](const QJsonObject& c) { return edit(c); }, [this] {
+			m_trustImporting = false;
+			if (m_sessionProtected || !m_backend->isVaultOpen())
+				return;
+			if (m_format41Waiting)
+			{
+				m_format41Waiting = false;
+				m_bar->inform(T(m_backend, "kdbx.format41.text"), false, T(m_backend, "kdbx.format41.ok"));
+			}
+			for (auto& h : m_modules.unlocked)
+				h();
+		});
+	};
+	// Erst nach dem Abbau der Hinweise: `destroyed` kommt, bevor deren Knöpfe gelöscht sind; ein Fenster, das eine
+	// Erweiterung hier öffnet, ließe sie sonst blass stehen.
+	if (QWidget* hints = showFirstHints())
+		connect(hints, &QObject::destroyed, this, [this, modules] { QTimer::singleShot(0, this, modules); });
+	else
+		modules();
+}
+
 void MainWindow::askUnsaved()
 {
 	// Beenden aus der Taskleiste oder einem abgerissenen Fenster: das Popup muss zu sehen sein.
@@ -6019,6 +6138,12 @@ void MainWindow::askUnsaved()
 
 void MainWindow::closeEvent(QCloseEvent* e)
 {
+	if (m_backend->requiresUnlock() && m_backend->hasUnsavedChanges())
+	{
+		e->ignore();
+		showUnlock();
+		return;
+	}
 	// Ungespeicherte Änderungen (zum Beispiel ein Import) gehen sonst beim Beenden verloren: erst fragen. Das Popup
 	// antwortet später, deshalb bleibt das Fenster zunächst offen; askUnsaved() schließt es nach der Antwort.
 	if (!m_closeDecided && m_backend->hasUnsavedChanges())

@@ -15,6 +15,7 @@ use std::time::Duration;
 use rj_core::inherit::{resolve_credential, CredentialResolution, ResolvedCredential};
 use rj_core::model::{Node, WayCredential};
 use rj_core::{edit, Protocol, Secret};
+use rj_core::trust::TrustStore;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -107,8 +108,8 @@ pub fn classify_ps(e: &str) -> &'static str {
     }
 }
 
-fn check_ssh(spec: &JobSpec, known: rj_ssh::known_hosts::KnownHosts) -> Outcome {
-    match crate::overview::remote::ssh_open(spec, spec.port, known) {
+fn check_ssh(spec: &JobSpec, known: rj_ssh::known_hosts::KnownHosts, cancel: &AtomicBool) -> Outcome {
+    match crate::overview::remote::ssh_open_until(spec, spec.port, known, cancel) {
         Ok((rt, conn, note, _, _)) => {
             rt.block_on(conn.disconnect());
             ("ok", note.unwrap_or_default())
@@ -117,11 +118,13 @@ fn check_ssh(spec: &JobSpec, known: rj_ssh::known_hosts::KnownHosts) -> Outcome 
     }
 }
 
-fn check_rdp(spec: &JobSpec, worker_dir: &std::path::Path) -> Outcome {
+fn check_rdp(spec: &JobSpec, trust: &TrustStore, worker_dir: &std::path::Path, cancel: &AtomicBool) -> Outcome {
     use std::io::Write;
     let exe = worker_dir.join(if cfg!(windows) { "rj-worker-rdp.exe" } else { "rj-worker-rdp" });
     let password = String::from_utf8_lossy(&spec.credentials.password.0).into_owned();
-    let mut line = json!({ "host": spec.host, "port": spec.port, "username": spec.credentials.username, "domain": spec.credentials.domain, "password": password, "accept_key_errors": crate::keyerrors::accept() }).to_string().into_bytes();
+    let at = (spec.host.as_str(), spec.port);
+    let dir = crate::trust::RdpDir::create(trust, at, at);
+    let mut line = json!({ "host": spec.host, "port": spec.port, "username": spec.credentials.username, "domain": spec.credentials.domain, "password": password, "accept_key_errors": crate::keyerrors::accept(), "config_path": dir.as_ref().map(|d| d.path.clone()) }).to_string().into_bytes();
     drop(password);
     line.push(b'\n');
     let mut cmd = std::process::Command::new(&exe);
@@ -135,15 +138,19 @@ fn check_rdp(spec: &JobSpec, worker_dir: &std::path::Path) -> Outcome {
         Ok(c) => c,
         Err(e) => return ("fehler", format!("{} nicht startbar: {e}", exe.display())),
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&line);
-    }
-    zeroize::Zeroize::zeroize(&mut line);
-    let out = match child.wait_with_output() {
-        Ok(o) => o,
-        Err(e) => return ("fehler", e.to_string()),
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut input = child.stdin.take();
+    let mut output = child.stdout.take().expect("stdout");
+    let mut bytes = Vec::new();
+    let result = rj_core::check_io::watch(cancel, || { let _ = child.kill(); }, || {
+        if let Some(mut stdin) = input.take() {
+            let _ = stdin.write_all(&line);
+        }
+        zeroize::Zeroize::zeroize(&mut line);
+        std::io::Read::read_to_end(&mut output, &mut bytes)
+    });
+    if result.is_err() { let _ = child.kill(); }
+    if let Err(e) = result.and(child.wait()) { return ("fehler", e.to_string()); }
+    let text = String::from_utf8_lossy(&bytes);
     let Some(v) = text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()) else { return ("fehler", "Keine Antwort der RDP-Prüfung".into()) };
     let message = v["message"].as_str().unwrap_or_default().to_string();
     // Mit „Bei Schlüsselfehlern trotzdem fortfahren“ angenommenes Zertifikat (nur für diese Prüfung) melden.
@@ -165,10 +172,10 @@ fn check_rdp(spec: &JobSpec, worker_dir: &std::path::Path) -> Outcome {
     (state, message)
 }
 
-fn check_ps(spec: &JobSpec) -> Outcome {
+fn check_ps(spec: &JobSpec, cancel: &AtomicBool) -> Outcome {
     let transport = rj_core::model::PsrpTransport::effective(spec.transport.clone(), None);
     let t = rj_psrp::PsTarget { host: spec.host.clone(), username: spec.credentials.username.clone(), domain: spec.credentials.domain.clone(), transport };
-    match rj_psrp::PsSession::start(&t, &Secret::from_bytes(spec.credentials.password.0.clone())) {
+    match rj_psrp::PsSession::start_until(&t, &Secret::from_bytes(spec.credentials.password.0.clone()), Some(cancel)) {
         Ok(s) => {
             drop(s);
             ("ok", String::new())
@@ -180,9 +187,8 @@ fn check_ps(spec: &JobSpec) -> Outcome {
     }
 }
 
-fn check_proxmox(spec: &JobSpec) -> Outcome {
-    let key = format!("{}:{}", spec.host, spec.port);
-    let accepted = crate::hyper::known_proxmox_certs().get(&key).cloned();
+fn check_proxmox(spec: &JobSpec, trust: &TrustStore) -> Outcome {
+    let accepted = trust.certificate(rj_core::TrustKind::Hypervisor, &spec.host, spec.port);
     let unknown = Arc::new(AtomicBool::new(false));
     let flag = unknown.clone();
     let (h, port) = (spec.host.clone(), spec.port);
@@ -211,8 +217,8 @@ fn check_proxmox(spec: &JobSpec) -> Outcome {
     }
 }
 
-fn check_vnc(spec: &JobSpec) -> Outcome {
-    let known = rj_core::config::data_dir().map(|d| rj_vnc::client::KnownCerts::new(d.join("vnc_certs")));
+fn check_vnc(spec: &JobSpec, trust: &TrustStore) -> Outcome {
+    let known = Some(rj_vnc::client::KnownCerts::from_store(trust.clone()));
     let p = rj_vnc::client::VncParams {
         host: spec.host.clone(),
         port: spec.port,
@@ -252,18 +258,14 @@ fn check_vnc(spec: &JobSpec) -> Outcome {
     }
 }
 
-fn check_files(spec: &JobSpec, opts: rj_core::FilesOptions, known: rj_ssh::known_hosts::KnownHosts) -> Outcome {
-    crate::files::check_login(spec, opts, known)
-}
-
-fn check_one(spec: &JobSpec, files: Option<&rj_core::FilesOptions>, known: &rj_ssh::known_hosts::KnownHosts, worker_dir: &std::path::Path) -> Outcome {
+fn check_one(spec: &JobSpec, files: Option<&rj_core::FilesOptions>, known: &rj_ssh::known_hosts::KnownHosts, worker_dir: &std::path::Path, cancel: &AtomicBool) -> Outcome {
     match spec.protocol {
-        Protocol::Files => check_files(spec, files.cloned().unwrap_or_default(), known.clone()),
-        Protocol::Ssh => check_ssh(spec, known.clone()),
-        Protocol::Rdp => check_rdp(spec, worker_dir),
-        Protocol::Psrp | Protocol::Hyperv => check_ps(spec),
-        Protocol::Proxmox => check_proxmox(spec),
-        Protocol::Vnc => check_vnc(spec),
+        Protocol::Files => crate::files::check_login(spec, files.cloned().unwrap_or_default(), known.clone(), cancel),
+        Protocol::Ssh => check_ssh(spec, known.clone(), cancel),
+        Protocol::Rdp => check_rdp(spec, &known.store(), worker_dir, cancel),
+        Protocol::Psrp | Protocol::Hyperv => check_ps(spec, cancel),
+        Protocol::Proxmox => check_proxmox(spec, &known.store()),
+        Protocol::Vnc => check_vnc(spec, &known.store()),
         Protocol::Web => ("nicht prüfbar", "Web-Anmeldungen lassen sich nicht verlässlich prüfen".into()),
         Protocol::Telnet => ("nicht prüfbar", "Telnet-Anmeldungen werden nicht geprüft (unverschlüsselt)".into()),
         Protocol::Serial => ("nicht prüfbar", "Eine serielle Konsole hat keine Anmeldung, die sich prüfen ließe".into()),
@@ -290,7 +292,12 @@ fn run(groups: Vec<Group>, rows: Arc<Mutex<Vec<CheckRow>>>, done: Arc<AtomicUsiz
                     set("nicht geprüft", format!("Dieselben Zugangsdaten wurden bei {first} abgelehnt – kein weiterer Versuch (Kontosperre)"));
                 } else {
                     set("läuft", String::new());
-                    let (state, detail) = check_one(&w.spec, w.files.as_ref(), &known, &worker_dir);
+                    let check = || check_one(&w.spec, w.files.as_ref(), &known, &worker_dir, &cancel);
+                    let (state, detail) = match w.spec.protocol {
+                        Protocol::Files | Protocol::Proxmox | Protocol::Vnc => rj_core::check_io::with_sockets(&cancel, check),
+                        _ => check(),
+                    };
+                    let (state, detail) = if cancel.load(Ordering::Acquire) { ("abgebrochen", String::new()) } else { (state, detail) };
                     if stops_group(state) {
                         let name = rows.lock().unwrap_or_else(|e| e.into_inner())[w.row].name.clone();
                         stopped = Some(format!("„{name}“"));
@@ -478,6 +485,30 @@ impl App {
 mod tests {
     use super::*;
     use rj_ipc::CredentialPayload;
+
+    #[test]
+    fn lock_closes_pending_login_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        for protocol in [Protocol::Vnc, Protocol::Proxmox, Protocol::Files] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let spec = JobSpec {
+                protocol, host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(),
+                credentials: CredentialPayload { username: "test".into(), domain: None, password: rj_ipc::SecretBytes(vec![]), private_key: None },
+                transport: None, legacy: false,
+            };
+            let files = Some(rj_core::FilesOptions { scheme: rj_core::FilesScheme::Ftp, encryption: rj_core::FtpEncryption::Plain, ..Default::default() });
+            let groups = vec![Group { items: vec![Work { row: 0, spec, files }] }];
+            let rows = Arc::new(Mutex::new(vec![CheckRow {
+                target: Uuid::new_v4(), name: "test".into(), path: String::new(), way: String::new(), protocol: "Test",
+                user: String::new(), origin: String::new(), state: "wartet", detail: String::new(),
+            }]));
+            let peer = crate::certcheck::tests::observe_disconnect(listener, cancel.clone());
+            run(groups, rows.clone(), Default::default(), rj_ssh::known_hosts::KnownHosts::new(dir.path().join("kh")), dir.path().to_path_buf(), cancel);
+            assert!(peer.join().unwrap(), "Verbindung nach Sperre noch offen");
+            assert_eq!(rows.lock().unwrap()[0].state, "abgebrochen");
+        }
+    }
 
     #[test]
     fn errors_are_classified() {

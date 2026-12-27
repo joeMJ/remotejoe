@@ -3,13 +3,14 @@
 //! und die Antwort; Kennwort oder Schlüssel verlassen den Kern nie. Das Zertifikat wird über den Fingerabdruck
 //! geprüft (beim ersten Mal Rückfrage in der Oberfläche der Erweiterung, angenommene Abdrücke je `host:port`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
+use rj_core::trust::TrustStore;
+use rj_core::TrustKind;
 use rj_ipc::msg::CredentialPayload;
 use serde_json::{json, Value};
 
@@ -55,15 +56,8 @@ pub struct HttpSpec {
     pub port: u16,
     pub auth: HttpAuth,
     pub credentials: CredentialPayload,
-}
-
-/// Ablage der angenommenen Fingerabdrücke (`host:port` → SHA-256).
-fn known_path() -> Option<PathBuf> {
-    rj_core::config::data_dir().map(|d| d.join("https-zertifikate.json"))
-}
-
-pub fn known() -> BTreeMap<String, String> {
-    known_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    /// Angenommene Zertifikate.
+    pub trust: TrustStore,
 }
 
 /// Zuletzt vorgelegte, noch nicht angenommene Fingerabdrücke je `host:port` (nur diese lassen sich annehmen).
@@ -75,7 +69,7 @@ pub(crate) fn note_seen(host_port: &str, fp: &str) {
 
 /// Fingerabdruck für `host:port` annehmen (nach Bestätigung durch den Anwender). Nur der Abdruck, den der Server
 /// zuletzt über ein HTTPS-Ticket tatsächlich vorgelegt hat – eine Erweiterung kann keinen beliebigen festlegen.
-pub fn accept(host_port: &str, fingerprint: &str) -> Result<(), String> {
+pub fn accept(store: &TrustStore, host_port: &str, fingerprint: &str) -> Result<(), String> {
     let fp = fingerprint.trim().to_ascii_lowercase();
     let ok = fp.split(':').count() == 32 && fp.split(':').all(|b| b.len() == 2 && b.bytes().all(|c| c.is_ascii_hexdigit()));
     if !ok || host_port.trim().is_empty() {
@@ -85,11 +79,11 @@ pub fn accept(host_port: &str, fingerprint: &str) -> Result<(), String> {
     if seen.as_deref() != Some(fp.as_str()) {
         return Err("Dieser Fingerabdruck wurde vom Server nicht vorgelegt".into());
     }
-    let p = known_path().ok_or("Kein Datenordner")?;
-    let mut k = known();
-    k.insert(host_port.trim().to_string(), fp);
-    std::fs::create_dir_all(p.parent().unwrap_or(&p)).map_err(|e| e.to_string())?;
-    rj_core::fsutil::atomic_write_with_backup(&p, &serde_json::to_vec_pretty(&k).unwrap_or_default()).map_err(|e| e.to_string())
+    let (host, port) = rj_core::trust::split_host_port(host_port).ok_or("Ungültige Adresse")?;
+    if !store.accept_certificate(TrustKind::Https, &host, port, &fp) {
+        return Err("Die Schlüsseldatenbank ist gesperrt oder nur lesbar; das Zertifikat lässt sich nicht speichern.".into());
+    }
+    Ok(())
 }
 
 fn header_value(spec: &HttpSpec) -> Result<Option<(String, String)>, String> {
@@ -134,7 +128,7 @@ pub fn request(spec: &HttpSpec, a: &Value) -> Result<Value, String> {
     }
     let timeout = Duration::from_secs(a.get("timeout_secs").and_then(Value::as_u64).unwrap_or(30).clamp(1, 600));
     let key = format!("{}:{}", spec.host, spec.port);
-    let accepted = known().get(&key).cloned();
+    let accepted = spec.trust.certificate(TrustKind::Https, &spec.host, spec.port);
     let (body, ctype): (Vec<u8>, Option<&str>) = match (a.get("body"), a.get("body_text").and_then(Value::as_str)) {
         (Some(b), _) if !b.is_null() => (b.to_string().into_bytes(), Some("application/json")),
         (_, Some(t)) => (t.as_bytes().to_vec(), Some("text/plain")),
@@ -334,7 +328,7 @@ mod tests {
     use rj_ipc::msg::SecretBytes;
 
     fn spec(auth: HttpAuth) -> HttpSpec {
-        HttpSpec { host: "192.0.2.1".into(), port: 443, auth, credentials: CredentialPayload { username: "u".into(), domain: None, password: SecretBytes(b"geheim".to_vec()), private_key: None } }
+        HttpSpec { host: "192.0.2.1".into(), port: 443, auth, credentials: CredentialPayload { username: "u".into(), domain: None, password: SecretBytes(b"geheim".to_vec()), private_key: None }, trust: TrustStore::default() }
     }
 
     #[test]
@@ -370,8 +364,8 @@ mod tests {
 
     #[test]
     fn only_wellformed_and_presented_fingerprints_are_accepted() {
-        assert!(accept("h:1", "zz").is_err());
-        assert!(accept("", &vec!["ab"; 32].join(":")).is_err());
-        assert!(accept("192.0.2.9:443", &vec!["ab"; 32].join(":")).unwrap_err().contains("nicht vorgelegt"), "nicht vom Server vorgelegt");
+        assert!(accept(&TrustStore::with(Vec::new()), "h:1", "zz").is_err());
+        assert!(accept(&TrustStore::with(Vec::new()), "", &vec!["ab"; 32].join(":")).is_err());
+        assert!(accept(&TrustStore::with(Vec::new()), "192.0.2.9:443", &vec!["ab"; 32].join(":")).unwrap_err().contains("nicht vorgelegt"), "nicht vom Server vorgelegt");
     }
 }

@@ -142,7 +142,7 @@ mod tests {
         let a = edit::insert(&mut idx, root, Node::Target(a), None).unwrap();
         let b = edit::duplicate(&mut idx, a, " (Kopie)").unwrap();
         // Anmeldeobjekt: Eintrag steht unter dem Standardnamen, zählt aber nicht.
-        let l = Login { id: Uuid::new_v4(), name: "L".into(), folder: root, entry: CredentialRef { entry: e2, last_title: None } };
+        let l = Login { id: Uuid::new_v4(), name: "L".into(), folder: root, entry: CredentialRef { entry: e2, last_title: None }, kind: None };
         idx.logins.push(l.clone());
         for name in ["c", "d"] {
             let mut t = Target::new(name, Protocol::Ssh, "192.0.2.2");
@@ -166,7 +166,7 @@ mod tests {
         let mut idx = Index::default();
         let root = idx.root.id;
         let e = Uuid::new_v4();
-        idx.logins.push(Login { id: Uuid::new_v4(), name: "Switch CX".into(), folder: root, entry: CredentialRef { entry: e, last_title: None } });
+        idx.logins.push(Login { id: Uuid::new_v4(), name: "Switch CX".into(), folder: root, entry: CredentialRef { entry: e, last_title: None }, kind: None });
         let mut ids = Vec::new();
         for name in ["Standort A", "Standort B"] {
             let mut f = Folder::new(name);

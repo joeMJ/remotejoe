@@ -57,6 +57,8 @@ pub struct WebOptions {
     /// Ohne Fenster im Hauptprogramm laufen (Felderkennung): Unter Windows gibt es dann kein Elternfenster
     /// zum Einbetten, der Worker legt ein unsichtbares an.
     pub headless: bool,
+    /// Für dieses Profil angenommene Zertifikate aus der Schlüsseldatenbank.
+    pub trust: Vec<rj_core::TrustEntry>,
 }
 
 /// Geprüfte Adresse.
@@ -503,7 +505,42 @@ pub struct AcceptedCerts {
     pub hosts: BTreeMap<String, String>,
 }
 
+/// Angenommene Zertifikate dieser Sitzung: gefüllt aus dem Verbindungsauftrag, ergänzt um Angenommenes.
+static SESSION: std::sync::Mutex<AcceptedCerts> = std::sync::Mutex::new(AcceptedCerts { hosts: BTreeMap::new() });
+
 impl AcceptedCerts {
+    /// Zu Beginn der Sitzung: Einträge der Schlüsseldatenbank.
+    pub fn begin(trust: &[rj_core::TrustEntry]) {
+        *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Self::from_entries(trust);
+    }
+
+    /// Stand dieser Sitzung.
+    pub fn session() -> AcceptedCerts {
+        SESSION.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Zertifikat für die Sitzung merken; liefert die Meldung an das Hauptprogramm (JSON), das es speichert.
+    pub fn remember(key: &str, der: &[u8]) -> String {
+        SESSION.lock().unwrap_or_else(|e| e.into_inner()).accept(key, der);
+        serde_json::to_string(&Self::entry(key, &Self::fingerprint(der), None)).unwrap_or_default()
+    }
+
+    pub fn from_entries(trust: &[rj_core::TrustEntry]) -> AcceptedCerts {
+        // Einträge ohne Port (Port 0) stammen aus älteren Beständen und gelten je Rechner.
+        let key = |e: &rj_core::TrustEntry| if e.port == 0 { e.host.clone() } else { Self::key(&e.host, e.port) };
+        AcceptedCerts { hosts: trust.iter().map(|e| (key(e), e.fingerprint.to_ascii_uppercase())).collect() }
+    }
+
+    /// Eintrag der Schlüsseldatenbank zu einem Schlüssel aus [`AcceptedCerts::key`].
+    pub fn entry(key: &str, fingerprint: &str, profile: Option<&str>) -> rj_core::TrustEntry {
+        let bare = key.trim_start_matches('[').trim_end_matches(']');
+        let (host, port) = match rj_core::trust::split_host_port(key) {
+            Some(x) if key.starts_with('[') || key.matches(':').count() == 1 => x,
+            _ => (bare.to_string(), 443),
+        };
+        rj_core::TrustEntry { target: profile.map(str::to_string), ..rj_core::TrustEntry::new(rj_core::TrustKind::Web, &host, port, rj_core::trust::X509, &fingerprint.to_ascii_lowercase()) }
+    }
+
     pub fn path(profile: &Path) -> PathBuf {
         profile.join("zertifikate.json")
     }

@@ -1782,7 +1782,7 @@ QWidget* PropertiesTab::pageConnection()
 		for (QWidget* x : { static_cast<QWidget*>(m_psrp), static_cast<QWidget*>(m_psrpAuth), static_cast<QWidget*>(m_psrpPort), static_cast<QWidget*>(m_psrpVerify) })
 			f->setRowVisible(x, showPs);
 	}
-	// SNMP-Gerät: Feld entfernt (Geräte lassen sich im Kern nicht anlegen; Monitoring folgt über Check_MK).
+	// SNMP-Gerät: Feld entfernt (Geräte lassen sich im Kern nicht anlegen).
 	if (!target)
 	{
 		auto* a1 = new QPushButton(rjText(m_backend, "edit.apply") + QStringLiteral(" (") + rjText(m_backend, "edit.psrp") + QLatin1Char(')'), w);
@@ -3800,6 +3800,8 @@ UnlockOverlay::UnlockOverlay(RjBackend* backend, QWidget* parent)
 	connect(m_password, &QLineEdit::returnPressed, this, &UnlockOverlay::submit);
 	connect(m_password2, &QLineEdit::returnPressed, this, &UnlockOverlay::submit);
 	connect(m_cancel, &QPushButton::clicked, this, [this] {
+		if (m_backend->requiresUnlock())
+			return;
 		hide();
 		emit cancelled();
 	});
@@ -3856,6 +3858,7 @@ void UnlockOverlay::setMode(bool create)
 void UnlockOverlay::open(const QString& path, bool locked)
 {
 	m_locked = locked;
+	m_path->setReadOnly(locked);
 	setMode(false);
 	m_switch->setVisible(!locked);
 	if (!path.isEmpty())
@@ -3869,6 +3872,11 @@ void UnlockOverlay::open(const QString& path, bool locked)
 		m_hint->setText(rjText(m_backend, "unlock.hint.first"));
 		m_hint->show();
 	}
+	if (locked && m_backend->hasUnsavedChanges())
+	{
+		m_hint->setText(rjText(m_backend, "unlock.hint.unsaved"));
+		m_hint->show();
+	}
 	m_cancel->setVisible(!locked);
 	m_message->clear();
 	setBusy(false);
@@ -3880,7 +3888,13 @@ void UnlockOverlay::open(const QString& path, bool locked)
 
 void UnlockOverlay::openNew()
 {
+	if (m_backend->requiresUnlock())
+	{
+		open(m_backend->kdbxPath(), true);
+		return;
+	}
 	m_locked = false;
+	m_path->setReadOnly(false);
 	setMode(true);
 	m_switch->setVisible(true);
 	m_cancel->setVisible(true);
@@ -3956,7 +3970,7 @@ void UnlockOverlay::setBusy(bool busy, const QString& message)
 	m_ok->setEnabled(!busy);
 	m_password->setEnabled(!busy);
 	m_password2->setEnabled(!busy);
-	m_browse->setEnabled(!busy);
+	m_browse->setEnabled(!busy && !m_locked);
 	m_useKey->setEnabled(!busy);
 	m_keyFile->setEnabled(!busy);
 	m_browseKey->setEnabled(!busy);

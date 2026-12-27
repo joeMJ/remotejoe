@@ -1,12 +1,10 @@
 //! Hypervisoren im Baum: Gäste von Proxmox VE und Hyper-V, Aktionen und
 //! Konsole (Proxmox: VNC über den Websocket, Hyper-V: RDP auf den Gast).
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rj_core::{Protocol, Secret};
+use rj_core::{Protocol, Secret, TrustKind};
 use rj_ipc::{ConnectRequest, CredentialPayload, SecretBytes};
 use rj_core::inherit::{resolve_credential, CredentialResolution};
 use serde_json::json;
@@ -15,20 +13,6 @@ use uuid::Uuid;
 use crate::app::App;
 use crate::sessions::{ConnectSpec, UiEvent};
 use crate::workspace::SessionId;
-
-/// Angenommene Proxmox-Zertifikate (Host:Port → SHA-256-Fingerabdruck).
-fn known_path() -> Option<PathBuf> {
-    rj_core::config::data_dir().map(|d| d.join("proxmox-zertifikate.json"))
-}
-
-/// Angenommene Proxmox-Zertifikate (`host:port` → Fingerabdruck), auch für die Prüfung der Zugangsdaten.
-pub(crate) fn known_proxmox_certs() -> BTreeMap<String, String> {
-    known()
-}
-
-fn known() -> BTreeMap<String, String> {
-    known_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
 
 /// Proxmox-Anmeldung aus dem Zugangsdatensatz: `benutzer@realm!token` ⇒
 /// API-Token (Kennwort = Geheimnis), sonst Ticket mit Kennwort (Realm
@@ -64,6 +48,7 @@ struct Ctx {
     name: String,
     creds: CredentialPayload,
     transport: Option<rj_core::PsrpTransport>,
+    trust: rj_core::trust::TrustStore,
 }
 
 impl App {
@@ -87,7 +72,7 @@ impl App {
             let creds = self.credential_payload(&r, view.protocol)?;
             let transport = rj_core::inherit::resolve_psrp_transport(&self.index, target).ok().flatten();
             t = view;
-            return Ok(Ctx { protocol: t.protocol, host: t.host.clone(), port: t.effective_port(), name: t.name.clone(), creds, transport });
+            return Ok(Ctx { protocol: t.protocol, host: t.host.clone(), port: t.effective_port(), name: t.name.clone(), creds, transport, trust: self.trust_ref() });
         }
         let r = match resolve_credential(&self.index, target).map_err(|e| e.to_string())? {
             CredentialResolution::Found(r) => r,
@@ -97,14 +82,14 @@ impl App {
         };
         let creds = self.credential_payload(&r, t.protocol)?;
         let transport = rj_core::inherit::resolve_psrp_transport(&self.index, target).ok().flatten();
-        Ok(Ctx { protocol: t.protocol, host: t.host.clone(), port: t.effective_port(), name: t.name.clone(), creds, transport })
+        Ok(Ctx { protocol: t.protocol, host: t.host.clone(), port: t.effective_port(), name: t.name.clone(), creds, transport, trust: self.trust_ref() })
     }
 
     /// Fehler eines Proxmox-Aufrufs; bei unbekanntem Zertifikat eine Rückfrage.
     fn proxmox_error(c: &Ctx, e: rj_proxmox::ProxmoxError, seen: &Arc<Mutex<Option<String>>>) -> String {
         if let Some(fp) = seen.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let key = format!("{}:{}", c.host, c.port);
-            let old = known().get(&key).cloned();
+            let old = c.trust.certificate(TrustKind::Hypervisor, &c.host, c.port);
             if old.as_deref() != Some(fp.as_str()) {
                 return json!({ "certificate": { "host": key, "fingerprint": fp, "old": old } }).to_string();
             }
@@ -114,11 +99,7 @@ impl App {
 
     /// Fingerabdruck eines Proxmox-Hosts annehmen.
     pub fn accept_proxmox_certificate(&self, host: &str, fingerprint: &str) -> bool {
-        let Some(p) = known_path() else { return false };
-        let mut k = known();
-        k.insert(host.to_string(), fingerprint.to_string());
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-        rj_core::fsutil::atomic_write_with_backup(&p, &serde_json::to_vec_pretty(&k).unwrap_or_default()).is_ok()
+        rj_core::trust::split_host_port(host).is_some_and(|(h, p)| self.trust_ref().accept_certificate(TrustKind::Hypervisor, &h, p, fingerprint))
     }
 
     /// Gäste eines Hypervisors: `{"guests":[{id,name,state,detail,console}]}`,
@@ -273,8 +254,7 @@ impl App {
 
 /// Proxmox-Client mit Prüfung des Fingerabdrucks (läuft im Hintergrund).
 fn proxmox_client(c: &Ctx, seen: Arc<Mutex<Option<String>>>, timeout: Duration) -> Result<rj_proxmox::Client, String> {
-    let key = format!("{}:{}", c.host, c.port);
-    let accepted = known().get(&key).cloned();
+    let accepted = c.trust.certificate(TrustKind::Hypervisor, &c.host, c.port);
     let (host, port) = (c.host.clone(), c.port);
     let check: rj_proxmox::CertCheck = Arc::new(move |fp: &str| {
         *seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp.to_string());

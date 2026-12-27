@@ -3,7 +3,7 @@
 //! [`Session::set_log`] gemeldet (Kennwörter nie), damit die Karte ihn im Protokoll zeigt.
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -178,7 +178,7 @@ impl Session {
         let where_ = format!("{}:{}", o.host, o.port);
         log(LogKind::Status, &format!("Verbinde mit {where_} …"));
         let addr = (o.host.as_str(), o.port).to_socket_addrs().map_err(|e| FilesError::Connect(where_.clone(), e.to_string()))?.next().ok_or_else(|| FilesError::Connect(where_.clone(), "Adresse nicht auflösbar".into()))?;
-        let tcp = TcpStream::connect_timeout(&addr, o.timeout).map_err(|e| FilesError::Connect(where_.clone(), e.to_string()))?;
+        let tcp = rj_core::check_io::connect_timeout(&addr, o.timeout).map_err(|e| FilesError::Connect(where_.clone(), e.to_string()))?;
         tcp.set_read_timeout(Some(o.timeout))?;
         tcp.set_write_timeout(Some(o.timeout))?;
         // Frist für eingehende Datenverbindungen im Aktiv-Modus; der Modus selbst wird nach der Anmeldung gesetzt.
@@ -211,6 +211,13 @@ impl Session {
             };
             secure = true;
             log(LogKind::Status, "TLS-Verbindung hergestellt");
+        }
+        // Bei einer Prüfung auch die passive Datenverbindung des Verzeichnisabrufs beenden.
+        if rj_core::check_io::in_check() {
+            let timeout = o.timeout;
+            s = s.passive_stream_builder(move |addr| {
+                rj_core::check_io::connect_timeout(&addr, timeout).map_err(FtpError::ConnectionError)
+            });
         }
         let anonymous = o.user.trim().is_empty();
         let (user, pass) = if anonymous { ("anonymous", "anonymous@") } else { (o.user.as_str(), o.password.as_str()) };

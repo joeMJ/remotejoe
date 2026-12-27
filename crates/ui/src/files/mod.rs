@@ -719,7 +719,7 @@ pub fn clean_view_dir() {
 }
 
 /// Zugangsdaten-Prüfung („Ziele prüfen“): Anmeldung und das Startverzeichnis lesen.
-pub fn check_login(spec: &crate::patch::JobSpec, opts: rj_core::FilesOptions, known: KnownHosts) -> (&'static str, String) {
+pub fn check_login(spec: &crate::patch::JobSpec, opts: rj_core::FilesOptions, known: KnownHosts, cancel: &AtomicBool) -> (&'static str, String) {
     let ep = Endpoint {
         host: spec.host.clone(),
         port: spec.port,
@@ -734,7 +734,8 @@ pub fn check_login(spec: &crate::patch::JobSpec, opts: rj_core::FilesOptions, kn
     let sh = Shared::new();
     // Prüfung ohne Rückfragen: unbekannte Schlüssel und Zertifikate werden nicht angenommen.
     sh.closing.store(true, Ordering::Relaxed);
-    match Conn::open(&ep, &sh, &known) {
+    // Rückfragen unterdrücken und den tatsächlichen Abbruch getrennt behandeln.
+    match Conn::open_until(&ep, &sh, &known, cancel) {
         Ok(mut c) => {
             let r = c.home().and_then(|h| c.list(&h).map(|l| (h, l.len())));
             c.close();

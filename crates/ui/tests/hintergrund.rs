@@ -255,8 +255,6 @@ fn wake_reconnects_dropped_session_tunnel_first() {
             return;
         }
     };
-    let kh = rj_ssh::known_hosts::KnownHosts::default_location().unwrap();
-    kh.remember_openssh("127.0.0.1", sshd.port, &sshd.host_key_pub()).unwrap();
     let (vault, entry) = vault_with(dir, rj_testkit::sshd::USER, rj_testkit::sshd::PASSWORD);
     // Ziel: derselbe sshd, erreicht über einen SSH-Tunnel mit ihm als Sprungserver.
     let mut idx = Index::default();
@@ -272,6 +270,7 @@ fn wake_reconnects_dropped_session_tunnel_first() {
     idx.root.children.push(Node::Folder(f));
     let mut app = App::new(false);
     app.index = idx;
+    app.index.trusted.push(rj_ui::testing::trusted_ssh(sshd.port, &sshd.host_key_pub()));
     app.vault = Some(vault);
     app.sessions = Manager::new(workers(), Reconnect { auto: false, max: Duration::from_secs(60) });
 

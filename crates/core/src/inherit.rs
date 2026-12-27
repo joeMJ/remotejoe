@@ -258,7 +258,7 @@ pub fn convert_entries_to_logins(index: &mut Index, is_own: &dyn Fn(Uuid) -> boo
     for (node, folder, r) in &found {
         let lid = *map.entry(r.entry).or_insert_with(|| {
             let name = title_of(r.entry).or_else(|| r.last_title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Anmeldung".into());
-            let l = Login { id: Uuid::new_v4(), name, folder: *folder, entry: r.clone() };
+            let l = Login { id: Uuid::new_v4(), name, folder: *folder, entry: r.clone(), kind: None };
             let id = l.id;
             index.logins.push(l);
             id
@@ -585,7 +585,7 @@ mod tests {
     fn login_object_is_used_by_folder_and_survives_deletion_as_entry() {
         let mut f = fixture();
         let entry = Uuid::new_v4();
-        let login = Login { id: Uuid::new_v4(), name: "Domänenadmin".into(), folder: f.folder, entry: cref(entry, "Domänenadmin") };
+        let login = Login { id: Uuid::new_v4(), name: "Domänenadmin".into(), folder: f.folder, entry: cref(entry, "Domänenadmin"), kind: None };
         let lid = login.id;
         f.index.logins.push(login);
         assert!(set_credential_mode(&mut f.index, f.folder, CredentialMode::Login(lid)));

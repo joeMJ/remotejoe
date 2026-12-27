@@ -125,6 +125,9 @@ impl CliService {
 
     /// Beim Sperren: alle Scheine verwerfen.
     pub fn clear(&self) {
+        for flag in lock(&self.aborts).values() {
+            flag.store(true, Ordering::SeqCst);
+        }
         lock(&self.tickets).clear();
     }
 
@@ -289,7 +292,7 @@ impl CliService {
         let (result, back) = match taken {
             Ticket::Cli { spec, known, cred, einmal } => {
                 let r = crate::hostkeys::einmal(einmal.as_deref(), || match rj_files::Scheme::parse(protocol) {
-                    Some(scheme) => ftp_op(&spec, scheme, op, path, depth, remote, &local),
+                    Some(scheme) => ftp_op(&spec, &known.store(), scheme, op, path, depth, remote, &local),
                     None if protocol.eq_ignore_ascii_case("sftp") => crate::overview::remote::ssh_open(&spec, spec.port, known.clone()).and_then(|(rt, conn, _, _, _)| {
                         let r = sftp_on(&rt, &conn);
                         rt.block_on(conn.disconnect());
@@ -562,9 +565,9 @@ fn snmp_json(values: Vec<(String, rj_snmp::Val)>) -> Value {
 
 /// FTP/FTPS mit den Zugangsdaten eines Scheins. Unbekanntes oder geändertes Zertifikat: Fehler mit
 /// `{"certificate":{"host","fingerprint","old"}}` wie bei HTTPS, annehmbar über `https_accept_certificate`.
-fn ftp_op(spec: &JobSpec, scheme: rj_files::Scheme, op: &str, path: &str, depth: u32, remote: &str, local: &std::path::Path) -> Result<Value, String> {
+fn ftp_op(spec: &JobSpec, trust: &rj_core::trust::TrustStore, scheme: rj_files::Scheme, op: &str, path: &str, depth: u32, remote: &str, local: &std::path::Path) -> Result<Value, String> {
     let key = format!("{}:{}", spec.host, spec.port);
-    let accepted = crate::https_ticket::known().get(&key).cloned();
+    let accepted = trust.certificate(rj_core::TrustKind::Https, &spec.host, spec.port);
     let password = String::from_utf8_lossy(&spec.credentials.password.0).into_owned();
     let acc = rj_files::Account { scheme, host: &spec.host, port: spec.port, user: &spec.credentials.username, password: &password, accepted: accepted.clone(), accept_once: crate::keyerrors::accept(), timeout: Duration::from_secs(30) };
     let r = match op {

@@ -27,6 +27,26 @@ impl Sshd {
         Self::start_with(&[])
     }
 
+    /// Als gewöhnlicher Benutzer, ohne Root-Rechte: für Prüfungen des Host-Schlüssels. Jede Anmeldung wird abgelehnt.
+    pub fn start_without_login() -> Result<Sshd, Skip> {
+        if !have_program("/usr/sbin/sshd") {
+            return Err(Skip("/usr/sbin/sshd fehlt".into()));
+        }
+        let dir = tempfile::Builder::new().prefix("rj-sshd").tempdir().map_err(|e| Skip(e.to_string()))?;
+        let host_key = dir.path().join("host_ed25519");
+        keygen(&host_key, "ed25519")?;
+        let port = free_port();
+        let config = dir.path().join("sshd_config");
+        let cfg = format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile none\nStrictModes no\nUsePAM no\nPasswordAuthentication yes\nLogLevel ERROR\n", host_key.display());
+        fs::write(&config, cfg).map_err(|e| Skip(e.to_string()))?;
+        let child = Command::new("/usr/sbin/sshd").arg("-D").arg("-f").arg(&config).stdin(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| Skip(format!("sshd: {e}")))?;
+        let s = Sshd { port, dir, child: Some(child), config };
+        if !wait_for_port(port, Duration::from_secs(10)) {
+            return Err(Skip("sshd nimmt keine Verbindungen an".into()));
+        }
+        Ok(s)
+    }
+
     /// Wie [`Sshd::start`] mit zusätzlichen Konfigurationszeilen.
     pub fn start_with(extra: &[&str]) -> Result<Sshd, Skip> {
         if !have_program("/usr/sbin/sshd") {

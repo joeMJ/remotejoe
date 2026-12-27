@@ -196,7 +196,6 @@ struct CertAsk {
     deferral: ICoreWebView2Deferral,
     host: String,
     der: Vec<u8>,
-    profile: PathBuf,
 }
 
 #[derive(Clone)]
@@ -359,6 +358,7 @@ impl Worker {
         let base = rj_core::config::data_dir().ok_or("kein Datenverzeichnis")?;
         let key = opts.profile.clone().unwrap_or_else(|| format!("{}-{}", url.host, url.port));
         let profile = profile_dir(&base, &key);
+        AcceptedCerts::begin(&opts.trust);
         std::fs::create_dir_all(&profile).map_err(|e| format!("Profil: {e}"))?;
         // Zuletzt benutzt festhalten und den Zwischenspeicher auf die eingestellte Grenze bringen.
         rj_web::cache::touch(&profile);
@@ -428,7 +428,7 @@ impl Worker {
         };
         *self.0.ctx.borrow_mut() = Some(ctx);
         self.apply_scale(&view);
-        self.connect_events(&view, &profile, ignore);
+        self.connect_events(&view, ignore);
         Self::navigate_fresh(&view, &url);
         *self.0.view.borrow_mut() = Some(view);
         self.send(FromWorker::State(SessionState::Connected));
@@ -499,7 +499,7 @@ impl Worker {
         }
     }
 
-    fn connect_events(&self, view: &WebView, profile: &Path, ignore_cert: bool) {
+    fn connect_events(&self, view: &WebView, ignore_cert: bool) {
         let ctl = view.controller();
         let core = view.webview();
         // Einstellungen: keine Entwicklerwerkzeuge, keine Angebote zum Speichern von Kennwörtern oder Formulardaten im Profil
@@ -664,18 +664,17 @@ impl Worker {
         }));
         unsafe { let _ = ctl.add_MoveFocusRequested(&h, &mut tok); };
 
-        self.connect_certificates(view, profile, ignore_cert);
+        self.connect_certificates(view, ignore_cert);
         self.connect_downloads(view);
     }
 
     /// Zertifikatsfehler: gültig oder bekannt: durchlassen; sonst Rückruf anhalten und den Nutzer fragen.
-    fn connect_certificates(&self, view: &WebView, profile: &Path, ignore: bool) {
+    fn connect_certificates(&self, view: &WebView, ignore: bool) {
         let Ok(w14) = view.webview().cast::<ICoreWebView2_14>() else {
             self.send(FromWorker::Log("Zertifikatsfragen nicht verfügbar (WebView2-Laufzeit zu alt)".into()));
             return;
         };
         let me = self.clone();
-        let profile = profile.to_path_buf();
         let h = ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let always = COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW;
@@ -695,7 +694,7 @@ impl Worker {
             let (host, port) = check_url(&uri).map(|u| (u.host, u.port)).unwrap_or_default();
             let key = AcceptedCerts::key(&host, port);
             let der = unsafe { args.ServerCertificate() }.ok().and_then(|c| certificate_der(&c)).unwrap_or_default();
-            let known = AcceptedCerts::load(&profile);
+            let known = AcceptedCerts::session();
             match known.decide(&key, &der, &[web_error_text(status)]) {
                 CertDecision::Valid | CertDecision::Accepted => unsafe {
                     let _ = args.SetAction(always);
@@ -709,7 +708,7 @@ impl Worker {
                     };
                     let id = me.0.next_ask.get().wrapping_add(1).max(1);
                     me.0.next_ask.set(id);
-                    me.0.asks.borrow_mut().insert(id, CertAsk { args: args.clone(), deferral, host: key, der, profile: profile.clone() });
+                    me.0.asks.borrow_mut().insert(id, CertAsk { args: args.clone(), deferral, host: key, der });
                     let info = rj_ipc::msg::SecurityInfo { kind: "certificate".into(), host, port, key_type: "X.509".into(), fingerprint, previous };
                     me.send(FromWorker::Question { id, text, detail, info });
                 }
@@ -725,9 +724,7 @@ impl Worker {
     fn answer(&self, id: u32, accept: bool, remember: bool) {
         let Some(a) = self.0.asks.borrow_mut().remove(&id) else { return };
         if accept && remember {
-            let mut known = AcceptedCerts::load(&a.profile);
-            known.accept(&a.host, &a.der);
-            let _ = known.save(&a.profile);
+            self.send(FromWorker::Trust(AcceptedCerts::remember(&a.host, &a.der)));
         }
         unsafe {
             let _ = a.args.SetAction(if accept { COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW } else { COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL });

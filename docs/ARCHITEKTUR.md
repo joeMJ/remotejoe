@@ -173,10 +173,13 @@ einen neuen Worker); der Hauptprozess verarbeitet keine Terminalbytes des Ziels 
 
 ## Sperren, Leerlauf und Standby
 
-- Sperren (von Hand oder nach Leerlauf, Vorgabe aus): Tresor, Import-Plan und Verlauf werden
-  verworfen, die Zugangsdaten der Sitzungen überschrieben; Sitzungen bleiben verbunden
-  (Option: trennen), Neuverbinden wartet auf das Entsperren. Das Hauptprogramm verwendet eine
-  Speicherverwaltung, die jeden freigegebenen Block mit Nullen überschreibt.
+- Beim manuellen und automatischen Sperren beendet der Kern die Sitzungsprozesse und
+  verwirft vorgemerkte Neuverbindungen. Die Tab-Zuordnung bleibt für manuelles Neuverbinden erhalten.
+  Bei erfolgreichem Speichern wird der Tresor verworfen. Bei Schreibfehlern hält die Anwendung
+  Tresor, Index und ursprüngliche Anmeldefaktoren im Arbeitsspeicher getrennt vom aktiven Zustand,
+  bis die erneute Anmeldung gelingt. Ein Prozessabbruch kann ungespeicherte Änderungen vernichten.
+- Bekannte Ausnahme bei laufenden Aktualisierungsprüfungen und Installationen auf Zielrechnern.
+  Sie können während der Sperre weiterlaufen und ihre bestehende Verbindung behalten.
 - Patchday: Jede Aufgabe übernimmt ihre Zugangsdaten beim Start; im Speicher des Laufs bleibt
   keine Kopie. Sperren löscht noch nicht übernommene Kopien; braucht eine Aufgabe die
   Zugangsdaten erneut (zweiter Versuch) oder startet sie später, werden sie erst nach dem
@@ -184,8 +187,8 @@ einen neuen Worker); der Hauptprozess verarbeitet keine Terminalbytes des Ziels 
 - Leerlauf zählt mit der monotonen Uhr; Standby zählt nicht. Aufwachen wird über logind
   (D-Bus `PrepareForSleep`), unter Windows über `WM_POWERBROADCAST` und als Rückfall über einen
   Sprung der Systemuhr erkannt. Danach wird nie gesperrt; zwei Minuten lang werden abgebrochene
-  Sitzungen sofort neu verbunden, Sitzungen über einen Tunnel erst nach dem Neuaufbau des
-  Tunnels. Proxmox-Konsolen werden beim Neuverbinden neu geöffnet (neues Ticket, neue Brücke;
+  Sitzungen sofort neu verbunden, sofern sie nicht durch die Sperre getrennt wurden.
+  Bei Sitzungen über einen Tunnel wird zuerst der Tunnel neu aufgebaut. Proxmox-Konsolen werden beim Neuverbinden neu geöffnet (neues Ticket, neue Brücke;
   die alte Brücke schließt Websocket und Client-Verbindung).
 
 ## Web-Sitzungen ohne eigenes Fenster

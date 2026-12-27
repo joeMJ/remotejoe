@@ -683,6 +683,8 @@ impl History {
         let (label, json) = self.stack.pop()?;
         let mut before: Index = serde_json::from_slice(&json).ok()?;
         before.revision = current.revision;
+        // Angenommene Host keys und Zertifikate gehören zu keinem Schritt des Anwenders im Baum.
+        before.trusted = std::mem::take(&mut current.trusted);
         *current = before;
         Some(label)
     }
@@ -774,7 +776,7 @@ mod tests {
     }
 
     fn add_login(idx: &mut Index, name: &str, folder: Uuid) -> Uuid {
-        let l = crate::model::Login { id: Uuid::new_v4(), name: name.into(), folder, entry: cref() };
+        let l = crate::model::Login { id: Uuid::new_v4(), name: name.into(), folder, entry: cref(), kind: None };
         let id = l.id;
         idx.logins.push(l);
         id
@@ -1075,6 +1077,8 @@ pub fn keep_core_settings_index(old: &Index, new: &mut Index) {
     collect(&old.root, &mut map);
     apply(&mut new.root, &map);
     keep_macro_fields(old, new);
+    // Was als vertrauenswürdig gilt, ändert eine Erweiterung nur über die Aufrufe dafür.
+    new.trusted = old.trusted.clone();
 }
 
 /// Neuere Felder der Makros und ihrer Weitergabe beibehalten, wenn eine ältere Erweiterung den Bestand

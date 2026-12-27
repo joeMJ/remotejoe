@@ -38,7 +38,7 @@ fn credential_copy_returns_effective_values_and_reports_problems() {
             ..Default::default()
         })
         .unwrap();
-    let login = Login { id: uuid::Uuid::new_v4(), name: "Switch-Admin".into(), folder: fid, entry: CredentialRef { entry: lentry, last_title: Some("Switch-Admin".into()) } };
+    let login = Login { id: uuid::Uuid::new_v4(), name: "Switch-Admin".into(), folder: fid, entry: CredentialRef { entry: lentry, last_title: Some("Switch-Admin".into()) }, kind: None };
     let lid = login.id;
     idx.logins.push(login);
     idx.root.children.push(Node::Folder(mit));

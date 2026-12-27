@@ -11,6 +11,7 @@ publish.workspace = true
 name = "rj_files"
 
 [dependencies]
+remotejoe-core = { path = "../core" }
 suppaftp = { version = "13", default-features = false, features = ["rustls-aws-lc-rs"] }
 thiserror.workspace = true
 serde.workspace = true

@@ -91,15 +91,23 @@ pub struct Workspace {
     pub windows: Vec<Window>,
     pub tabs: Vec<Tab>,
     next: u64,
+    // Die Oberfläche darf Tabs während der Sperre nicht umordnen.
+    // Das Aufräumen beendeter Sitzungen bleibt möglich.
+    #[serde(skip)]
+    frozen: bool,
 }
 
 impl Default for Workspace {
     fn default() -> Self {
-        Workspace { windows: vec![Window { id: 0, tabs: Vec::new(), active: None }], tabs: Vec::new(), next: 1 }
+        Workspace { windows: vec![Window { id: 0, tabs: Vec::new(), active: None }], tabs: Vec::new(), next: 1, frozen: false }
     }
 }
 
 impl Workspace {
+    pub(crate) fn freeze(&mut self, frozen: bool) {
+        self.frozen = frozen;
+    }
+
     fn id(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -132,6 +140,9 @@ impl Workspace {
 
     /// Sitzung in einen vorhandenen Tab kacheln (verlässt ihren bisherigen Tab).
     pub fn tile(&mut self, s: SessionId, into: TabId) -> bool {
+        if self.frozen {
+            return false;
+        }
         if self.tab(into).is_none() || self.tab(into).is_some_and(|t| t.sessions.contains(&s)) {
             return false;
         }
@@ -145,6 +156,9 @@ impl Workspace {
     }
 
     pub fn set_arrangement(&mut self, tab: TabId, a: Arrangement) -> bool {
+        if self.frozen {
+            return false;
+        }
         match self.tab_mut(tab) {
             Some(t) => {
                 t.arrangement = a;
@@ -156,6 +170,9 @@ impl Workspace {
     }
 
     pub fn set_ratios(&mut self, tab: TabId, ratios: Vec<f32>) -> bool {
+        if self.frozen {
+            return false;
+        }
         match self.tab_mut(tab) {
             Some(t) if ratios.iter().all(|r| (0.0..=1.0).contains(r)) => {
                 t.arrangement = Arrangement::Free;
@@ -205,6 +222,9 @@ impl Workspace {
 
     /// Tab in ein eigenes Fenster verschieben.
     pub fn detach(&mut self, tab: TabId) -> Option<WindowId> {
+        if self.frozen {
+            return None;
+        }
         let wi = self.window_of(tab)?;
         if self.windows[wi].tabs.len() == 1 && wi != 0 {
             return Some(self.windows[wi].id);
@@ -220,6 +240,9 @@ impl Workspace {
 
     /// Tab zurück ins Hauptfenster.
     pub fn attach(&mut self, tab: TabId) -> bool {
+        if self.frozen {
+            return false;
+        }
         let Some(wi) = self.window_of(tab) else { return false };
         if wi == 0 {
             return false;
@@ -243,6 +266,9 @@ impl Workspace {
     }
 
     pub fn activate(&mut self, tab: TabId) {
+        if self.frozen {
+            return;
+        }
         if let Some(wi) = self.window_of(tab) {
             self.windows[wi].active = Some(tab);
         }

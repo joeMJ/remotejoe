@@ -297,6 +297,12 @@ impl Vault {
         }
     }
 
+    /// Prüft bei einem fehlgeschlagenen Schreibversuch beide ursprünglichen Faktoren.
+    /// Secret vergleicht den Inhalt in konstanter Zeit. Die Datei kann inzwischen fehlen.
+    pub fn matches_master_key(&self, candidate: &MasterKey) -> bool {
+        (self.key.password == candidate.password) & (self.key.key_file == candidate.key_file)
+    }
+
     /// Öffnet eine vorhandene KDBX.
     pub fn open(path: &Path, key: MasterKey, storage: IndexStorage) -> Result<Vault, VaultError> {
         let bytes = fs::read(path)?;
@@ -799,22 +805,41 @@ impl Vault {
             let theirs_sha = theirs.as_ref().map(|t| t.1);
             let theirs_changed = theirs_sha != self.base_index_sha;
             if theirs_changed {
-                let (their_idx, _) = theirs.expect("geändert heißt vorhanden");
-                if self.index_dirty {
+                let (mut their_idx, _) = theirs.expect("geändert heißt vorhanden");
+                // Angenommene Host keys und Zertifikate eintragsweise zusammenführen; sie allein sind nie ein Konflikt.
+                let base = self.clean_index.clone().unwrap_or_default();
+                let trusted = rj_core::trust::merge(&base.trusted, &self.index.index.trusted, &their_idx.index.trusted);
+                let same = |a: &Index, b: &Index| {
+                    let plain = |i: &Index| Index { trusted: Vec::new(), revision: 0, ..i.clone() };
+                    plain(a) == plain(b)
+                };
+                if self.index_dirty && !their_idx.read_only && same(&self.index.index, &base) {
+                    // Eigene Änderungen nur dort: fremde Fassung mit der zusammengeführten Liste.
+                    self.index_dirty = trusted != their_idx.index.trusted;
+                    their_idx.index.trusted = trusted;
+                    self.index = their_idx;
+                } else if self.index_dirty && same(&their_idx.index, &base) {
+                    // Fremde Änderungen nur dort: eigene Fassung mit der zusammengeführten Liste.
+                    self.index.index.revision = self.index.index.revision.max(their_idx.index.revision);
+                    self.index.index.trusted = trusted;
+                } else if self.index_dirty {
                     let mine_rev = self.index.index.revision;
                     let their_rev = their_idx.index.revision;
                     match choice {
                         None => return Err(VaultError::Conflict { mine: mine_rev, theirs: their_rev }),
                         Some(ConflictChoice::KeepMine) => {
+                            self.index.index.trusted = trusted;
                             self.index.index.revision = mine_rev.max(their_rev);
                         }
                         Some(ConflictChoice::KeepBoth) => {
+                            self.index.index.trusted = trusted;
                             self.index.index.revision = mine_rev.max(their_rev);
                             backup_theirs = Some(their_idx.index);
                         }
                         Some(ConflictChoice::LoadTheirs) => {
+                            self.index_dirty = trusted != their_idx.index.trusted;
+                            their_idx.index.trusted = trusted;
                             self.index = their_idx;
-                            self.index_dirty = false;
                         }
                     }
                 } else {

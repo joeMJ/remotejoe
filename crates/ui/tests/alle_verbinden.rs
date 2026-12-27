@@ -22,8 +22,6 @@ fn connect_all_ten_targets_staggered() {
     std::env::set_var("XDG_DATA_HOME", dir.path().join("data"));
     std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
     // Host-Schlüssel des Test-sshd vorab bekannt machen.
-    let kh = rj_ssh::known_hosts::KnownHosts::default_location().unwrap();
-    kh.remember_openssh("127.0.0.1", sshd.port, &sshd.host_key_pub()).unwrap();
 
     let mut vault = Vault::create(&dir.path().join("t.kdbx"), MasterKey::password("pw"), KdfChoice::Weak, rj_core::config::IndexStorage::KdbxCustomData);
     let entry = vault
@@ -52,6 +50,7 @@ fn connect_all_ten_targets_staggered() {
 
     let mut app = App::new(false);
     app.index = idx;
+    app.index.trusted.push(rj_ui::testing::trusted_ssh(sshd.port, &sshd.host_key_pub()));
     app.vault = Some(vault);
     let workers = rj_testkit::worker_dir();
     app.sessions = Manager::new(workers, Reconnect { auto: false, max: Duration::from_secs(60) });

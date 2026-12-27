@@ -167,6 +167,9 @@ pub enum FromWorker {
     Term(TermMsg),
     /// Mauszeiger der Gegenstelle (RDP, VNC).
     Pointer(PointerShape),
+    /// Nach Zustimmung zu merkender Host key bzw. Zertifikat (JSON eines `TrustEntry`); gespeichert wird nur im
+    /// Hauptprogramm.
+    Trust(String),
 }
 
 /// Form des Mauszeigers der Gegenstelle.
@@ -393,5 +396,6 @@ mod tests {
         assert_eq!(enc(&FromWorker::Pong), [10]);
         assert_eq!(enc(&FromWorker::Custom(vec![1])), [11, 1, 1]);
         assert_eq!(enc(&FromWorker::Term(TermMsg::Event(TermNotice::Bell)))[0], 12);
+        assert_eq!(enc(&FromWorker::Trust(String::new())), [14, 0]);
     }
 }

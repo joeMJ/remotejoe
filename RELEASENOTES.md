@@ -1,3 +1,20 @@
+## 0.1.92 – Sicheres Sperren und gemeinsame Verwaltung von Host keys und Zertifikaten
+
+**Wichtig für das Update**
+
+Die Schlüsseldatenbank erhält ein neues Format. Nach der Umstellung können Sie die Datenbank mit remotejoe 0.1.91 oder älter nicht mehr öffnen. Aktualisieren Sie deshalb zuerst alle Arbeitsplätze.
+
+- **Sicherheitskorrektur** – Wenn Sie remotejoe manuell sperren oder die Leerlaufsperre greift, trennt remotejoe die Sitzungen und schließt offene Dialoge. Die bisherige Wahlmöglichkeit entfällt. Nach dem Entsperren können Sie Sitzungen einzeln neu verbinden.
+- **Sicherheitskorrektur** – Unter Windows trennt remotejoe beim Sperren jetzt auch offene Verbindungen zur Prüfung von Zugangsdaten und Zertifikaten.
+- **Sicherheitskorrektur** – Auch wenn das Speichern fehlschlägt, sperrt sich remotejoe und zeigt einen Hinweis an. Die ungespeicherte Datenbank und das Hauptkennwort bleiben bis zum Entsperren im Arbeitsspeicher.
+- **Korrektur** – Die Liste „Verwaiste KDBX-Einträge“ enthält keine Einträge mehr, die remotejoe selbst benötigt. Dazu gehören das Kennwort für gesicherte Gerätekonfigurationen, die Lizenz und die API-Schlüssel der Ziele. Falls Sie bereits Einträge gelöscht haben, prüfen Sie den Papierkorb der Schlüsseldatenbank, bevor Sie ihn leeren.
+- **Neu** – remotejoe speichert akzeptierte Host keys und Zertifikate in der Schlüsseldatenbank. Sie gelten damit an allen Arbeitsplätzen, die dieselbe Datenbank verwenden. Beim ersten Entsperren bietet remotejoe an, die bisherigen Dateien zu übernehmen.
+- **Feature** – Unter Einstellungen → Sicherheit → „Host keys, Zertifikate“ können Sie die gespeicherten Einträge einsehen, ändern und löschen.
+
+**Bekannte Einschränkung**
+
+Bereits laufende Aktualisierungsprüfungen und Installationen auf Zielrechnern können während der Sperre ihre Verbindung behalten.
+
 ## 0.1.91 – Beenden-Frage als Popup, Anmeldungen mit F2 umbenennen, Korrektur in der Übersicht
 
 - Beenden mit ungespeicherten Änderungen: Die Frage erscheint als Popup im Hauptfenster statt als eigenes Fenster, mit „Speichern und beenden“, „Verwerfen und beenden“ und „Abbrechen“. Enter speichert und beendet, Esc bricht ab. Das gilt auch beim Neustart aus dem Programm heraus und beim Installieren eines Updates. Schlägt das Speichern fehl, bleibt das Programm offen und nennt den Grund.

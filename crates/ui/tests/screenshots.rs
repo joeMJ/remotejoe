@@ -28,7 +28,7 @@ fn offscreen_screenshots_and_start_time() {
     let m = std::fs::read_to_string(dir.path().join("messwerte.txt")).unwrap();
     eprintln!("{m}");
     let get = |k: &str| m.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().parse::<i64>().ok()).unwrap();
-    assert_eq!(get("baum_eintraege="), 528, "500 Ziele, 20 Gruppen, 5 Standorte, Favoriten mit 2 Einträgen");
+    assert_eq!(get("baum_eintraege="), 528, "500 Ziele, 20 Gruppen, 5 Ortsknoten, Favoriten mit 2 Einträgen");
     let bulk = m.lines().find_map(|l| l.strip_prefix("mehrere_ziele=")).unwrap_or_default();
     assert!(bulk.starts_with("4 Ziele werden angelegt, 3 Zeilen mit Fehlern"), "{bulk}");
     let ms = get("erstes_zeichnen_ms=");

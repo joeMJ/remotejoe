@@ -288,6 +288,7 @@ impl Worker {
         let base = rj_core::config::data_dir().ok_or("kein Datenverzeichnis")?;
         let key = opts.profile.clone().unwrap_or_else(|| format!("{}-{}", url.host, url.port));
         let profile = profile_dir(&base, &key);
+        rj_web::AcceptedCerts::begin(&opts.trust);
         std::fs::create_dir_all(&profile).map_err(|e| format!("Profil: {e}"))?;
         // Zuletzt benutzt festhalten und den Zwischenspeicher auf die eingestellte Grenze bringen.
         rj_web::cache::touch(&profile);
@@ -315,7 +316,7 @@ impl Worker {
         window.set_default_size(w, h);
         window.add(&view);
         let mut tls = tls::Pending::default();
-        tls.attach(&view, self.0.out.clone(), opts.ignore_certificate, &profile);
+        tls.attach(&view, self.0.out.clone(), opts.ignore_certificate);
         self.connect_signals(&window, &view);
         window.show_all();
         view.set_can_focus(true);
@@ -1002,7 +1003,7 @@ fn stored(list: Vec<soup::Cookie>) -> Vec<rj_web::cookies::StoredCookie> {
 /// Neue WebView mit flüchtigem Profil der Web-Engine: Lokaler Speicher, Datenbanken und Zwischenspeicher der Seite
 /// liegen nur im Arbeitsspeicher. WebKitGTK leert sonst das Schreibprotokoll seines lokalen Speichers nie, und eine
 /// Seite, die ständig schreibt, füllt die Platte (gemessen: über 1 GB pro Stunde). Cookies sichert remotejoe selbst
-/// ([`rj_web::cookies`]), angenommene Zertifikate ebenfalls (`zertifikate.json`).
+/// ([`rj_web::cookies`]), angenommene Zertifikate kommen aus der Schlüsseldatenbank.
 fn new_view() -> WebView {
     let manager = WebsiteDataManager::new_ephemeral();
     let ctx = WebContext::with_website_data_manager(&manager);
@@ -1154,7 +1155,6 @@ mod tls {
     //! Fingerabdrücke je Profil.
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
     use gtk::gio::prelude::*;
@@ -1171,13 +1171,13 @@ mod tls {
         /// Schlüssel des Dienstes (Rechner, ggf. mit Port) für die angenommenen Zertifikate.
         key: String,
         uri: String,
-        profile: PathBuf,
     }
 
     #[derive(Default)]
     pub struct Pending {
         asks: Rc<RefCell<HashMap<u32, Ask>>>,
         next: Rc<RefCell<u32>>,
+        out: RefCell<Option<Sender>>,
     }
 
     fn problems(f: gio::TlsCertificateFlags) -> Vec<String> {
@@ -1209,10 +1209,10 @@ mod tls {
     }
 
     impl Pending {
-        pub fn attach(&mut self, wk: &webkit2gtk::WebView, out: Sender, ignore: bool, profile: &Path) {
-            let profile = profile.to_path_buf();
+        pub fn attach(&mut self, wk: &webkit2gtk::WebView, out: Sender, ignore: bool) {
             let asks = self.asks.clone();
             let next = self.next.clone();
+            *self.out.borrow_mut() = Some(out.clone());
             wk.connect_load_failed_with_tls_errors(move |view, uri, cert, flags| {
                 let host = glib::Uri::parse(uri, glib::UriFlags::NONE).ok().and_then(|u| u.host()).map(|h| h.to_string()).unwrap_or_default();
                 // „Zertifikatsprüfung abschalten“ (Option des Ziels): ohne Rückfrage durchlassen.
@@ -1221,7 +1221,7 @@ mod tls {
                     return true;
                 }
                 let der = cert.certificate().map(|b| b.to_vec()).unwrap_or_default();
-                let known = AcceptedCerts::load(&profile);
+                let known = AcceptedCerts::session();
                 let key = AcceptedCerts::key_of_url(uri).unwrap_or_else(|| host.clone());
                 match known.decide(&key, &der, &problems(flags)) {
                     CertDecision::Valid | CertDecision::Accepted => allow(view, cert, &host, uri),
@@ -1231,7 +1231,7 @@ mod tls {
                             *n += 1;
                             *n
                         };
-                        asks.borrow_mut().insert(id, Ask { view: view.clone(), cert: cert.clone(), host: host.clone(), key: key.clone(), uri: uri.to_string(), profile: profile.clone() });
+                        asks.borrow_mut().insert(id, Ask { view: view.clone(), cert: cert.clone(), host: host.clone(), key: key.clone(), uri: uri.to_string() });
                         let port = rj_web::check_url(uri).map(|u| u.port).unwrap_or(0);
                         let info = rj_ipc::msg::SecurityInfo { kind: "certificate".into(), host: host.clone(), port, key_type: "X.509".into(), fingerprint, previous };
                         let _ = out.send(&FromWorker::Question { id, text, detail, info });
@@ -1242,7 +1242,7 @@ mod tls {
             });
         }
 
-        /// Antwort auf eine Zertifikatsfrage; `remember`: angenommenes Zertifikat für das Profil speichern
+        /// Antwort auf eine Zertifikatsfrage; `remember`: angenommenes Zertifikat merken und dem Hauptprogramm melden
         /// (sonst gilt es nur für diese Verbindung).
         pub fn answer(&self, id: u32, accept: bool, remember: bool) {
             let Some(a) = self.asks.borrow_mut().remove(&id) else { return };
@@ -1252,9 +1252,7 @@ mod tls {
             }
             if remember {
                 let der = a.cert.certificate().map(|b| b.to_vec()).unwrap_or_default();
-                let mut known = AcceptedCerts::load(&a.profile);
-                known.accept(&a.key, &der);
-                let _ = known.save(&a.profile);
+                let _ = self.out.borrow().as_ref().map(|o| o.send(&FromWorker::Trust(AcceptedCerts::remember(&a.key, &der))));
             }
             allow(&a.view, &a.cert, &a.host, &a.uri);
         }

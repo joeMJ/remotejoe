@@ -245,7 +245,7 @@ pub fn check_manifest(m: &Manifest, current: &str) -> Result<(), String> {
 }
 
 /// Verträglichkeit der Erweiterungen untereinander, ohne eine Bibliothek zu öffnen: Mindestversion aus `braucht`
-/// („standorte>=1.2.0“) und Fassung jeder genutzten Anschlussstelle (`nutzt` „adapter@3“ gegen `stellt_bereit` des
+/// („beispiel>=1.2.0“) und Fassung jeder genutzten Anschlussstelle (`nutzt` „adapter@3“ gegen `stellt_bereit` des
 /// Anbieters; ohne Angabe Fassung 1). Liefert die Erweiterungen, die nicht geladen werden dürfen, mit Grund – so
 /// lädt eine alte Erweiterung nie gegen eine neue mit geändertem Aufbau.
 pub fn check_compat(manifests: &[Manifest]) -> Vec<(String, String)> {

@@ -50,9 +50,8 @@ impl Rig {
                 return None;
             }
         };
-        let kh = rj_ssh::known_hosts::KnownHosts::default_location().unwrap();
-        kh.remember_openssh("127.0.0.1", sshd.port, &sshd.host_key_pub()).unwrap();
-        let m = Manager::new(workers(), Reconnect { auto: false, max: Duration::from_secs(60) });
+        let mut m = Manager::new(workers(), Reconnect { auto: false, max: Duration::from_secs(60) });
+        m.trust = rj_core::trust::TrustStore::with(vec![rj_ui::testing::trusted_ssh(sshd.port, &sshd.host_key_pub())]);
         Some(Rig { sshd, m, events: Vec::new() })
     }
 

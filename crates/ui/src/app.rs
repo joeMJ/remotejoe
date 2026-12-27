@@ -67,6 +67,10 @@ pub struct App {
     pub(crate) cert_total: usize,
     /// Sperre der geöffneten Schlüsseldatenbank (fällt mit dem Tresor weg).
     vault_lock: Option<crate::vaultlock::VaultLock>,
+    // Nur bei Schreibfehlern. Getrennt von der aktiven Datenbank bis zur erneuten Anmeldung.
+    recovery: Option<(Vault, Index)>,
+    recover_authenticated: bool,
+    pub(crate) inventory_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Laufendes „Felder erkennen“ (unsichtbare Web-Sitzung ohne Tab).
     probe: Option<FieldProbe>,
     /// Laufende Makros und ihr Eingabekanal an die Sitzungen.
@@ -105,9 +109,17 @@ pub struct App {
     pub(crate) format_notice: bool,
     /// Gesperrt (von Hand oder nach Leerlauf).
     pub locked: bool,
+    /// Nur eine tatsächlich geöffnete KDBX schützt die zurückbehaltenen Tabs (N1, #41).
+    pub(crate) locked_vault: Option<PathBuf>,
     /// Proxmox-Konsolen: Ziel und Gast je Sitzung (zum Neuöffnen).
     pub(crate) console_sources: std::collections::HashMap<SessionId, (Uuid, String)>,
     known_hosts: KnownHosts,
+    /// Angenommene Host keys und Zertifikate aller Verbindungsarten (Zwischenstand der Schlüsseldatenbank).
+    pub trust: rj_core::trust::TrustStore,
+    /// Anstehende Übernahme aus Dateien älterer Fassungen und früherer Bestand der Erweiterungen dafür.
+    pub(crate) trust_import: Option<crate::trust::Import>,
+    pub(crate) trust_run: Option<crate::trust::Run>,
+    pub(crate) trust_offers: std::collections::BTreeMap<String, (String, Vec<rj_core::TrustEntry>)>,
     /// Zuletzt abgelehnte Rückfrage zu einem Host-Schlüssel eines Sprungservers.
     hop_question: std::sync::Arc<std::sync::Mutex<Option<HostKeyQuestion>>>,
     session_tunnels: std::collections::HashMap<SessionId, (Uuid, String, u16)>,
@@ -156,7 +168,11 @@ impl App {
         rj_ssh::client::set_legacy_allowed(config.security.ssh_legacy_level());
         let reconnect = Reconnect { auto: config.connection.auto_reconnect, max: Duration::from_secs(config.connection.reconnect_max_secs as u64) };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("Laufzeit");
-        let known_hosts = KnownHosts::default_location().unwrap_or_else(|| KnownHosts::new(std::env::temp_dir().join("remotejoe-known_hosts")));
+        let trust = rj_core::trust::TrustStore::default();
+        let known_hosts = KnownHosts::from_store(trust.clone());
+        if !demo {
+            crate::trust::RdpDir::clean_old();
+        }
         let hop_question = std::sync::Arc::new(std::sync::Mutex::new(None));
         // Rückfragen zu Sprungservern: hier ablehnen und merken; die Oberfläche
         // fragt den Benutzer und versucht es nach Zustimmung erneut.
@@ -195,8 +211,13 @@ impl App {
             autosave: Default::default(),
             format_notice: false,
             locked: false,
+            locked_vault: None,
             console_sources: Default::default(),
             known_hosts,
+            trust,
+            trust_import: None,
+            trust_run: None,
+            trust_offers: Default::default(),
             hop_question,
             session_tunnels: Default::default(),
             patchday: None,
@@ -232,6 +253,9 @@ impl App {
             cert_done: Default::default(),
             cert_total: 0,
             vault_lock: None,
+            recovery: None,
+            recover_authenticated: false,
+            inventory_stop: Default::default(),
             probe: None,
             lights: Default::default(),
             display_parents: Default::default(),
@@ -257,16 +281,37 @@ impl App {
     }
 
     pub fn kdbx_path(&self) -> Option<String> {
-        self.config.kdbx_path.as_ref().map(|p| p.display().to_string())
+        self.locked_vault.as_ref().or(self.config.kdbx_path.as_ref()).map(|p| p.display().to_string())
     }
 
     /// Entsperren im Hintergrund; das Ergebnis kommt über `poll`. `remember`: nach Erfolg das
     /// Hauptkennwort im Schlüsselbund des Systems ablegen (nur auf ausdrücklichen Wunsch).
     pub fn unlock(&mut self, path: String, password: Secret, key_file: Option<String>, remember: bool) {
         let storage = self.config.index_storage;
+        self.recover_authenticated = false;
         self.unlock_key_file = Some(key_file.as_deref().filter(|k| !k.is_empty()).map(PathBuf::from));
         let (tx, rx) = mpsc::channel();
         self.unlocking = Some(rx);
+        if self.locked_vault.as_ref().is_some_and(|p| p != &PathBuf::from(&path)) {
+            let _ = tx.send(Err("Bitte die gesperrte Schlüsseldatenbank entsperren.".into()));
+            return;
+        }
+        if let Some((v, _)) = &self.recovery {
+            let key = MasterKey { password: Some(password), key_file: None };
+            let candidate = match key_file.filter(|k| !k.is_empty()) {
+                Some(k) => key.with_key_file(std::path::Path::new(&k)),
+                None => Ok(key),
+            };
+            if !candidate.is_ok_and(|k| v.matches_master_key(&k)) {
+                let _ = tx.send(Err("Kennwort oder Schlüsseldatei falsch.".into()));
+                return;
+            }
+            // Erst im nächsten poll den Tresor wieder aktivieren. Ein abgebrochener
+            // Anmeldeversuch darf den einzigen ungespeicherten Stand nicht verwerfen.
+            self.unlocking = None;
+            self.recover_authenticated = true;
+            return;
+        }
         // Eine noch offene Schlüsseldatenbank wird gleich ersetzt: Ungespeichertes vorher speichern.
         if let Err(e) = self.save_before_closing() {
             let _ = tx.send(Err(e));
@@ -289,7 +334,7 @@ impl App {
     /// meldet `poll` das als Hinweis und die Entsperrmaske bleibt stehen.
     pub fn unlock_from_keyring(&mut self) -> bool {
         let Some(path) = self.config.kdbx_path.as_ref().map(|p| p.display().to_string()) else { return false };
-        if self.demo || !self.config.security.keyring_unlock {
+        if self.demo || self.locked_vault.is_some() || !self.config.security.keyring_unlock {
             return false;
         }
         let storage = self.config.index_storage;
@@ -340,6 +385,11 @@ impl App {
         let storage = self.config.index_storage;
         let outcome = self.keyring_result.clone();
         let (tx, rx) = mpsc::channel();
+        if self.locked_vault.is_some() {
+            self.unlocking = Some(rx);
+            let _ = tx.send(Err("Bitte zuerst die gesperrte Schlüsseldatenbank entsperren.".into()));
+            return;
+        }
         if self.vault.as_ref().is_some_and(|v| v.is_dirty()) {
             let _ = tx.send(Err("Es gibt ungespeicherte Änderungen. Bitte zuerst speichern (Datei → Speichern).".to_string()));
             self.unlocking = Some(rx);
@@ -531,19 +581,24 @@ impl App {
         same.then(|| self.config.key_file.as_ref().map(|k| k.display().to_string())).flatten()
     }
 
-    /// Sperren: KDBX-Schlüssel und alle Kennwortpuffer verwerfen
-    /// (überschrieben beim Freigeben). Laufende Sitzungen bleiben verbunden,
-    /// außer `disconnect` ist gesetzt. Ungespeichertes wird vorher gespeichert; gelingt das nicht, bleibt
-    /// die Schlüsseldatenbank offen und der Grund kommt zurück.
-    pub fn lock(&mut self, disconnect: bool) -> Result<(), String> {
-        self.save_before_closing()?;
+    /// Jede Sperre beendet Verbindungen, auch bei älteren Konfigurationen.
+    pub fn lock(&mut self, _disconnect: bool) -> Result<(), String> {
+        self.recover_authenticated = false;
+        let save_failed = self.recovery.is_none() && self.save_before_closing().is_err();
         self.autosave.clear();
         for r in &self.macro_runs {
             r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.snmp_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.vault = None;
-        self.vault_lock = None;
+        if let Some(v) = &self.vault {
+            self.locked_vault = Some(v.path().to_path_buf());
+        }
+        if save_failed {
+            self.recovery = self.vault.take().map(|v| (v, std::mem::take(&mut self.index)));
+        } else if self.recovery.is_none() {
+            self.vault = None;
+            self.vault_lock = None;
+        }
         self.unlocking = None;
         self.import_plan = None;
         self.history.clear();
@@ -557,13 +612,21 @@ impl App {
         if let Some(c) = &self.patch_creds {
             c.wipe_on_lock();
         }
-        if disconnect {
-            for s in self.sessions.ids() {
-                self.close_session(s);
-            }
+        self.inventory_stop.store(true, std::sync::atomic::Ordering::Release);
+        self.overview_stop();
+        self.console_bridges.clear();
+        if let Some(probe) = self.probe.take() {
+            self.sessions.close(probe.s);
         }
+        for (tid, host, port) in self.session_tunnels.values().cloned().collect::<Vec<_>>() {
+            self.release_tunnel(tid, host, port);
+        }
+        self.workspace.freeze(self.locked_vault.is_some());
         self.sessions.lock();
         self.locked = true;
+        self.trust.clear();
+        self.trust_import = None;
+        self.trust_run = None;
         if !self.demo {
             self.index = Index::default();
         }
@@ -612,7 +675,7 @@ impl App {
         self.idle.resumed(now, std::time::SystemTime::now());
         self.sessions.set_resume_window(Some(now + Duration::from_secs(120)));
         for s in self.sessions.ids() {
-            if matches!(self.sessions.state(s), Some("disconnected") | Some("failed") | Some("crashed")) {
+            if !self.locked && !self.sessions.stopped_on_lock(s) && matches!(self.sessions.state(s), Some("disconnected") | Some("failed") | Some("crashed")) {
                 self.resume_reconnect(s);
             }
         }
@@ -622,6 +685,9 @@ impl App {
     /// Neu verbinden (Benutzer oder Rückstau). Proxmox-Konsolen werden neu
     /// geöffnet, Tunnel zuerst geprüft und bei Bedarf neu aufgebaut.
     pub fn reconnect_session(&mut self, s: SessionId) {
+        if self.locked {
+            return;
+        }
         if self.console_sources.contains_key(&s) {
             self.reopen_console(s);
         } else if self.session_tunnels.contains_key(&s) {
@@ -646,9 +712,14 @@ impl App {
         let Some(target) = self.sessions.target(s) else { return };
         let spec = self.index.tunnels.iter().find(|t| t.id == tid).cloned().ok_or_else(|| "Tunnel nicht mehr im Index".to_string()).and_then(|def| self.tunnel_spec(&def, target));
         let tunnels = self.tunnels.clone();
+        let fresh = self.sessions.stopped_on_lock(s);
         let name = self.index.tunnels.iter().find(|t| t.id == tid).map(|t| t.name.clone()).unwrap_or_default();
         self.jobs.spawn_cancellable(format!("Tunnel „{name}“ neu aufbauen"), move |_, cancel| {
             let r: Result<Option<rj_tunnel::Endpoint>, String> = spec.and_then(|spec| {
+                if fresh {
+                    let mut tm = tunnels.lock().unwrap_or_else(|e| e.into_inner());
+                    return tm.acquire_cancellable(tid, &spec, &host, port, &cancel).map(Some).map_err(|e| e.to_string());
+                }
                 let mut specs = std::collections::HashMap::new();
                 specs.insert(tid, spec);
                 let mut tm = tunnels.lock().unwrap_or_else(|e| e.into_inner());
@@ -888,10 +959,12 @@ impl App {
 
     /// Es gibt Änderungen, die noch nicht in die Datei geschrieben sind.
     pub fn has_unsaved_changes(&self) -> bool {
-        !self.demo && self.vault.as_ref().is_some_and(|v| v.is_dirty())
+        self.recovery.is_some() || (!self.demo && self.vault.as_ref().is_some_and(|v| v.is_dirty()))
     }
 
     pub fn save(&mut self) -> Result<bool, String> {
+        // Eintrag der Configuration Backups mit altem Titel („Konfigsicherung“) vor dem Schreiben umstellen.
+        self.cfgstore_rename_old_entry();
         let saved = match self.vault.as_mut() {
             Some(v) => v.save(None).map_err(|e| e.to_string())?,
             None => false,
@@ -942,7 +1015,13 @@ impl App {
         self.target_legacy(id)
     }
 
+    pub(crate) fn trust_ref(&self) -> rj_core::trust::TrustStore {
+        self.trust_sync();
+        self.trust.clone()
+    }
+
     pub(crate) fn known_hosts_ref(&self) -> KnownHosts {
+        self.trust_sync();
         self.known_hosts.clone()
     }
 
@@ -1102,6 +1181,7 @@ impl App {
             credentials: CredentialPayload { username: String::new(), domain: None, password: SecretBytes(Vec::new()), private_key: None },
             named_credentials: Default::default(),
         };
+        self.sessions.trust = self.trust_ref();
         let s = self.sessions.open(spec);
         self.probe = Some(FieldProbe { s, target, started: std::time::Instant::now(), saw_loading: false, next_detect: None, attempts: 0, last: None });
         json!({ "ok": true }).to_string()
@@ -1337,7 +1417,7 @@ impl App {
                             return Vec::new();
                         }
                         let mut spec = spec;
-                        if proto == Protocol::Ssh {
+                        if matches!(proto, Protocol::Ssh | Protocol::Rdp | Protocol::Hyperv | Protocol::Vnc) {
                             let mut o: serde_json::Value = serde_json::from_str(&spec.request.options_json).unwrap_or_else(|_| json!({}));
                             o["host_key_alias"] = json!(format!("{host}:{port}"));
                             spec.request.options_json = o.to_string();
@@ -1389,7 +1469,7 @@ impl App {
             opts,
         };
         let Some(def) = rj_tunnel::plan(&self.index, target).cloned() else {
-            let card = self.files.open(target, key.clone(), title.clone(), ep, self.known_hosts.clone());
+            let card = self.files.open(target, key.clone(), title.clone(), ep, self.known_hosts_ref());
             return json!({ "files": card, "title": title, "key": key }).to_string();
         };
         if ep.opts.scheme == rj_core::FilesScheme::Ftp {
@@ -1411,7 +1491,7 @@ impl App {
                     let mut ep = ep;
                     ep.host = tep.host;
                     ep.port = tep.port;
-                    let card = app.files.open(target, key.clone(), title.clone(), ep, app.known_hosts.clone());
+                    let card = app.files.open(target, key.clone(), title.clone(), ep, app.known_hosts_ref());
                     let json = json!({ "files": card, "title": title, "key": key }).to_string();
                     vec![UiEvent::JobResult { job, kind: "files_opened".into(), target: target.to_string(), json }]
                 }
@@ -1428,6 +1508,7 @@ impl App {
 
     /// Öffnet eine Sitzung samt Tab; `tunnel` merkt die Tunnelnutzung.
     pub(crate) fn open_session(&mut self, spec: ConnectSpec, tunnel: Option<(Uuid, String, u16)>) -> SessionId {
+        self.sessions.trust = self.trust_ref();
         let title = rj_core::charset::mark_visible(&spec.title, false).into_owned();
         // Serielle Konsole: Parameter in der Fußzeile des Tabs.
         let serial_note = (spec.protocol == Protocol::Serial).then(|| {
@@ -1538,7 +1619,7 @@ impl App {
         } else {
             let creds = std::sync::Arc::new(crate::patch::CredStore::new(jobs));
             self.patch_creds = Some(creds.clone());
-            std::sync::Arc::new(crate::patch::AppExecutor { creds, execute, full_upgrade: false, known_hosts: self.known_hosts.clone() })
+            std::sync::Arc::new(crate::patch::AppExecutor { creds, execute, full_upgrade: false, known_hosts: self.known_hosts_ref() })
         };
         self.patchday = Some(rj_tasks::patchday::Patchday::start(targets, 4, exec));
         Ok(n)
@@ -1625,7 +1706,7 @@ impl App {
 
     /// Host-Schlüssel eines Sprungservers nach Zustimmung merken.
     pub fn accept_host_key(&self, host: &str, port: u16, key: &str) -> bool {
-        self.known_hosts.remember_openssh(host, port, key).is_ok()
+        self.trust_writable() && self.known_hosts.remember_openssh(host, port, key).is_ok()
     }
 
     /// Sitzung schließen; Tunnel nach der letzten Sitzung abbauen.
@@ -1706,6 +1787,10 @@ impl App {
 
     pub fn poll(&mut self) -> Vec<UiEvent> {
         let mut out = self.sessions.poll(Duration::from_millis(0));
+        self.trust_adopt();
+        if self.trust.take_once() {
+            out.push(UiEvent::TrustOnce {});
+        }
         out.extend(crate::keyerrors::take().into_iter().map(|text| UiEvent::KeyWarning { s: 0, text }));
         out.extend(crate::hostkeys::faellig().into_iter().map(|info| UiEvent::HostKeyChanged { info }));
         self.process_probe(&mut out);
@@ -1765,7 +1850,7 @@ impl App {
         // Leerlauf und Aufwachen.
         match self.idle.tick(std::time::Instant::now(), std::time::SystemTime::now()) {
             crate::idle::IdleEvent::Lock if !self.locked && (self.vault.is_some() || self.demo) => {
-                match self.lock(self.config.security.disconnect_on_lock) {
+                match self.lock(true) {
                     Ok(()) => out.push(UiEvent::Locked { reason: "idle".into() }),
                     Err(error) => {
                         // Nach derselben Zeit ohne Eingabe erneut versuchen.
@@ -1792,20 +1877,45 @@ impl App {
                 out.push(UiEvent::ConnectAllProgress);
             }
         }
-        if let Some(rx) = &self.unlocking {
-            if let Ok(r) = rx.try_recv() {
+        let opened = if std::mem::take(&mut self.recover_authenticated) {
+            self.recovery.take().map(|(v, index)| Ok((v, self.vault_lock.take(), Some(index))))
+        } else {
+            self.unlocking.as_ref().and_then(|rx| rx.try_recv().ok()).map(|r| r.map(|(v, lock)| (v, Some(lock), None)))
+        };
+        if let Some(r) = opened {
                 self.unlocking = None;
                 match r {
-                    Ok((v, lock)) => {
-                        self.vault_lock = Some(lock);
-                        self.index = v.index().index.clone();
+                    Ok((v, lock, restored)) => {
+                        if self.vault.is_some() {
+                            // Der Wechsel ist erst nach erfolgreicher Anmeldung verbindlich.
+                            self.lock(true).expect("Sperren ist auch bei Schreibfehlern möglich");
+                            if self.recovery.is_some() {
+                                out.push(UiEvent::Locked { reason: "save".into() });
+                                return out;
+                            }
+                            self.workspace.freeze(false);
+                            for s in self.sessions.ids() {
+                                self.close_session(s);
+                            }
+                        }
+                        self.inventory_stop = Default::default();
+                        self.vault_lock = lock;
+                        let recovered = restored.is_some();
+                        self.index = restored.unwrap_or_else(|| v.index().index.clone());
                         self.history.clear();
                         self.locked = false;
+                        self.locked_vault = None;
+                        self.workspace.freeze(false);
                         self.idle.activity(std::time::Instant::now());
                         let mut n = 0;
                         self.index.for_each_target(|_| n += 1);
                         let kdbx = v.path().to_path_buf();
                         self.vault = Some(v);
+                        if recovered {
+                            self.autosave.request(std::time::Instant::now());
+                            self.keyring_note = Some("Speichern vor dem Sperren fehlgeschlagen. Änderungen wiederhergestellt. Bitte Speicherung prüfen.".into());
+                        }
+                        self.trust_sync();
                         // Lizenz aus der Schlüsseldatenbank übernehmen (Fassung mit Modulen; gilt nach dem Neustart).
                         crate::modules::lizenz_nach_entsperren(self);
                         // Web-Ziele aus älteren Importen (ganze Adresse im Host-Feld) reparieren.
@@ -1865,7 +1975,6 @@ impl App {
                         out.push(UiEvent::UnlockFailed { reason });
                     }
                 }
-            }
         }
         let mut changed = false;
         if let Some(rx) = &self.snmp_rx {
@@ -2381,6 +2490,33 @@ mod terminal_settings_tests {
             assert!(ids.contains(&id.to_string()), "{id}");
         }
         assert_eq!(l[0]["ansi"].as_array().unwrap().len(), 16);
+    }
+}
+
+#[cfg(test)]
+mod session_lock_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_previously_open_vault_requires_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, path, _) = crate::editor::tests::app_with_vault(dir.path());
+        let mut start = App::new(false);
+        start.config.kdbx_path = Some(path.clone());
+        start.lock(false).unwrap();
+        assert!(start.locked_vault.is_none());
+
+        app.lock(false).unwrap();
+        app.lock(false).unwrap();
+        assert_eq!(app.locked_vault.as_ref(), Some(&path));
+        let other = dir.path().join("other.kdbx").display().to_string();
+        app.unlock(other.clone(), Secret::from_str_exact("test"), None, false);
+        assert!(matches!(app.unlocking.take().unwrap().try_recv(), Ok(Err(_))));
+        app.create_vault(other.clone(), Secret::from_str_exact("test"), None, false, false);
+        assert!(matches!(app.unlocking.take().unwrap().try_recv(), Ok(Err(_))));
+        assert!(!PathBuf::from(other).exists());
+        assert_eq!(app.locked_vault.as_ref(), Some(&path));
+        assert!(!app.unlock_from_keyring());
     }
 }
 

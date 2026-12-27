@@ -145,7 +145,7 @@ public:
 	/// Für Prüfbilder: Kontextmenü des ersten Ordners (`folder`) bzw. ersten Ziels öffnen (blockiert bis zum Schließen).
 	bool popupFirstTreeMenu(bool folder);
 	BulkAddTab* openBulkAdd(const QString& parentId);
-	void showUnlock(bool locked);
+	void showUnlock();
 	void showNewVault();
 	/// Nur für Bildschirmfotos: Beispielmakro anlegen, Fach öffnen, Editor zeigen.
 	void macrosForScreenshot();
@@ -257,6 +257,11 @@ private:
 	QFrame* m_safeModeNotice = nullptr;
 	/// Popup „Ungespeicherte Änderungen“ beim Beenden (siehe closeEvent).
 	void askUnsaved();
+	void afterUnlock();
+	/// Die Übernahme der Host keys und Zertifikate läuft (Rückfrage bis Abschluss). Der Hinweis zu KDBX 4.1 wartet so
+	/// lange, damit nie zwei Fenster übereinander liegen.
+	bool m_trustImporting = false;
+	bool m_format41Waiting = false;
 	/// Das Popup ist offen und wartet auf die Antwort.
 	bool m_closeAsking = false;
 	/// Antwort liegt vor: das nächste closeEvent fragt nicht noch einmal.
@@ -404,6 +409,8 @@ private:
 	bool m_treeLoaded = false;
 	/// Noch nie entsperrt: beim ersten Entsperren gilt der Startzustand des Baums.
 	bool m_firstUnlock = true;
+	// Vom erfolgreichen Sperren bis zum bestätigten Entsperrereignis.
+	bool m_sessionProtected = false;
 	/// Aufklappen durch das Programm (Wiederherstellen, Suche): dabei keine Gäste laden.
 	bool m_autoExpand = false;
 	/// Hypervisor-Knoten, deren Gäste noch nicht geladen sind, wieder zuklappen.

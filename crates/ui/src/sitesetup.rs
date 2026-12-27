@@ -163,7 +163,7 @@ impl App {
             let vault = self.vault.as_mut().ok_or("Die Schlüsseldatenbank ist gesperrt")?;
             match vault.add_credential(CredentialData { title: title.clone(), ..Default::default() }) {
                 Ok(entry) => {
-                    self.index.logins.push(Login { id: Uuid::new_v4(), name: label.to_string(), folder: lid, entry: CredentialRef { entry, last_title: Some(title) } });
+                    self.index.logins.push(Login { id: Uuid::new_v4(), name: label.to_string(), folder: lid, entry: CredentialRef { entry, last_title: Some(title) }, kind: None });
                     created += 1;
                 }
                 Err(e) => {

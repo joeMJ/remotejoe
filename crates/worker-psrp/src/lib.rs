@@ -185,6 +185,11 @@ impl PsSession {
     /// Startet `pwsh`, übergibt das Kennwort über die Standardeingabe und
     /// wartet auf die Meldung „bereit“.
     pub fn start(t: &PsTarget, password: &Secret) -> Result<PsSession, PsError> {
+        Self::start_until(t, password, None)
+    }
+
+    /// Nur kurzlebige Anmeldeprüfungen übergeben ein Abbruchsignal.
+    pub fn start_until(t: &PsTarget, password: &Secret, cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<PsSession, PsError> {
         let prog = pwsh_program();
         let mut cmd = Command::new(&prog);
         cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&driver_script(t))])
@@ -219,30 +224,38 @@ impl PsSession {
             }
         }
         let mut child = cmd.spawn().map_err(|e| PsError::NoPwsh(format!("{prog}: {e}")))?;
-        let mut stdin = child.stdin.take().expect("stdin");
+        let stdin = child.stdin.take().expect("stdin");
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
         let mut line = base64::engine::general_purpose::STANDARD.encode(password.as_bytes());
         line.push('\n');
-        stdin.write_all(line.as_bytes())?;
-        stdin.flush()?;
-        zeroize::Zeroize::zeroize(&mut line);
         let mut s = PsSession { child, stdin, stdout, next: 1 };
-        loop {
-            let r = s.read_record()?;
-            match r.ready {
-                Some(true) => return Ok(s),
-                Some(false) => return Err(PsError::Session(explain(r.error.unwrap_or_default()))),
-                None => continue,
+        let mut ready = || {
+            let written = s.stdin.write_all(line.as_bytes());
+            zeroize::Zeroize::zeroize(&mut line);
+            written?;
+            s.stdin.flush()?;
+            loop {
+                let r = Self::read_record(&mut s.stdout)?;
+                match r.ready {
+                    Some(true) => return Ok(()),
+                    Some(false) => return Err(PsError::Session(explain(r.error.unwrap_or_default()))),
+                    None => continue,
+                }
             }
-        }
+        };
+        match cancel {
+            Some(stop) => rj_core::check_io::watch(stop, || { let _ = s.child.kill(); }, ready),
+            None => ready(),
+        }?;
+        Ok(s)
     }
 
-    fn read_record(&mut self) -> Result<Record, PsError> {
+    fn read_record(stdout: &mut BufReader<ChildStdout>) -> Result<Record, PsError> {
         loop {
             // Bytes lesen und ungültige Folgen ersetzen statt abzubrechen: eine Zeile in einer anderen Codepage soll
             // die eigentliche Meldung nicht verschlucken („stream did not contain valid UTF-8“).
             let mut b = Vec::new();
-            if self.stdout.read_until(b'\n', &mut b)? == 0 {
+            if stdout.read_until(b'\n', &mut b)? == 0 {
                 return Err(PsError::Ended);
             }
             if let Some(r) = parse_record(&String::from_utf8_lossy(&b)) {
@@ -260,7 +273,7 @@ impl PsSession {
         self.stdin.write_all(line.as_bytes())?;
         self.stdin.flush()?;
         loop {
-            let r = self.read_record()?;
+            let r = Self::read_record(&mut self.stdout)?;
             if r.id != id {
                 continue;
             }

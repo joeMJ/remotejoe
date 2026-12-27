@@ -145,7 +145,6 @@ private:
 	QComboBox* m_sessionEnd = nullptr;
 	class QCheckBox* m_newNoOverview = nullptr;
 	QComboBox* m_idle = nullptr;
-	QCheckBox* m_disconnect = nullptr;
 	QCheckBox* m_keyErrors = nullptr;
 	QCheckBox* m_cipherOld = nullptr;
 	QCheckBox* m_cipherVeryOld = nullptr;

@@ -381,7 +381,7 @@ impl Default for ConnectionDefaults {
 pub struct SecurityDefaults {
     /// Sperren nach Leerlauf in Minuten; 0 = aus (Vorgabe).
     pub lock_after_idle_mins: u32,
-    /// Beim Sperren alle Sitzungen trennen (Vorgabe: verbunden lassen).
+    /// Altbestand für die Konfigurationsdatei. Sperren trennt unabhängig von diesem Wert.
     pub disconnect_on_lock: bool,
     /// Sekunden, nach denen ein kopiertes Kennwort aus der Zwischenablage gelöscht wird; 0 = nie.
     pub clipboard_clear_secs: u32,

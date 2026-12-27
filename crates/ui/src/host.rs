@@ -244,7 +244,7 @@ impl App {
             return Err("Keine Adresse".into());
         }
         let port = a.get("port").and_then(Value::as_u64).map(|p| p as u16).or(port).unwrap_or(443);
-        Ok(self.cli.issue_http(crate::https_ticket::HttpSpec { host, port, auth, credentials: payload }))
+        Ok(self.cli.issue_http(crate::https_ticket::HttpSpec { host, port, auth, credentials: payload, trust: self.trust_ref() }))
     }
 
     /// Hat der Ordner (oder einer darüber) den benannten Zugangsdatensatz `slot`?
@@ -411,7 +411,7 @@ impl App {
                 let vault = self.vault.as_mut().ok_or("Die Schlüsseldatenbank ist gesperrt")?;
                 let entry = vault.add_credential(rj_kdbx::CredentialData { title: title.clone(), username, password, ..Default::default() }).map_err(|e| e.to_string())?;
                 let lid = Uuid::new_v4();
-                self.index.logins.push(rj_core::Login { id: lid, name, folder, entry: rj_core::CredentialRef { entry, last_title: Some(title) } });
+                self.index.logins.push(rj_core::Login { id: lid, name, folder, entry: rj_core::CredentialRef { entry, last_title: Some(title) }, kind: None });
                 rj_core::inherit::sync_logins(&mut self.index);
                 self.autosave.request(std::time::Instant::now());
                 Ok(json!({ "id": lid, "entry": entry, "missing_template": missing }))
@@ -498,7 +498,18 @@ impl App {
                 Ok(json!({ "moved": true }))
             }
             "https_accept_certificate" => {
-                crate::https_ticket::accept(a["host"].as_str().unwrap_or_default(), a["fingerprint"].as_str().unwrap_or_default())?;
+                crate::https_ticket::accept(&self.trust_ref(), a["host"].as_str().unwrap_or_default(), a["fingerprint"].as_str().unwrap_or_default())?;
+                Ok(Value::Null)
+            }
+            // Liste erlaubter Host keys (Server, die ein Gerät selbst anspricht): lesen, ganz ersetzen, früheren eigenen
+            // Bestand der Erweiterung zur Übernahme anbieten. Ab 0.1.92.
+            "allowed_host_keys" => Ok(json!(self.allowed_host_keys())),
+            "set_allowed_host_keys" => {
+                self.set_allowed_host_keys(serde_json::from_value(a["keys"].clone()).map_err(|e| e.to_string())?)?;
+                Ok(Value::Null)
+            }
+            "offer_allowed_host_keys" => {
+                self.trust_offer(a["source"].as_str().unwrap_or_default(), a["origin"].as_str().unwrap_or_default(), serde_json::from_value(a["keys"].clone()).map_err(|e| e.to_string())?);
                 Ok(Value::Null)
             }
             "folder_has_slot" => Ok(json!(self.folder_has_slot(id_of(&a, "folder")?, a["slot"].as_str().unwrap_or_default()))),
@@ -659,8 +670,8 @@ mod index_apply_tests {
     fn write_back_requires_the_current_database_version() {
         let own = rj_core::model::SCHEMA_VERSION;
         assert!(check_model_version(&serde_json::json!({ "datenmodell": own }), "x").is_ok());
-        let e = check_model_version(&serde_json::json!({ "datenmodell": own - 1 }), "Standorte").unwrap_err();
-        assert!(e.contains("„Standorte“ kennt das aktuelle Datenmodell nicht") && e.contains("ändert deshalb nichts") && e.contains("aktualisieren"), "{e}");
+        let e = check_model_version(&serde_json::json!({ "datenmodell": own - 1 }), "Beispiel").unwrap_err();
+        assert!(e.contains("„Beispiel“ kennt das aktuelle Datenmodell nicht") && e.contains("ändert deshalb nichts") && e.contains("aktualisieren"), "{e}");
         let e = check_model_version(&serde_json::json!({ "index": {} }), "Alt").unwrap_err();
         assert!(e.contains("keine Angabe"), "{e}");
         assert!(check_model_version(&serde_json::json!({ "datenmodell": own + 1 }), "x").is_err(), "nur genau die eigene Version");

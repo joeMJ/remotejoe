@@ -263,6 +263,7 @@ impl Sess {
                         }
                     }
                     FromWorker::Clipboard(ClipData::Text(t)) => self.clip.push(t),
+                    FromWorker::Trust(t) => TRUST.with(|l| l.borrow_mut().push(serde_json::from_str(&t).expect("Eintrag vom Worker"))),
                     FromWorker::Custom(b) => self.custom.push(serde_json::from_slice(&b).expect("JSON vom Worker")),
                     FromWorker::Question { id: q, text, .. } => {
                         self.questions += 1;
@@ -525,6 +526,11 @@ fn tiles_render_independently() {
     drop(x);
 }
 
+thread_local! {
+    /// Vom Hilfsprozess gemeldete Zertifikate; der nächste Start bekommt sie mit (wie aus der Schlüsseldatenbank).
+    static TRUST: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Startet den Worker gegen `url` (Anmeldeseite) und wartet auf die Anmeldung.
 fn login_run(display: &str, data: &std::path::Path, url: &str, accept: bool, ignore: bool, rx: &mpsc::Receiver<(String, String)>) -> (Option<String>, Sess) {
     login_run_with(display, data, url, accept, ignore, serde_json::json!({"username_selector": "#user", "password_selector": "#pw", "submit_selector": "#go"}), rx)
@@ -536,7 +542,8 @@ fn login_run_with(display: &str, data: &std::path::Path, url: &str, accept: bool
         "allow_http": true,
         "ignore_certificate": ignore,
         "profile": "6f1c0000-0000-4000-8000-0000000000aa",
-        "login": login
+        "login": login,
+        "trust": TRUST.with(|l| l.borrow().clone())
     });
     let mut s = Sess::start(display, data, opts, 800, 600, accept);
     let deadline = Instant::now() + Duration::from_secs(if accept { 60 } else { 8 });
@@ -611,25 +618,27 @@ fn form_login_and_certificate_warning_offscreen() {
     assert!(s.log.iter().any(|t| t.contains("nicht vertrauenswürdig")), "{:#?}", s.log);
     drop(s);
 
-    // Angenommen ⇒ Anmeldung; Fingerabdruck im Profil gespeichert.
+    // Angenommen ⇒ Anmeldung; der Eintrag geht an das Hauptprogramm, im Profil liegt nichts.
     let (posted, s) = login_run(&display, data.path(), &url, true, false, &rx);
     expect_login(&posted, &s);
     assert_eq!(s.questions, 1);
-    assert!(profile.join("zertifikate.json").is_file());
+    assert!(!profile.join("zertifikate.json").exists());
+    assert_eq!(TRUST.with(|l| l.borrow().iter().map(|e| (e["kind"].clone(), e["host"].clone(), e["port"].clone())).collect::<Vec<_>>()), [("web".into(), "127.0.0.1".into(), port.into())]);
     drop(s);
 
-    // Neuer Start mit demselben Profil: keine Rückfrage mehr.
+    // Neuer Start mit dem Eintrag: keine Rückfrage mehr.
     let (posted, s) = login_run(&display, data.path(), &url, true, false, &rx);
     expect_login(&posted, &s);
     assert_eq!(s.questions, 0);
     drop(s);
 
     // Option „Zertifikatsprüfung abschalten“: frisches Profil, keine Rückfrage, nichts gespeichert.
+    TRUST.with(|l| l.borrow_mut().clear());
     let fresh = tempfile::tempdir().unwrap();
     let (posted, s) = login_run(&display, fresh.path(), &url, true, true, &rx);
     expect_login(&posted, &s);
     assert_eq!(s.questions, 0, "mit abgeschalteter Prüfung darf es keine Rückfrage geben: {:#?}", s.log);
-    assert!(!fresh.path().join("remotejoe/web-profile/6f1c0000-0000-4000-8000-0000000000aa/zertifikate.json").exists());
+    assert!(TRUST.with(|l| l.borrow().is_empty()), "nichts gemeldet");
     assert_eq!(viewable_windows(&display), 0);
     drop(s);
     drop(x);
