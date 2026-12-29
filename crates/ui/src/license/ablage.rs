@@ -1,6 +1,6 @@
-//! Zugang zur Ablage der Fassung mit Modulen: kennwortgeschützter Freigabe-Link (SeaFile, `/d/<token>/`).
+//! Quelle aus der Lizenz: HTTPS-Repository oder Freigabe-Link (`/d/<token>/`).
 //!
-//! Ablauf wie im Browser: Seite laden (Cookie `csrftoken`, verborgene Felder), Kennwort per POST senden
+//! Beim Freigabe-Link wie im Browser: Seite laden (Cookie `csrftoken`, verborgene Felder), Kennwort per POST senden
 //! (Sitzungs-Cookie), dann Ordner über `/api/v2.1/share-links/<token>/dirents/?path=…` lesen und Dateien über
 //! `/d/<token>/files/?p=…&dl=1` laden. Aufbau der Ablage: je Version ein Ordner (`0.1.50/`), darin je Plattform
 //! `windows/`, `ubuntu2404/`, `ubuntu2604/` mit Paket, `SHA256SUMS` und `SHA256SUMS.sig`.
@@ -10,16 +10,18 @@
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 
+use base64::Engine;
 use rj_update::http::{self, Control};
 use rj_update::Version;
 use rj_update::Limits;
 
-/// Angemeldete Sitzung an einem Freigabe-Link. Alle Abrufe laufen über einen Client mit offener Verbindung
+/// Sitzung an der lizenzierten Quelle. Alle Abrufe laufen über einen Client mit offener Verbindung
 /// (keep-alive), damit nicht jede Anfrage und jede Weiterleitung eine neue Verbindung öffnet.
 pub struct Sitzung {
     base: String,
     link: String,
     token: String,
+    basic: Option<zeroize::Zeroizing<String>>,
     cookies: Vec<(String, String)>,
     client: Mutex<http::Client>,
 }
@@ -111,15 +113,36 @@ impl Sitzung {
     }
 
     fn headers(&self) -> Vec<(String, String)> {
+        if let Some(auth) = &self.basic {
+            return vec![("Authorization".into(), auth.to_string())];
+        }
         vec![self.cookie_header(), ("Referer".into(), self.link.clone()), ("Accept".into(), "application/json, */*".into())]
     }
 
-    /// Am Freigabe-Link anmelden.
+    /// Freigabe anmelden oder HTTPS-Zugang vorbereiten. Das Repository prüft beim ersten Dateiabruf.
     pub fn anmelden(url: &str, kennwort: &str, cancel: Option<&AtomicBool>) -> Result<Sitzung, String> {
+        let url = url.trim();
+        let parsed = http::Url::parse(url).map_err(|_| "Ungültige Adresse der Update-Quelle.")?;
+        if !parsed.tls || url.contains(['?', '#', '\\']) || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("Die Update-Quelle benötigt eine gültige HTTPS-Adresse ohne Abfrage oder Fragment.".into());
+        }
+        if parsed.path != "/d" && !parsed.path.starts_with("/d/") {
+            let path = parsed.path.trim_end_matches('/');
+            if path.split('/').skip(1).any(|p| p.is_empty() || matches!(p, "." | "..") || p.contains('%')) {
+                return Err("Ungültiger Pfad der Update-Quelle.".into());
+            }
+            let base = url.trim_start_matches("https://").split('/').next().unwrap_or_default();
+            let base = format!("https://{base}");
+            let link = format!("{base}{}", path.strip_suffix("/erweiterungen").unwrap_or(path));
+            let credentials = zeroize::Zeroizing::new(format!("remotejoe:{kennwort}"));
+            let mut auth = zeroize::Zeroizing::new(String::from("Basic "));
+            base64::engine::general_purpose::STANDARD.encode_string(credentials.as_bytes(), &mut auth);
+            return Ok(Sitzung { base, link, token: String::new(), basic: Some(auth), cookies: Vec::new(), client: Mutex::new(http::Client::new()) });
+        }
         let (base, token) = parse_link(url)?;
         let link = format!("{base}/d/{token}/");
         let ctl = Control::new(Limits { max_bytes: 2 * 1024 * 1024, timeout: std::time::Duration::from_secs(30) }, cancel);
-        let mut s = Sitzung { base, link: link.clone(), token, cookies: Vec::new(), client: Mutex::new(http::Client::new()) };
+        let mut s = Sitzung { base, link: link.clone(), token, basic: None, cookies: Vec::new(), client: Mutex::new(http::Client::new()) };
         let r = s.client().request("GET", &link, &[], &[], &ctl).map_err(|e| format!("Update-Quelle {} nicht erreichbar (beim Laden der Anmeldeseite): {}", s.host(), http::describe(&e)))?;
         if r.status == 404 {
             return Err("Freigabe-Link nicht gefunden (abgelaufen oder gelöscht).".into());
@@ -148,6 +171,9 @@ impl Sitzung {
     /// Ordnerliste als Antwort – für einen fehlenden Ordner liefert die Freigabe eine Seite). Netz- und andere
     /// Fehler bleiben Fehler, mit Schritt und Rechner.
     pub fn ordner(&self, pfad: &str, cancel: Option<&AtomicBool>) -> Result<Option<Vec<Eintrag>>, String> {
+        if self.direkt() {
+            return Err("Diese Update-Quelle unterstützt keine Ordnerlisten.".into());
+        }
         let ctl = Control::new(Limits { max_bytes: 2 * 1024 * 1024, timeout: std::time::Duration::from_secs(30) }, cancel);
         let url = format!("{}/api/v2.1/share-links/{}/dirents/?path={}", self.base, self.token, enc(pfad));
         let r = self.client().request("GET", &url, &self.headers(), &[], &ctl).map_err(|e| format!("Fehler beim Auflisten von „{pfad}“ auf {}: {}", self.host(), http::describe(&e)))?;
@@ -158,10 +184,33 @@ impl Sitzung {
         }
     }
 
+    pub fn direkt(&self) -> bool {
+        self.basic.is_some()
+    }
+
+    // Nur bekannte Dateipfade unterhalb der lizenzierten Basis. Keine Verzeichnisauflistung.
+    fn direkt_laden(&self, pfad: &str, ctl: &Control) -> Result<Option<Vec<u8>>, String> {
+        if !pfad.starts_with("/erweiterungen/") || pfad.split('/').skip(1).any(|p| p.is_empty() || matches!(p, "." | "..") || p.contains('\\')) {
+            return Err("Ungültiger Dateipfad in der Update-Quelle.".into());
+        }
+        let url = format!("{}{}", self.link, enc(pfad));
+        let r = self.client().request("GET", &url, &self.headers(), &[], ctl)
+            .map_err(|e| format!("Abruf von {} fehlgeschlagen: {}", self.host(), http::describe(&e)))?;
+        match r.status {
+            200 => Ok(Some(r.body)),
+            404 => Ok(None),
+            401 | 403 => Err(format!("Zugang zur Update-Quelle {} abgelehnt (HTTP {}).", self.host(), r.status)),
+            status => Err(format!("Abruf von {} fehlgeschlagen (HTTP {status}).", self.host())),
+        }
+    }
+
     /// Datei laden (mit Größengrenze und optionaler Fortschrittsanzeige).
     pub fn datei(&self, pfad: &str, limits: Limits, cancel: Option<&AtomicBool>, progress: Option<&AtomicU64>) -> Result<Vec<u8>, String> {
         let mut ctl = Control::new(limits, cancel);
         ctl.progress = progress;
+        if self.direkt() {
+            return self.direkt_laden(pfad, &ctl)?.ok_or_else(|| format!("Datei „{pfad}“ fehlt in der Update-Quelle."));
+        }
         let url = format!("{}/d/{}/files/?p={}&dl=1", self.base, self.token, form_enc(pfad));
         let name = pfad.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(pfad);
         self.client().get(&url, &self.headers(), pfad, &ctl).map_err(|e| format!("Fehler beim Laden von „{name}“ von {}: {}", self.host(), http::describe(&e)))
@@ -171,7 +220,7 @@ impl Sitzung {
 /// Sitzung gegen einen lokalen Testserver (`http://127.0.0.1:<port>`), ohne Anmeldung.
 #[cfg(test)]
 pub(crate) fn test_sitzung(base: &str) -> Sitzung {
-    Sitzung { base: base.into(), link: format!("{base}/d/tok/"), token: "tok".into(), cookies: Vec::new(), client: Mutex::new(http::Client::new()) }
+    Sitzung { base: base.into(), link: format!("{base}/d/tok/"), token: "tok".into(), basic: None, cookies: Vec::new(), client: Mutex::new(http::Client::new()) }
 }
 
 /// Testserver: Antwort je Pfadanfang aus `routes`; „schliessen“ beendet die Verbindung ohne Antwort.
@@ -199,6 +248,7 @@ pub(crate) fn test_server(routes: Vec<(&'static str, &'static str)>) -> String {
                     let body = routes.iter().find(|(p, _)| path.starts_with(p)).map(|(_, b)| *b).unwrap_or("404");
                     let resp = match body {
                         "schliessen" => return,
+                        "401" => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_string(),
                         "404" => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
                         b => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
                     };
@@ -251,6 +301,22 @@ pub fn paket(version: &Version, platform: &str) -> Result<(&'static str, String)
         _ => format!("remotejoe-{v}-{platform}.tar.zst"),
     };
     Ok((ordner, name))
+}
+
+/// Optionale kleine Metadaten direkt laden. Nur 404 bedeutet „nicht vorhanden“.
+/// Beim Freigabe-Link ist die Verfügbarkeit aus der Ordnerliste bereits bekannt.
+pub fn metadaten(s: &Sitzung, dir: &str, name: &str, key: &ed25519_dalek::VerifyingKey,
+                 limits: Limits, cancel: Option<&AtomicBool>) -> Result<Option<Vec<u8>>, String> {
+    if !s.direkt() {
+        return datei_geprueft(s, dir, name, key, limits, cancel, None).map(Some);
+    }
+    let Some(data) = s.direkt_laden(&format!("{dir}{name}"), &Control::new(limits, cancel))? else {
+        return Ok(None);
+    };
+    let sig = s.datei(&format!("{dir}{}", rj_update::sign::SIG), limits, cancel, None)?;
+    let sums = s.datei(&format!("{dir}{}", rj_update::sign::SUMS), limits, cancel, None)?;
+    rj_update::sign::verify_package(key, &sums, &sig, name, &data).map_err(|e| e.to_string())?;
+    Ok(Some(data))
 }
 
 /// Datei `name` aus dem Ablageordner `dir` (mit `/` am Ende) laden und prüfen: Signatur der `SHA256SUMS` des
@@ -307,6 +373,54 @@ mod tests {
 <input type="hidden" name="token" value="a1b2c3" />
 <input type="password" name="password" id="password" class="form-control" autofocus />
 </form></body></html>"#;
+
+    #[test]
+    fn direct_source_needs_no_directory_login() {
+        let s = Sitzung::anmelden("https://example.org/downloads/", "test", None).unwrap();
+        assert_eq!(s.host(), "example.org");
+        assert_eq!(s.link, "https://example.org/downloads");
+        assert!(s.ordner("/", None).is_err());
+        for url in ["https://user@example.org/files/", "https://example.org/a/../b", "https://example.org/d/bad/path", "https://example.org/files/?token=bad"] {
+            assert!(Sitzung::anmelden(url, "test", None).is_err());
+        }
+        assert!(Sitzung::anmelden("http://example.org/downloads/", "test", None).is_err());
+        assert!(Sitzung::anmelden("https://example.org/d/", "test", None).is_err());
+    }
+
+    #[test]
+    fn direct_source_checks_metadata_and_package_without_listing() {
+        use rj_update::sign;
+        let key = sign::generate().unwrap();
+        let sums = sign::sums_text(&[
+            ("index.json".into(), sign::sha256_hex(b"index")),
+            ("paket".into(), sign::sha256_hex(b"inhalt")),
+            ("defekt".into(), sign::sha256_hex(b"anderer Inhalt")),
+        ]);
+        let sig = sign::sign(&key, sums.as_bytes());
+        let base = test_server(vec![
+            ("/repo/erweiterungen/SHA256SUMS.sig", Box::leak(sig.into_boxed_str())),
+            ("/repo/erweiterungen/SHA256SUMS", Box::leak(sums.into_boxed_str())),
+            ("/repo/erweiterungen/index.json", "index"),
+            ("/repo/erweiterungen/paket", "inhalt"),
+            ("/repo/erweiterungen/defekt", "inhalt"),
+            ("/repo/erweiterungen/gesperrt", "401"),
+        ]);
+        let dir = "/erweiterungen/";
+        let mut s = Sitzung::anmelden("https://example.org/repo/erweiterungen/", "test", None).unwrap();
+        assert_eq!(s.link, "https://example.org/repo");
+        assert_eq!(s.headers(), vec![("Authorization".to_string(), "Basic cmVtb3Rlam9lOnRlc3Q=".to_string())]);
+        s.link = format!("{base}/repo");
+        let read = |name| metadaten(&s, dir, name, &key.verifying_key(), Limits::default(), None);
+        assert_eq!(read("index.json").unwrap().unwrap(), b"index");
+        assert_eq!(read("fehlt").unwrap(), None);
+        assert!(read("gesperrt").unwrap_err().contains("401"));
+        assert!(read("../extern").is_err());
+        assert!(read("defekt").is_err());
+        let other = sign::generate().unwrap();
+        assert!(metadaten(&s, dir, "index.json", &other.verifying_key(), Limits::default(), None).is_err());
+        let data = datei_geprueft(&s, dir, "paket", &key.verifying_key(), Limits::default(), None, None).unwrap();
+        assert_eq!(data, b"inhalt");
+    }
 
     #[test]
     fn link_form_and_cookies() {

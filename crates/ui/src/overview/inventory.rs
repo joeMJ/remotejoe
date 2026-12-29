@@ -2,7 +2,7 @@
 //!
 //! Ein neuer, abweichender Wert aus einer Abfrage ersetzt den bisherigen nicht, sondern wird
 //! vorgemerkt und kann übernommen werden. Von Hand gesetzte Werte überschreibt die Automatik nie.
-//! Abgelegt wird je Ziel eine Datei `inventar/<ID>.json` im Datenordner (nie in der KDBX).
+//! Messungen liegen in `inventar/<ID>.json`. Manuelle Werte und der Status des Webzugangs reisen mit dem Ziel.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,14 @@ pub fn now() -> u64 {
 }
 
 impl Inventory {
+    /// Manuelle Felder ohne lokale Messwerte und Änderungsvorschläge.
+    pub fn portable_fields(&self) -> Self {
+        let mut saved = self.clone();
+        saved.fields.retain(|k, f| f.manual && FIELDS.contains(&k.as_str()));
+        for field in saved.fields.values_mut() { field.pending = None; }
+        saved
+    }
+
     /// Wert aus einer Abfrage anbieten: leeres Feld füllen, gleichen Wert bestätigen, abweichenden vormerken.
     pub fn offer(&mut self, key: &str, value: &str, source: &str, at: u64) {
         let value = value.trim();
@@ -129,11 +137,13 @@ pub fn device_kind(inv: &Inventory) -> Option<DeviceInfo> {
 #[derive(Debug, Clone)]
 pub struct Store {
     pub dir: Option<PathBuf>,
+    /// Nur während der geöffneten Sitzung. Auch die Massenabfrage erhält diesen Stand.
+    pub manual: BTreeMap<Uuid, Inventory>,
 }
 
 impl Store {
     pub fn default_location() -> Self {
-        Store { dir: rj_core::config::data_dir().map(|d| d.join("inventar")) }
+        Store { manual: BTreeMap::new(), dir: rj_core::config::data_dir().map(|d| d.join("inventar")) }
     }
 
     /// Datei für einen Schlüssel: Ziel-ID oder `gast-<Hypervisor-ID>-<Gast>` (nur sichere Zeichen).
@@ -166,7 +176,13 @@ impl Store {
     }
 
     pub fn load_key(&self, key: &str) -> Inventory {
-        self.path(key).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut inv: Inventory = self.path(key).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if let Some(saved) = Uuid::parse_str(key).ok().and_then(|id| self.manual.get(&id)) {
+            inv.fields.retain(|_, f| !f.manual);
+            inv.fields.extend(saved.fields.clone());
+            inv.web_way = saved.web_way;
+        }
+        inv
     }
 
     pub fn save_key(&self, key: &str, inv: &Inventory) -> Result<(), String> {
@@ -285,7 +301,7 @@ mod tests {
     #[test]
     fn store_round_trip_and_empty_inventory_removes_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store { dir: Some(dir.path().join("inventar")) };
+        let store = Store { manual: BTreeMap::new(), dir: Some(dir.path().join("inventar")) };
         let id = Uuid::new_v4();
         assert_eq!(store.load(id), Inventory::default());
         let mut inv = Inventory::default();

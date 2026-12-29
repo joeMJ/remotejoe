@@ -262,6 +262,36 @@ fn ftp_options(ep: &Endpoint, accepted: Option<String>, accept_once: bool) -> ft
     }
 }
 
+fn ftps_question(host: &str, port: u16, fingerprint: &str, previous: Option<&str>) -> Question {
+    let key = format!("{host}:{port}");
+    let changed = previous.is_some();
+    let text = if changed {
+        format!("Das Zertifikat von {key} hat sich geändert. Das kann auf einen Angriff hindeuten.")
+    } else {
+        format!("Das Zertifikat von {key} ist unbekannt. Prüfen Sie den Fingerabdruck, bevor Sie dem Server vertrauen.")
+    };
+    let detail = match previous {
+        Some(old) => format!("SHA-256: {fingerprint}\nBisher: {old}"),
+        None => format!("SHA-256: {fingerprint}"),
+    };
+    Question::security("cert", &text, &detail, host, port, rj_core::trust::X509, fingerprint, previous, changed)
+}
+
+fn confirm_ftps(host: &str, port: u16, fingerprint: &str, previous: Option<&str>,
+                trust: &rj_core::trust::TrustStore, ask: impl FnOnce(Question) -> bool) -> bool {
+    if !ask(ftps_question(host, port, fingerprint, previous)) {
+        return false;
+    }
+    // Eine zwischenzeitlich geänderte Vertrauensliste nicht mit einer veralteten Antwort überschreiben.
+    if trust.certificate(rj_core::TrustKind::Https, host, port).as_deref() != previous {
+        return false;
+    }
+    if !trust.accept_certificate(rj_core::TrustKind::Https, host, port, fingerprint) {
+        trust.note_once();
+    }
+    true
+}
+
 fn open_ftp(ep: &Endpoint, shared: &Arc<Shared>, trust: &rj_core::trust::TrustStore) -> Res<Conn> {
     let key = format!("{}:{}", ep.host, ep.port);
     let log = shared.log_sink();
@@ -270,39 +300,20 @@ fn open_ftp(ep: &Endpoint, shared: &Arc<Shared>, trust: &rj_core::trust::TrustSt
         Ok(s) => Ok(Conn::Ftp(Box::new(s))),
         Err(rj_files::FilesError::Certificate { fingerprint }) => {
             crate::https_ticket::note_seen(&key, &fingerprint);
-            // Geändertes Zertifikat: nur mit „bei Schlüsselfehlern fortfahren“, dann für diese Verbindung.
+            // Die bestehende Ausnahme gilt nur für den gerade gesehenen Fingerabdruck.
             if accepted.is_some() && crate::keyerrors::accept() {
-                crate::keyerrors::warn(crate::keyerrors::text("cert", &ep.host, ep.port, "SHA-256", &fingerprint, true));
+                crate::keyerrors::warn(crate::keyerrors::text("cert", &ep.host, ep.port, rj_core::trust::X509, &fingerprint, true));
                 shared.log(LogKind::Fehler, &format!("Geändertes Zertifikat nur für diese Verbindung angenommen: {fingerprint}"));
-                return ftp::Session::connect(ftp_options(ep, accepted, true), log).map(|s| Conn::Ftp(Box::new(s))).map_err(from_ftp);
+                return ftp::Session::connect(ftp_options(ep, Some(fingerprint), false), log).map(|s| Conn::Ftp(Box::new(s))).map_err(from_ftp);
             }
-            let changed = accepted.is_some();
-            let text = if changed {
-                format!("Das Zertifikat von {key} hat sich geändert. Das kann auf einen Angriff hindeuten.")
-            } else {
-                format!("Das Zertifikat von {key} ist unbekannt. Prüfen Sie den Fingerabdruck, bevor Sie dem Server vertrauen.")
-            };
-            let detail = match &accepted {
-                Some(old) => format!("SHA-256: {fingerprint}\nBisher: {old}"),
-                None => format!("SHA-256: {fingerprint}"),
-            };
-            let q = Question::security("cert", &text, &detail, &ep.host, ep.port, "SHA-256", &fingerprint, accepted.as_deref(), changed);
-            // Geändert: blockieren wie bei SSH-Zielen (keine Annahme über die Karte).
-            if changed {
-                shared.push_notice(&format!("{text} Verbindung abgelehnt."));
-                return Err(ConnError { text: format!("{text} Verbindung abgelehnt."), lost: false, cancelled: false });
+            let ok = confirm_ftps(&ep.host, ep.port, &fingerprint, accepted.as_deref(), trust, |q| {
+                shared.ask(q).is_some_and(|a| a.accept) && !shared.closing.load(std::sync::atomic::Ordering::Acquire)
+            });
+            if !ok {
+                return Err(ConnError { text: "Zertifikat nicht angenommen".into(), lost: false, cancelled: false });
             }
-            match shared.ask(q) {
-                Some(a) if a.accept => {
-                    // Gesperrt oder nur lesbar: gilt nur für diese Verbindung.
-                    if !trust.accept_certificate(rj_core::TrustKind::Https, &ep.host, ep.port, &fingerprint) {
-                        trust.note_once();
-                    }
-                    shared.log(LogKind::Status, &format!("Zertifikat angenommen: {fingerprint}"));
-                    ftp::Session::connect(ftp_options(ep, Some(fingerprint), false), log).map(|s| Conn::Ftp(Box::new(s))).map_err(from_ftp)
-                }
-                _ => Err(ConnError { text: "Zertifikat nicht angenommen".into(), lost: false, cancelled: false }),
-            }
+            shared.log(LogKind::Status, &format!("Zertifikat angenommen: {fingerprint}"));
+            ftp::Session::connect(ftp_options(ep, Some(fingerprint), false), log).map(|s| Conn::Ftp(Box::new(s))).map_err(from_ftp)
         }
         Err(rj_files::FilesError::Login(m)) if ep.opts.anonymous && ep.opts.encryption != FtpEncryption::Plain => Err(ConnError {
             text: format!("Anmeldung abgelehnt: {m}. Viele Server erlauben anonyme Anmeldungen nur unverschlüsselt (Verschlüsselung: „Nur einfaches FTP verwenden“)."),
@@ -368,4 +379,35 @@ fn open_sftp(ep: &Endpoint, shared: &Arc<Shared>, known: &KnownHosts, stop: &std
     let f = rt.block_on(until_lock(stop, conn.sftp_files())).map_err(cancelled)?.map_err(|e| ConnError { text: e.to_string(), lost: false, cancelled: false })?;
     shared.log(LogKind::Status, "SFTP-Sitzung bereit");
     Ok(Conn::Sftp { rt, conn, f })
+}
+
+#[cfg(test)]
+mod certificate_tests {
+    use super::*;
+
+    #[test]
+    fn ftps_question_identifies_certificate_and_shows_both_fingerprints() {
+        for old in [None, Some("old")] {
+            let q = ftps_question("example.org", 21, "new", old);
+            assert_eq!(q.kind, "cert");
+            assert_eq!(q.data["key_type"], "X.509");
+            assert_eq!(q.data["changed"], old.is_some());
+            assert_eq!(q.data["previous"].as_str(), old);
+            assert_eq!(q.data["fingerprint"], "new");
+            assert!(q.data["detail"].as_str().unwrap().contains("SHA-256: new"));
+        }
+    }
+
+    #[test]
+    fn ftps_replace_only_after_explicit_confirmation() {
+        let trust = rj_core::trust::TrustStore::with(Vec::new());
+        let kind = rj_core::TrustKind::Https;
+        let host = "example.org";
+        assert!(trust.accept_certificate(kind, host, 21, "old"));
+        assert!(!confirm_ftps(host, 21, "new", Some("old"), &trust, |_| false));
+        assert_eq!(trust.certificate(kind, host, 21).as_deref(), Some("old"));
+        assert!(confirm_ftps(host, 21, "new", Some("old"), &trust, |_| true));
+        assert!(!confirm_ftps(host, 21, "other", Some("old"), &trust, |_| true));
+        assert_eq!(trust.certificate(kind, host, 21).as_deref(), Some("new"));
+    }
 }

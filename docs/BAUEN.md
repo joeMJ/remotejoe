@@ -8,7 +8,7 @@
 ```sh
 sudo apt install build-essential pkg-config cmake clang libclang-dev \
     qt6-base-dev qt6-base-dev-tools qt6-svg-dev qmake6 \
-    freerdp3-dev libwinpr3-dev
+    freerdp3-dev libwinpr3-dev libdbus-1-dev
 # für den Web-Worker zusätzlich:
 sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev
 # Rust (stable) über https://rustup.rs

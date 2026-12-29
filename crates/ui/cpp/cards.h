@@ -213,7 +213,12 @@ public:
 	/// Gewählter Eintrag (Schlüssel, Zeile).
 	std::function<void(const QString&, QTreeWidgetItem*)> onSelect;
 
+protected:
+	void changeEvent(QEvent* e) override;
+
 private:
+	/// Symbolname einer Gruppe.
+	static constexpr int GlyphRole = Qt::UserRole + 40;
 	QHash<QString, QTreeWidgetItem*> m_items;
 	bool m_quiet = false;
 };
@@ -229,6 +234,7 @@ public:
 	void relayout();
 
 protected:
+	bool event(QEvent* e) override;
 	void resizeEvent(QResizeEvent* e) override;
 
 private:

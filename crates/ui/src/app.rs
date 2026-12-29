@@ -38,6 +38,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct App {
     pub config: Config,
+    pub(crate) portable_keys: std::collections::BTreeSet<String>,
     pub config_path: Option<PathBuf>,
     pub vault: Option<Vault>,
     /// Index zur Anzeige (aus dem Tresor oder Vorführdaten).
@@ -234,6 +235,7 @@ impl App {
             view: String::new(),
             sessions: Manager::new(Manager::default_worker_dir(), reconnect),
             config,
+            portable_keys: Default::default(),
             config_path,
             vault: None,
             index: if demo { tree::demo_index(500) } else { Index::default() },
@@ -390,7 +392,7 @@ impl App {
             let _ = tx.send(Err("Bitte zuerst die gesperrte Schlüsseldatenbank entsperren.".into()));
             return;
         }
-        if self.vault.as_ref().is_some_and(|v| v.is_dirty()) {
+        if self.vault.as_ref().is_some_and(|v| v.has_user_changes()) {
             let _ = tx.send(Err("Es gibt ungespeicherte Änderungen. Bitte zuerst speichern (Datei → Speichern).".to_string()));
             self.unlocking = Some(rx);
             return;
@@ -551,6 +553,22 @@ impl App {
         self.set_terminal_settings(&json!({ "font_size": next }).to_string())
     }
 
+    /// Nur das Profil mit tatsächlich übernommener externer Datei umstellen.
+    fn finish_index_import(&mut self) -> Result<(), String> {
+        if self.demo || self.config.index_storage != rj_core::config::IndexStorage::IndexFile {
+            return Ok(());
+        }
+        let Some(v) = self.vault.as_mut() else { return Ok(()) };
+        if v.finish_index_import().map_err(|e| e.to_string())? {
+            self.index = v.index().index.clone();
+            let path = self.config_path.as_deref().ok_or("Pfad der config.toml fehlt")?;
+            self.config.finish_index_import(path).map_err(|e| format!(
+                "Der Index ist bereits in der Hauptdatei gespeichert. config.toml konnte nicht umgestellt werden. Bitte erneut öffnen. {e}"
+            ))?;
+        }
+        Ok(())
+    }
+
     /// Merkt sich den Pfad der geöffneten KDBX und ihrer Schlüsseldatei in der Konfiguration (nicht im
     /// Demomodus). `key_file`: `None` lässt die gemerkte Schlüsseldatei unverändert.
     fn remember_kdbx_path(&mut self, path: &std::path::Path, key_file: Option<Option<PathBuf>>) {
@@ -628,6 +646,9 @@ impl App {
         self.trust_import = None;
         self.trust_run = None;
         if !self.demo {
+            self.portable_keys.clear();
+            self.overview.devices.clear();
+            self.overview.store.manual.clear();
             self.index = Index::default();
         }
         Ok(())
@@ -959,11 +980,12 @@ impl App {
 
     /// Es gibt Änderungen, die noch nicht in die Datei geschrieben sind.
     pub fn has_unsaved_changes(&self) -> bool {
-        self.recovery.is_some() || (!self.demo && self.vault.as_ref().is_some_and(|v| v.is_dirty()))
+        self.recovery.is_some() || (!self.demo && self.vault.as_ref().is_some_and(|v| v.has_user_changes()))
     }
 
     pub fn save(&mut self) -> Result<bool, String> {
         // Eintrag der Configuration Backups mit altem Titel („Konfigsicherung“) vor dem Schreiben umstellen.
+        self.bind_archive()?;
         self.cfgstore_rename_old_entry();
         let saved = match self.vault.as_mut() {
             Some(v) => v.save(None).map_err(|e| e.to_string())?,
@@ -998,6 +1020,8 @@ impl App {
         if self.view.is_empty() && filter.trim().is_empty() {
             let parents: std::collections::HashMap<Uuid, Uuid> = self.display_parents.values().flat_map(|m| m.iter().map(|(c, p)| (*c, *p))).collect();
             tree::nest(&mut nodes, &parents);
+            // Nur die Anzeige sortieren. Die Reihenfolge im Tresor und in eigenen Ansichten bleibt erhalten.
+            nodes.sort_by_key(|n| n.role == Some("templates"));
         }
         let json = serde_json::to_string(&nodes).unwrap_or_else(|_| "[]".into());
         json
@@ -1911,11 +1935,31 @@ impl App {
                         self.index.for_each_target(|_| n += 1);
                         let kdbx = v.path().to_path_buf();
                         self.vault = Some(v);
+                        let prepared = self.restore_portable().and_then(|_| {
+                            if !recovered { self.finish_index_import()?; }
+                            Ok(())
+                        });
+                        if let Err(reason) = prepared {
+                            if recovered {
+                                self.keyring_note = Some(reason);
+                            } else {
+                                // Kein zweiter Speicheranlauf beim Sperren eines fehlgeschlagenen Imports.
+                                self.vault = None;
+                                self.vault_lock = None;
+                                self.unlock_key_file = None;
+                                let _ = self.lock(true);
+                                out.push(UiEvent::UnlockFailed { reason });
+                                return out;
+                            }
+                        }
                         if recovered {
                             self.autosave.request(std::time::Instant::now());
                             self.keyring_note = Some("Speichern vor dem Sperren fehlgeschlagen. Änderungen wiederhergestellt. Bitte Speicherung prüfen.".into());
                         }
                         self.trust_sync();
+                        // Vor dem ersten Umbenennen die vorhandenen Kennzeichen aus Schema 15 ergänzen.
+                        // Erst die nächste reguläre Änderung übernimmt sie mit dem Index in den Tresor.
+                        crate::sitesetup::classify(&mut self.index, &crate::sitesetup::login_kinds(), &crate::plugins::template_folders());
                         // Lizenz aus der Schlüsseldatenbank übernehmen (Fassung mit Modulen; gilt nach dem Neustart).
                         crate::modules::lizenz_nach_entsperren(self);
                         // Web-Ziele aus älteren Importen (ganze Adresse im Host-Feld) reparieren.
@@ -2567,4 +2611,81 @@ fn open_vault(path: &str, password: Secret, key_file: Option<String>, storage: r
         key = key.with_key_file(std::path::Path::new(&k)).map_err(|e| format!("Schlüsseldatei: {e}"))?;
     }
     Vault::open(std::path::Path::new(path), key, storage).map(|v| (v, lock)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod index_import_tests {
+    use super::*;
+    use rj_core::config::IndexStorage::{IndexFile, KdbxCustomData};
+    use rj_kdbx::{configstore::ConfigStore, index_file, KdfChoice, MasterKey, Vault};
+    use std::fs;
+
+    #[test]
+    fn external_index_is_verified_before_profile_cleanup() {
+        for block_config in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("example.kdbx");
+            let cp = dir.path().join("config.toml");
+            let ip = index_file::path_for(&p);
+            let key = || MasterKey::password("test");
+            let pw = rj_core::Secret::from_str_exact("test");
+            ConfigStore::open_or_create(&p, &pw, KdfChoice::Weak, "Test").unwrap().save().unwrap();
+            let original = fs::read(&p).unwrap();
+            let mut idx = rj_core::Index::default();
+            idx.root.name = "External".into();
+            let mut old = serde_json::to_value(&idx).unwrap();
+            old["schema_version"] = 15.into();
+            old["min_program"] = "0.1.92".into();
+            let side = index_file::encrypt_v1(&key(), &serde_json::to_vec(&old).unwrap()).unwrap();
+            fs::write(&ip, &side).unwrap();
+            let config = "index_storage = 'index-file'\n[custom]\nname = 'keep'\n";
+            fs::write(&cp, config).unwrap();
+            let mut app = App::new(false);
+            app.config_path = Some(cp.clone());
+            app.config = Config::load(&cp).unwrap();
+            let v = Vault::open(&p, key(), IndexFile).unwrap();
+            app.index = v.index().index.clone();
+            app.vault = Some(v);
+            app.restore_portable().unwrap();
+            let lock = rj_core::fsutil::WriteLock::try_acquire(&p).unwrap();
+            assert!(app.finish_index_import().is_err());
+            assert_eq!(fs::read(&p).unwrap(), original);
+            assert_eq!(fs::read_to_string(&cp).unwrap(), config);
+            drop(lock);
+            if block_config {
+                let lock = rj_core::fsutil::WriteLock::try_acquire(&cp).unwrap();
+                assert!(app.finish_index_import().is_err());
+                assert_eq!(app.config.index_storage, IndexFile);
+                assert_eq!(fs::read_to_string(&cp).unwrap(), config);
+                drop(lock);
+                app.vault = Some(Vault::open(&p, key(), IndexFile).unwrap());
+            }
+            app.finish_index_import().unwrap();
+            assert_eq!(app.config.index_storage, KdbxCustomData);
+            assert_eq!(fs::read(rj_core::fsutil::backup_path(&p)).unwrap(), original);
+            let verified = Vault::open(&p, key(), KdbxCustomData).unwrap();
+            assert_eq!(verified.index().original_version, 16);
+            assert_eq!(verified.index().index.root, idx.root);
+            assert_eq!(verified.index().index.revision, 1);
+            let migrated = fs::read(&p).unwrap();
+            app.config.save(&cp).unwrap();
+            app.finish_index_import().unwrap();
+            let after = fs::read_to_string(cp).unwrap();
+            assert!(!after.contains("index_storage"));
+            assert!(after.contains("keep"));
+            assert_eq!(fs::read(ip).unwrap(), side);
+            assert_eq!(fs::read(p).unwrap(), migrated);
+        }
+    }
+
+    #[test]
+    fn unrelated_embedded_vault_does_not_clear_external_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _, _) = crate::testing::app_with_vault(dir.path());
+        app.config_path = Some(dir.path().join("config.toml"));
+        app.config.index_storage = IndexFile;
+        app.finish_index_import().unwrap();
+        assert_eq!(app.config.index_storage, IndexFile);
+        assert!(!app.config_path.unwrap().exists());
+    }
 }

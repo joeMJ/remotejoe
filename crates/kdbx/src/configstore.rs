@@ -37,6 +37,7 @@ pub struct ConfigStore {
     path: PathBuf,
     key: MasterKey,
     db: Database,
+    disk: Option<crate::Fingerprint>,
 }
 
 /// Zufallskennwort für die Ablage-KDBX (32 Byte, Base64).
@@ -60,8 +61,14 @@ impl ConfigStore {
     /// Öffnet die Datei; gibt es sie nicht, eine neue (erst mit [`save`](Self::save) geschrieben).
     pub fn open_or_create(path: &Path, password: &Secret, kdf: KdfChoice, title: &str) -> Result<ConfigStore, VaultError> {
         let key = MasterKey { password: Some(password.clone()), key_file: None };
-        let db = if path.exists() {
-            Database::parse(&fs::read(path)?, key.to_db_key()?)?
+        let raw = match fs::read(path) {
+            Ok(data) => Some(data),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let disk = raw.as_ref().map(|bytes| crate::fingerprint(bytes));
+        let db = if let Some(data) = raw {
+            Database::parse(&data, key.to_db_key()?)?
         } else {
             let mut config = DatabaseConfig::default();
             config.kdf_config = kdf.config();
@@ -71,7 +78,13 @@ impl ConfigStore {
             db.meta.database_name = Some(title.to_string());
             db
         };
-        Ok(ConfigStore { path: path.to_path_buf(), key, db })
+        Ok(ConfigStore { path: path.to_path_buf(), key, db, disk })
+    }
+
+    /// Einen erfolgreich geöffneten Altbestand erst beim nächsten Speichern unter neuer Kennung ablegen.
+    pub fn save_as_new(&mut self, path: PathBuf) {
+        self.path = path;
+        self.disk = None;
     }
 
     fn group(&mut self, name: &str) -> GroupId {
@@ -155,9 +168,18 @@ impl ConfigStore {
             fs::create_dir_all(dir)?;
         }
         let _lock = WriteLock::try_acquire(&self.path)?;
+        let current = match fs::read(&self.path) {
+            Ok(data) => Some(crate::fingerprint(&data)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if current != self.disk {
+            return Err(std::io::Error::other("Ablage zwischenzeitlich geändert, bitte erneut öffnen").into());
+        }
         let mut out = Vec::new();
         self.db.save(&mut out, self.key.to_db_key()?)?;
         atomic_write_locked(&self.path, &out)?;
+        self.disk = Some(crate::fingerprint(&out));
         Ok(out.len() as u64)
     }
 }
@@ -165,6 +187,19 @@ impl ConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_creation_does_not_replace_another_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.kdbx");
+        let open = || ConfigStore::open_or_create(&path, &Secret::from_str_exact(&random_password()), KdfChoice::Weak, "Test").unwrap();
+        let mut first = open();
+        let mut second = open();
+        first.save().unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(second.save().is_err());
+        assert_eq!(before, fs::read(&path).unwrap());
+    }
 
     #[test]
     fn stands_are_kept_compared_and_reopened() {

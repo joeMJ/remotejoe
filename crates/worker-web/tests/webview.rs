@@ -75,6 +75,8 @@ var sr=h.attachShadow({mode:'open'});sr.innerHTML=\"<form method='post' action='
             .into(),
 "/streng" => STRICT.into(),
         "/zk" => ZK_LIKE.into(),
+        // Zufallsteil ohne Ziffer.
+        "/zk-buchstaben" => ZK_LIKE.replace("Math.random().toString(36).slice(2,6)", "'geqn'"),
         "/rot" => "<html><body style='margin:0;background:#ff0000' onclick=\"fetch('/ev?rot')\"></body></html>".into(),
         // Läuft ständig weiter (Farbwechsel), damit Bilder auch ohne Fokus kommen.
         "/blau" => "<html><body style='margin:0;background:#0000ff'><script>var n=0;setInterval(function(){n++;\
@@ -692,16 +694,18 @@ fn field_detection_avoids_random_ids() {
     let Some(x) = xvfb() else { return };
     let data = tempfile::tempdir().unwrap();
     let (port, _rx) = http_server();
-    let opts = serde_json::json!({"url": format!("http://127.0.0.1:{port}/zk"), "allow_http": true, "profile": "erkennen-zk"});
-    let mut s = Sess::start(&x.display, data.path(), opts, 800, 600, true);
-    assert!(s.wait(60, |s| s.custom.iter().any(|c| c["ev"] == "status" && c["loading"] == false)), "Seite nicht geladen");
-    s.command(serde_json::json!({"op": "detect"}));
-    assert!(s.wait(20, |s| s.custom.iter().any(|c| c["ev"] == "fields")), "keine Felder gemeldet");
-    let f = s.custom.iter().find(|c| c["ev"] == "fields").unwrap().clone();
-    let sel = |k: &str| -> Vec<String> { f[k].as_array().unwrap().iter().map(|e| e["selector"].as_str().unwrap().to_string()).collect() };
-    assert_eq!(sel("users"), [r#"input[placeholder="Benutzername"]"#], "{f}");
-    assert_eq!(sel("passwords"), [r#"input[placeholder="Kennwort"]"#], "{f}");
-    assert!(sel("submits").contains(&"button.btn-login".to_string()), "{f}");
+    for page in ["zk", "zk-buchstaben"] {
+        let opts = serde_json::json!({"url": format!("http://127.0.0.1:{port}/{page}"), "allow_http": true, "profile": format!("erkennen-{page}")});
+        let mut s = Sess::start(&x.display, data.path(), opts, 800, 600, true);
+        assert!(s.wait(60, |s| s.custom.iter().any(|c| c["ev"] == "status" && c["loading"] == false)), "Seite nicht geladen");
+        s.command(serde_json::json!({"op": "detect"}));
+        assert!(s.wait(20, |s| s.custom.iter().any(|c| c["ev"] == "fields")), "keine Felder gemeldet");
+        let f = s.custom.iter().find(|c| c["ev"] == "fields").unwrap().clone();
+        let sel = |k: &str| -> Vec<String> { f[k].as_array().unwrap().iter().map(|e| e["selector"].as_str().unwrap().to_string()).collect() };
+        assert_eq!(sel("users"), [r#"input[placeholder="Benutzername"]"#], "{f}");
+        assert_eq!(sel("passwords"), [r#"input[placeholder="Kennwort"]"#], "{f}");
+        assert!(sel("submits").contains(&"button.btn-login".to_string()), "{f}");
+    }
 }
 
 #[test]

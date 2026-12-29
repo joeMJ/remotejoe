@@ -55,6 +55,18 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+// Bei einem Abbruch zwischen dem Schreiben der beiden Dateien lässt sich die
+// zugehörige Übernahme erkennen, ohne den alten Index nochmals anzuwenden.
+const IMPORT_SOURCE: &str = "remotejoe.import.source.sha256";
+
+pub(crate) fn record_import(db: &mut Database, sha: &[u8; 32]) {
+    set_str(db, IMPORT_SOURCE, hex(sha));
+}
+
+pub(crate) fn import_source(db: &Database) -> Result<Option<String>, IndexStoreError> {
+    get_str(db, IMPORT_SOURCE)
+}
+
 /// Liest den rohen JSON-Text des Index; `None`, wenn keiner vorhanden ist.
 pub fn read_raw(db: &Database) -> Result<Option<String>, IndexStoreError> {
     let json = if let Some(s) = get_str(db, KEY)? {

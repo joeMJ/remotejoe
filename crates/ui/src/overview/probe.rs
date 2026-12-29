@@ -60,15 +60,43 @@ pub fn port_list(extra: Option<(u16, &str)>) -> Vec<(u16, String)> {
 /// einer Pause nicht; das System wiederholt es erst nach etwa 1 s (Befund an einem Netzgerät, 0.1.90).
 pub const RETRY: Duration = Duration::from_millis(2500);
 
+/// Verbindungsversuch. `quick`: Eine Ablehnung sofort melden. Windows wiederholt das SYN nach einer Ablehnung sonst mehrmals und
+/// meldet einen geschlossenen Port erst nach rund 2 s; er sähe dann aus wie ein stummer.
+#[cfg(not(windows))]
+fn connect(addr: &SocketAddr, limit: Duration, _quick: bool) -> std::io::Result<TcpStream> {
+    TcpStream::connect_timeout(addr, limit)
+}
+
+#[cfg(windows)]
+fn connect(addr: &SocketAddr, limit: Duration, quick: bool) -> std::io::Result<TcpStream> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAIoctl, SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_PARAMETERS, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+    };
+    let s = socket2::Socket::new(socket2::Domain::for_address(*addr), socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    if quick {
+        let p = TCP_INITIAL_RTO_PARAMETERS {
+            Rtt: u16::MAX,
+            MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+        };
+        let mut n = 0u32;
+        // Kennt das System die Einstellung nicht, bleibt es beim üblichen Verhalten; darum ohne Auswertung.
+        // SAFETY: gültiger Socket, `p` und `n` leben während des Aufrufs, keine Ausgabe, nicht überlappend.
+        unsafe { WSAIoctl(s.as_raw_socket() as usize, SIO_TCP_INITIAL_RTO, std::ptr::from_ref(&p).cast(), std::mem::size_of_val(&p) as u32, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut(), None) };
+    }
+    s.connect_timeout(&(*addr).into(), limit)?;
+    Ok(s.into())
+}
+
 /// Alle Ports gleichzeitig prüfen (je ein Faden, kurze Zeitgrenze). Ports, die in die Zeitgrenze laufen (nicht
 /// abgelehnt), werden einmal mit [`RETRY`] nachgeprüft.
 pub fn scan(ip: IpAddr, ports: &[(u16, String)], timeout: Duration) -> Vec<Service> {
-    let try_all = |list: Vec<(u16, String)>, limit: Duration| -> Vec<(Service, bool)> {
+    let try_all = |list: Vec<(u16, String)>, limit: Duration, quick: bool| -> Vec<(Service, bool)> {
         let handles: Vec<_> = list
             .into_iter()
             .map(|(port, name)| {
                 std::thread::spawn(move || {
-                    let r = TcpStream::connect_timeout(&SocketAddr::new(ip, port), limit);
+                    let r = connect(&SocketAddr::new(ip, port), limit, quick);
                     let silent = matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock);
                     (Service { port, name, open: r.is_ok() }, silent)
                 })
@@ -76,11 +104,11 @@ pub fn scan(ip: IpAddr, ports: &[(u16, String)], timeout: Duration) -> Vec<Servi
             .collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     };
-    let first = try_all(ports.to_vec(), timeout);
+    let first = try_all(ports.to_vec(), timeout, true);
     let again: Vec<(u16, String)> = first.iter().filter(|(_, silent)| *silent).map(|(s, _)| (s.port, s.name.clone())).collect();
     let mut out: Vec<Service> = first.into_iter().map(|(s, _)| s).collect();
     if !again.is_empty() {
-        for (s, _) in try_all(again, RETRY.max(timeout)) {
+        for (s, _) in try_all(again, RETRY.max(timeout), false) {
             if let Some(o) = out.iter_mut().find(|o| o.port == s.port) {
                 o.open = s.open;
             }

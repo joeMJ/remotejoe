@@ -684,6 +684,20 @@ impl App {
                 let id = id_of(&c, "id").ok_or(EditError::NotFound)?;
                 let parent = id_of(&c, "parent").unwrap_or(idx.root.id);
                 let pos = c.get("pos").and_then(Value::as_u64).map(|p| p as usize);
+                let pos = if parent == idx.root.id && idx.login(id).is_none() {
+                    id_of(&c, "anchor").and_then(|anchor| {
+                        idx.root.children.iter().position(|n| n.id() == anchor)
+                            .map(|i| {
+                                // Templates steht sichtbar zuletzt, im Tresor aber an Position 0.
+                                // Auf beiden Seiten dieser festen Zeile endet der frei sortierbare Bereich.
+                                if matches!(&idx.root.children[i], Node::Folder(f) if f.role == Some(rj_core::FolderRole::Templates)) {
+                                    idx.root.children.len()
+                                } else {
+                                    i + usize::from(c["after"].as_bool().unwrap_or(false))
+                                }
+                            })
+                    }).or(pos)
+                } else { pos };
                 edit::move_node(idx, id, parent, pos).map(|_| json!({ "ok": true }))
             }),
             "sort" => {
@@ -1003,15 +1017,8 @@ impl App {
             // Anlegen gilt als gespeichert (wie Änderungen aus Erweiterungen): sofort speichern; ein Fehler steht in
             // `save_error`, die Änderungen bleiben dann offen.
             "trust" => self.op_trust(&c),
-            "templates_folder_create" => self.templates_folder_create().map(|mut r| {
-                if r["created"].as_u64().unwrap_or(0) > 0 {
-                    match self.save_now(std::time::Instant::now()) {
-                        Some(e) => r["save_error"] = json!(e),
-                        None => r["saved"] = json!(!self.has_unsaved_changes()),
-                    }
-                }
-                r
-            }),
+            "templates_folder_create" => self.templates_folder_create(),
+            "templates_assign" => self.templates_assign(&c),
             "templates_folder_info" => Ok(self.templates_folder_info()),
             "ov_field" => self.overview_field(&c),
             "ov_run" => self.overview_run(&c),
@@ -2564,6 +2571,7 @@ impl App {
             _ => None,
         };
         // Eintrag der Configuration Backups mit altem Titel („Konfigsicherung“) vor dem Schreiben umstellen.
+        if let Err(e) = self.bind_archive() { return err(e); }
         self.cfgstore_rename_old_entry();
         let Some(v) = self.vault.as_mut() else {
             return json!({ "saved": false, "notice": "Vorführdaten werden nicht gespeichert" }).to_string();

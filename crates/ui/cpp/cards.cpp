@@ -1,6 +1,7 @@
 #include <array>
 #include "cards.h"
 #include "faicons.h"
+#include "rjtone.h"
 
 #include <QtGui/QPixmap>
 
@@ -89,6 +90,9 @@ void setPill(QLabel* l, const QString& text, const QString& kind)
 		l->setProperty("rjPill", kind);
 		l->style()->unpolish(l);
 		l->style()->polish(l);
+		// Den Innenrand übernimmt der Rahmen erst mit diesem Ereignis; sonst bleibt die Plakette zu schmal.
+		QEvent change(QEvent::StyleChange);
+		QCoreApplication::sendEvent(l, &change);
 	}
 }
 
@@ -458,7 +462,7 @@ QIcon glyphIcon(Glyph g)
 	return QIcon(new GlyphEngine(g));
 }
 
-QIcon plugIcon(const QColor& c)
+static QIcon drawPlugIcon(const QColor& c)
 {
 	QIcon icon;
 	for (int px : { 16, 32, 64 })
@@ -484,6 +488,11 @@ QIcon plugIcon(const QColor& c)
 		icon.addPixmap(pm);
 	}
 	return icon;
+}
+
+QIcon plugIcon(const QColor& c)
+{
+	return rjLiveIcon([c] { return drawPlugIcon(rjInk(c)); });
 }
 
 QString poeStage(const QJsonObject& port)
@@ -586,9 +595,22 @@ void FlowBox::relayout()
 {
 	m_flow->invalidate();
 	const int h = m_flow->heightForWidth(qMax(1, width()));
-	setMinimumHeight(h);
-	setMaximumHeight(h);
+	if (h != minimumHeight() || h != maximumHeight())
+		setFixedHeight(h);
 	m_flow->setGeometry(rect());
+}
+
+bool FlowBox::event(QEvent* e)
+{
+	const bool r = QWidget::event(e);
+	// Nur die Höhe anpassen. relayout() würde über invalidate() ein weiteres LayoutRequest auslösen.
+	if (e->type() == QEvent::LayoutRequest)
+	{
+		const int h = m_flow->heightForWidth(qMax(1, width()));
+		if (h != minimumHeight() || h != maximumHeight())
+			setFixedHeight(h);
+	}
+	return r;
 }
 
 void FlowBox::resizeEvent(QResizeEvent* e)
@@ -705,7 +727,7 @@ AreaTree::AreaTree(QWidget* parent)
 	setItemsExpandable(false);
 	setSelectionMode(QAbstractItemView::SingleSelection);
 	setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	setStyleSheet(QStringLiteral("QTreeWidget#areaTree { background: transparent; border: none; outline: 0; }"
+	setStyleSheet(QStringLiteral("QTreeWidget#areaTree { background: palette(base); border: none; outline: 0; }"
 	                             "QTreeWidget#areaTree::item { padding: 5px 2px; border: none; }"
 	                             "QTreeWidget#areaTree::item:selected { background: palette(highlight); color: palette(highlighted-text); }"
 	                             "QTreeWidget#areaTree::item:hover:!selected { background: palette(alternate-base); }"));
@@ -730,12 +752,23 @@ AreaTree::AreaTree(QWidget* parent)
 	});
 }
 
+void AreaTree::changeEvent(QEvent* e)
+{
+	QTreeWidget::changeEvent(e);
+	// Gruppensymbole stehen in der Hervorhebungsfarbe; nach einem Palettenwechsel neu zeichnen.
+	if (e->type() == QEvent::PaletteChange)
+		for (QTreeWidgetItemIterator i(this); *i; ++i)
+			if (const QString glyph = (*i)->data(0, GlyphRole).toString(); !glyph.isEmpty())
+				(*i)->setIcon(0, faIcon(glyph, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText)));
+}
+
 QTreeWidgetItem* AreaTree::addGroup(const QString& glyph, const QString& text, QTreeWidgetItem* parent, const QString& key)
 {
 	auto* it = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(this);
 	it->setText(0, text);
 	if (!glyph.isEmpty())
 		it->setIcon(0, faIcon(glyph, palette().color(QPalette::Highlight), palette().color(QPalette::HighlightedText)));
+	it->setData(0, GlyphRole, glyph);
 	QFont f = font();
 	f.setWeight(QFont::DemiBold);
 	it->setFont(0, f);
@@ -769,7 +802,7 @@ void AreaTree::setMark(const QString& key, const QString& text, bool warn)
 	QFont f = font();
 	f.setPointSizeF(f.pointSizeF() * 0.85);
 	it->setFont(1, f);
-	it->setForeground(1, warn ? QBrush(QColor(0xc7, 0x77, 0x00)) : palette().brush(QPalette::PlaceholderText));
+	it->setForeground(1, warn ? QBrush(rjInk(QColor(0xc7, 0x77, 0x00))) : palette().brush(QPalette::PlaceholderText));
 	it->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
 }
 

@@ -42,6 +42,8 @@ public:
 	/// Ziel (`id`) oder Gast (`hv`, `guest`, `name`, `state`, `address`) anzeigen; lädt die Daten und startet
 	/// die Prüfung der Dienste. `icon`: Symbol wie im Baum.
 	void showSubject(const QJsonObject& subject, const QIcon& icon = QIcon());
+	/// Symbol der Kopfkarte (nach einem Palettenwechsel neu).
+	void setHeadIcon(const QIcon& icon);
 	QString targetName() const override { return m_name; }
 	/// Gespeicherte Angaben neu anzeigen (z. B. nach dem Umbenennen). Das zuletzt gezeigte Ergebnis der Dienste bleibt
 	/// stehen; neu geprüft wird nur, wenn sich Adresse, Protokoll oder Port des Ziels geändert haben.

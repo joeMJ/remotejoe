@@ -409,6 +409,7 @@ private:
 	bool m_treeLoaded = false;
 	/// Noch nie entsperrt: beim ersten Entsperren gilt der Startzustand des Baums.
 	bool m_firstUnlock = true;
+	QString m_lastUnlockedPath;
 	// Vom erfolgreichen Sperren bis zum bestätigten Entsperrereignis.
 	bool m_sessionProtected = false;
 	/// Aufklappen durch das Programm (Wiederherstellen, Suche): dabei keine Gäste laden.

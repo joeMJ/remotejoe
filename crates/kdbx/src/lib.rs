@@ -3,8 +3,8 @@
 //! Geheimnisse liegen als gewöhnliche KeePass-Einträge in der Datei. Neue
 //! Einträge legt das Programm in der Gruppe `remotejoe` an; geändert werden
 //! nur Einträge innerhalb dieser Gruppe. Der Index liegt verschlüsselt als
-//! Datenbank-`CustomData` (siehe [`index_store`]) oder als eigene Datei
-//! neben der KDBX (siehe [`index_file`]).
+//! Datenbank-`CustomData` (siehe [`index_store`]). Früher separate Daten
+//! werden nur importiert (siehe [`index_file`]).
 
 #[cfg(feature = "configstore")]
 pub mod configstore;
@@ -46,6 +46,8 @@ pub enum VaultError {
     Index(#[from] index_store::IndexStoreError),
     #[error("Indexdatei: {0}")]
     IndexFile(#[from] index_file::IndexFileError),
+    #[error("Indeximport: {0}")]
+    Import(&'static str),
     #[error("Index ist schreibgeschützt (neuere Schema-Version)")]
     IndexReadOnly,
     #[error(
@@ -263,18 +265,21 @@ pub struct Vault {
     /// Index wie zuletzt geladen bzw. gespeichert: Stimmt der aktuelle wieder damit überein (z. B. nach
     /// Rückgängig), gilt er nicht mehr als geändert.
     clean_index: Option<Index>,
+    /// Automatisch übernommene Daten vor der ersten Benutzeränderung. Der
+    /// unveränderte Stand auf der Platte bleibt separat für den Konfliktabgleich.
+    migration_baseline: Option<Index>,
     ops: Vec<EntryOp>,
     /// In dieser Sitzung von remotejoe angelegte Einträge (auch nach dem Speichern).
     created: BTreeSet<Uuid>,
-    /// Abgeleiteter Schlüssel der Indexdatei (nur bei `IndexStorage::IndexFile`).
-    index_file_key: Option<index_file::FileKey>,
+    /// Beim Import bis zum erfolgreichen Speichern gegen parallele Änderungen prüfen.
+    import_sha: Option<[u8; 32]>,
     /// Beim letzten Speichern von KDBX 4.0 auf 4.1 umgestellt (#77; für einen einmaligen Hinweis).
     format_upgraded: bool,
 }
 
 impl Vault {
     /// Legt eine neue, leere KDBX an (noch nicht gespeichert).
-    pub fn create(path: &Path, key: MasterKey, kdf: KdfChoice, storage: IndexStorage) -> Vault {
+    pub fn create(path: &Path, key: MasterKey, kdf: KdfChoice, _storage: IndexStorage) -> Vault {
         let mut config = DatabaseConfig::default();
         config.kdf_config = kdf.config();
         let mut db = Database::with_config(config);
@@ -284,16 +289,17 @@ impl Vault {
             path: path.to_path_buf(),
             key,
             db,
-            storage,
+            storage: IndexStorage::KdbxCustomData,
             disk: None,
             index: LoadedIndex { index: Index::default(), original_version: rj_core::SCHEMA_VERSION, read_only: false, notice: None },
             base_index_sha: None,
             index_dirty: true,
             format_upgraded: false,
             clean_index: None,
+            migration_baseline: None,
             ops: Vec::new(),
             created: BTreeSet::new(),
-            index_file_key: None,
+            import_sha: None,
         }
     }
 
@@ -311,58 +317,78 @@ impl Vault {
             path: path.to_path_buf(),
             key,
             db,
-            storage,
+            storage: IndexStorage::KdbxCustomData,
             disk: Some(fingerprint(&bytes)),
             index: LoadedIndex { index: Index::default(), original_version: rj_core::SCHEMA_VERSION, read_only: false, notice: None },
             base_index_sha: None,
             index_dirty: false,
             format_upgraded: false,
             clean_index: None,
+            migration_baseline: None,
             ops: Vec::new(),
             created: BTreeSet::new(),
-            index_file_key: None,
+            import_sha: None,
         };
-        let (loaded, fk) = Self::load_index(storage, &v.path, &v.key, &v.db)?;
-        v.index_file_key = fk;
-        match loaded {
-            Some((loaded, sha)) => {
-                v.index = loaded;
-                v.base_index_sha = Some(sha);
+        let embedded = index_store::read(&v.db)?;
+        let side = index_file::path_for(path);
+        let mut loaded = embedded;
+        if loaded.as_ref().is_none_or(|(idx, _)| idx.original_version < 16) {
+            if side.try_exists()? {
+                if loaded.is_some() {
+                    return Err(VaultError::Import("Zwei alte Indexstände gefunden. Bitte die Zuordnung vor dem Import prüfen."));
+                }
+                if storage != IndexStorage::IndexFile {
+                    return Err(VaultError::Import("Externer Index gefunden. Bitte im ursprünglichen Profil mit index_storage = index-file importieren."));
+                }
+                let src = index_file::read(&side, &v.key)?.ok_or(VaultError::Import("Indexdatei fehlt"))?;
+                if src.loaded.read_only {
+                    return Err(VaultError::IndexReadOnly);
+                }
+                v.import_sha = Some(src.sha);
+                loaded = Some((src.loaded, src.sha));
+            } else if storage == IndexStorage::IndexFile && loaded.is_none() {
+                return Err(VaultError::Import("Externer Index fehlt. Bitte die zugehörige .rjindex bereitstellen."));
             }
-            None => v.index_dirty = false,
+        }
+        if let Some((mut idx, sha)) = loaded {
+            if v.import_sha.is_some() {
+                idx.notice = Some("Externer Index zur Übernahme geladen.".into());
+            }
+            v.index_dirty = v.import_sha.is_some() || idx.original_version < 16;
+            v.index = idx;
+            v.base_index_sha = Some(sha);
         }
         v.clean_index = Some(v.index.index.clone());
         Ok(v)
     }
 
-    #[allow(clippy::type_complexity)]
-    fn load_index(
-        storage: IndexStorage,
-        path: &Path,
-        key: &MasterKey,
-        db: &Database,
-    ) -> Result<(Option<(LoadedIndex, [u8; 32])>, Option<index_file::FileKey>), VaultError> {
-        match storage {
-            IndexStorage::KdbxCustomData => Ok((index_store::read(db)?, None)),
-            IndexStorage::IndexFile => match index_file::read(&index_file::path_for(path), key)? {
-                Some(r) => Ok((Some((r.loaded, r.sha)), r.key)),
-                None => Ok((None, None)),
-            },
+    /// Aufruf im alten Profil nach Ergänzung der portablen Daten.
+    /// Erst bei true darf der Aufrufer die externe Einstellung entfernen.
+    pub fn finish_index_import(&mut self) -> Result<bool, VaultError> {
+        if self.import_sha.is_none() {
+            // Der Schreibvorgang der TOML kann separat fehlgeschlagen sein.
+            // Eine fremde interne Datenbank darf das Profil nicht umstellen.
+            let Some(source) = index_store::import_source(&self.db)? else { return Ok(false) };
+            if self.index.read_only || self.index.original_version < 16 || self.base_index_sha.is_none() {
+                return Ok(false);
+            }
+            let Some(old) = index_file::read(&index_file::path_for(&self.path), &self.key)? else { return Ok(false) };
+            let sha: String = old.sha.iter().map(|b| format!("{b:02x}")).collect();
+            if source != sha { return Ok(false); }
+        } else {
+            self.save(None)?;
         }
-    }
 
-    /// Argon2id-Parameter der Indexdatei: die der KDBX, wenn diese Argon2
-    /// verwendet, sonst die Vorgabe für neue Dateien.
-    fn index_file_params(&self) -> index_file::Argon2Params {
-        match &self.db.config.kdf_config {
-            KdfConfig::Argon2 { iterations, memory, parallelism, .. }
-            | KdfConfig::Argon2id { iterations, memory, parallelism, .. } => index_file::Argon2Params {
-                memory_kib: u32::try_from(memory / 1024).unwrap_or(u32::MAX),
-                iterations: u32::try_from(*iterations).unwrap_or(u32::MAX),
-                parallelism: *parallelism,
-            },
-            _ => index_file::Argon2Params::DEFAULT,
+        let verified = Self::open(&self.path, self.key.clone(), IndexStorage::KdbxCustomData)?;
+        if verified.disk != self.disk || verified.base_index_sha != self.base_index_sha
+            || verified.index.original_version != rj_core::SCHEMA_VERSION
+            || verified.index.index != self.index.index || verified.import_sha.is_some()
+            || index_store::import_source(&verified.db)?.is_none()
+        {
+            return Err(VaultError::Import("Kontrolle der gespeicherten Hauptdatei fehlgeschlagen"));
         }
+        self.index.notice = None;
+        Ok(true)
     }
 
     pub fn path(&self) -> &Path {
@@ -381,6 +407,28 @@ impl Vault {
         &self.index
     }
 
+    /// Nur beim Öffnen, bevor Eingaben möglich sind. Eine reine Migration darf
+    /// beim nächsten Speichern mitgeschrieben werden, ist aber keine Eingabe.
+    pub fn prepare_migration(&mut self, index: Index) -> Result<(), VaultError> {
+        let clean = !self.has_user_changes();
+        self.set_index(index)?;
+        if clean && self.index_dirty && self.import_sha.is_none() {
+            self.migration_baseline = Some(self.index.index.clone());
+        }
+        Ok(())
+    }
+
+    pub fn has_user_changes(&self) -> bool {
+        if self.import_sha.is_some() || !self.ops.is_empty() || self.disk.is_none() {
+            return true;
+        }
+        if !self.index_dirty { return false; }
+        if let Some(baseline) = &self.migration_baseline {
+            return baseline != &self.index.index;
+        }
+        self.index.original_version >= 16 || self.clean_index.as_ref() != Some(&self.index.index)
+    }
+
     /// Übernimmt einen geänderten Index (gespeichert wird erst mit [`Vault::save`]).
     pub fn set_index(&mut self, index: Index) -> Result<(), VaultError> {
         if self.index.read_only {
@@ -388,7 +436,7 @@ impl Vault {
         }
         if index != self.index.index {
             self.index.index = index;
-            self.index_dirty = self.clean_index.as_ref() != Some(&self.index.index);
+            self.index_dirty = self.import_sha.is_some() || self.index.original_version < 16 || self.clean_index.as_ref() != Some(&self.index.index);
         }
         Ok(())
     }
@@ -789,19 +837,21 @@ impl Vault {
         if !self.is_dirty() && !self.changed_on_disk()? {
             return Ok(false);
         }
-        if self.index.read_only && self.index_dirty {
+        if self.index.read_only && self.is_dirty() {
             return Err(VaultError::IndexReadOnly);
         }
         let _lock = WriteLock::try_acquire(&self.path)?;
+        if let Some(sha) = self.import_sha {
+            if self.changed_on_disk()? || index_file::read(&index_file::path_for(&self.path), &self.key)?.map(|x| x.sha) != Some(sha) {
+                return Err(VaultError::Import("Quelldateien geändert. Bitte erneut öffnen."));
+            }
+        }
         let mut backup_theirs: Option<Index> = None;
 
         if self.disk.is_some() && self.changed_on_disk()? {
             let bytes = fs::read(&self.path)?;
             let mut foreign = Database::parse(&bytes, self.key.to_db_key()?)?;
-            let (theirs, theirs_key) = Self::load_index(self.storage, &self.path, &self.key, &foreign)?;
-            if theirs_key.is_some() {
-                self.index_file_key = theirs_key;
-            }
+            let theirs = index_store::read(&foreign)?;
             let theirs_sha = theirs.as_ref().map(|t| t.1);
             let theirs_changed = theirs_sha != self.base_index_sha;
             if theirs_changed {
@@ -860,25 +910,15 @@ impl Vault {
         if self.index_dirty {
             self.index.index.revision += 1;
             let json = self.index.to_json_for_save().map_err(|_| VaultError::IndexReadOnly)?;
-            match self.storage {
-                IndexStorage::KdbxCustomData => {
-                    index_store::write(&mut self.db, &json)?;
-                    if let Some(t) = &backup_theirs {
-                        let mut mine_backup = json.clone();
-                        index_store::write_backup(&mut self.db, "mine", &mine_backup)?;
-                        mine_backup.clear();
-                        index_store::write_backup(&mut self.db, "theirs", &rj_core::schema::to_json(t).unwrap_or_default())?;
-                    }
-                }
-                IndexStorage::IndexFile => {
-                    let params = self.index_file_params();
-                    index_file::write(&index_file::path_for(&self.path), &self.key, params, &mut self.index_file_key, &json)?;
-                    if let Some(t) = &backup_theirs {
-                        let p = index_file::path_for(&self.path).with_extension("rjindex-fremd");
-                        let mut own_key = None;
-                        index_file::write(&p, &self.key, params, &mut own_key, &rj_core::schema::to_json(t).unwrap_or_default())?;
-                    }
-                }
+            index_store::write(&mut self.db, &json)?;
+            if let Some(sha) = self.import_sha {
+                index_store::record_import(&mut self.db, &sha);
+            }
+            if let Some(t) = &backup_theirs {
+                let mut mine_backup = json.clone();
+                index_store::write_backup(&mut self.db, "mine", &mine_backup)?;
+                mine_backup.clear();
+                index_store::write_backup(&mut self.db, "theirs", &rj_core::schema::to_json(t).unwrap_or_default())?;
             }
             index_sha = Some(Sha256::digest(&json).into());
         }
@@ -895,10 +935,21 @@ impl Vault {
         if let Some(dir) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(dir)?;
         }
+        if self.import_sha.is_some() || self.index.original_version < 16 {
+            let check = Database::parse(&out, self.key.to_db_key()?)?;
+            if index_store::read(&check)?.map(|x| x.1) != index_sha {
+                return Err(VaultError::Import("Prüfung der eingebetteten Daten fehlgeschlagen"));
+            }
+        }
         atomic_write_locked(&self.path, &out)?;
+        self.import_sha = None;
+        if self.index_dirty {
+            self.index.original_version = rj_core::SCHEMA_VERSION;
+        }
         self.disk = Some(fingerprint(&out));
         self.base_index_sha = index_sha;
         self.index_dirty = false;
+        self.migration_baseline = None;
         self.clean_index = Some(self.index.index.clone());
         self.ops.clear();
         Ok(true)
@@ -906,7 +957,8 @@ impl Vault {
 
     /// Verwirft alle Änderungen und liest die Datei neu.
     pub fn reload(&mut self) -> Result<(), VaultError> {
-        let fresh = Vault::open(&self.path, self.key.clone(), self.storage)?;
+        let source = if self.import_sha.is_some() { IndexStorage::IndexFile } else { self.storage };
+        let fresh = Vault::open(&self.path, self.key.clone(), source)?;
         *self = fresh;
         Ok(())
     }
@@ -914,3 +966,22 @@ impl Vault {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_setting_writes_only_embedded_index() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("test.kdbx");
+        let key = || MasterKey::password("test");
+        let mut v = Vault::create(&p, key(), KdfChoice::Weak, IndexStorage::IndexFile);
+        let root = v.index().index.root.id;
+        v.save(None).unwrap();
+        assert!(!index_file::path_for(&p).exists());
+        for mode in [IndexStorage::IndexFile, IndexStorage::KdbxCustomData] {
+            assert_eq!(Vault::open(&p, key(), mode).unwrap().index().index.root.id, root);
+        }
+    }
+}

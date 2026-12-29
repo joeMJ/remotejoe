@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "rjtone.h"
 #include "faicons.h"
 #include "symbolpicker.h"
 #include "mainwindow_p.h"
@@ -177,7 +178,7 @@ void setIconColors(const QJsonObject& colors, const QColor& ring, const QColor& 
 
 /// `session`: 0 = keine offene Sitzung, 1 = verbunden (gefüllter Punkt oben rechts),
 /// 2 = Tab offen, aber nicht verbunden (Ring).
-QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, int session = 0, const QString& custom = QString(), const QString& slot = QString())
+QIcon drawProtocolIcon(const QString& protocol, const QString& light, bool folder, int session, const QString& custom, const QString& slot)
 {
 	static QHash<QString, QIcon> cache;
 	static int generation = -1;
@@ -235,7 +236,7 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 			if (protocol == QLatin1String(p.name))
 			{
 				fa = QLatin1String(p.fa);
-				color = g_iconColors.value(protocol, QColor(QLatin1String(p.color)));
+				color = g_iconColors.value(protocol, rjInk(QColor(QLatin1String(p.color))));
 			}
 		return { fa, !over.isEmpty() ? QColor(over) : slotColor.isValid() ? slotColor : color };
 	};
@@ -290,6 +291,12 @@ QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, i
 	return icon;
 }
 
+/// Wie drawProtocolIcon, folgt aber einem Palettenwechsel (Listen, Tabs und Kopfkarten behalten ihr Symbol).
+QIcon protocolIcon(const QString& protocol, const QString& light, bool folder, int session = 0, const QString& custom = QString(), const QString& slot = QString())
+{
+	return rjLiveIcon([=] { return drawProtocolIcon(protocol, light, folder, session, custom, slot); });
+}
+
 } // namespace
 
 QColor rjIconSlotColor(const QString& slot)
@@ -339,6 +346,7 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 		const QString device = n.value(QStringLiteral("device")).toString();
 		// Ordner mit Rolle (Vorlagen, Netzwerk-, Serverkomponenten): eigenes Piktogramm statt des Ordners.
 		const QString role = n.value(QStringLiteral("role")).toString();
+		item->setData(role == QLatin1String("templates"), RoleTemplatesRoot);
 		const QString roleKind = role == QLatin1String("network")   ? QStringLiteral("netfolder")
 		                         : role == QLatin1String("servers") ? QStringLiteral("srvfolder")
 		                         : role == QLatin1String("credentials") ? QStringLiteral("credfolder")
@@ -379,7 +387,7 @@ void addNodes(QStandardItem* parent, const QJsonArray& nodes)
 			item->setData(n.value(QStringLiteral("name")).toString(), RoleVSwitch);
 			item->setText(n.value(QStringLiteral("name")).toString() + QStringLiteral(" (virtuell)"));
 			item->setIcon(rjVirtualSwitchIcon());
-			item->setForeground(QColor(133, 79, 11));
+			item->setForeground(rjInk(QColor(133, 79, 11)));
 			item->setDragEnabled(false);
 			item->setDropEnabled(false);
 		}
@@ -1392,6 +1400,12 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 		QJsonObject cmd{ { QStringLiteral("op"), QStringLiteral("move") }, { QStringLiteral("id"), src.data(RoleId).toString() } };
 		if (!parent.isEmpty())
 			cmd.insert(QStringLiteral("parent"), parent);
+		if (at.isDouble() && !dst.parent().isValid() && m_viewBox->currentData().toString().isEmpty())
+		{
+			// Die sichtbare Zeile entspricht wegen Vorlagen und Favoriten nicht dem Index im Tresor.
+			cmd.insert(QStringLiteral("anchor"), dst.data(RoleId).toString());
+			cmd.insert(QStringLiteral("after"), pos == 2);
+		}
 		if (!at.isUndefined())
 			cmd.insert(QStringLiteral("pos"), at);
 		const QString id = src.data(RoleId).toString();
@@ -1849,7 +1863,7 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	{
 		auto* rv = new QLabel(T(m_backend, "status.license.revoked"), statusBar());
 		rv->setObjectName(QStringLiteral("rjLicenseRevoked"));
-		rv->setStyleSheet(QStringLiteral("color:#c62828;font-weight:bold"));
+		rv->setStyleSheet(rjInk(QStringLiteral("color:#c62828;font-weight:bold")));
 		statusBar()->addPermanentWidget(rv);
 	}
 	{
@@ -2665,6 +2679,10 @@ void MainWindow::applyTheme(bool dark)
 		for (const auto role : { QPalette::WindowText, QPalette::Text, QPalette::ButtonText })
 			pal.setColor(QPalette::Disabled, role, c("muted"));
 		pal.setColor(QPalette::Disabled, QPalette::Base, c("window"));
+		// Trennlinien und Ränder: im dunklen Schema gedämpft (die Vorgabe von Qt ist dort fast weiß).
+		if (const QColor t = c("text"), w = c("window"); w.lightness() < 128)
+			for (const auto role : { QPalette::Mid, QPalette::Light, QPalette::Midlight })
+				pal.setColor(role, QColor((t.red() + 2 * w.red()) / 3, (t.green() + 2 * w.green()) / 3, (t.blue() + 2 * w.blue()) / 3));
 	}
 	qApp->setPalette(pal);
 	// Trennlinie der Tabs: Mischung aus Text- und Fensterfarbe, in beiden Schemata gut sichtbar.
@@ -2749,8 +2767,14 @@ void MainWindow::applyTheme(bool dark)
 	                                             "QCheckBox::indicator { border-radius: 2px; }"
 	                                             "QRadioButton::indicator:checked { background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 %3, stop:0.5 %3, stop:0.6 %2, stop:1 %2); border-color: %3; }"
 	                                             "QCheckBox::indicator:checked { background: %3; border-color: %3; }"
-	                                             "QRadioButton::indicator:disabled, QCheckBox::indicator:disabled { border-color: %4; background: %5; }")
-	                                  .arg(c("muted").name(), c("base").name(), c("highlight").name(), c("alternate").name(), c("window").name()))
+	                                             "QRadioButton::indicator:disabled, QCheckBox::indicator:disabled { border-color: %4; background: %5; }"
+	                                             // Qt 6.5 übermalt bei einer passenden indicator-Regel das Symbol der ausgewählten Zeile.
+	                                             // Den Verbindungsbaum ohne Kästchen deshalb ausnehmen.
+	                                             "QListView::indicator, QTableView::indicator, QTreeWidget::indicator { width: 11px; height: 11px; border: 1px solid %1; border-radius: 2px; background: %2; }"
+	                                             "QListView::indicator:checked, QTableView::indicator:checked, QTreeWidget::indicator:checked { background: %3; }"
+	                                             "QListView::indicator:indeterminate, QTableView::indicator:indeterminate, QTreeWidget::indicator:indeterminate { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %2, stop:0.3 %2, stop:0.31 %3, stop:0.69 %3, stop:0.7 %2, stop:1 %2); }"
+	                                             "QListView::indicator:disabled, QTableView::indicator:disabled, QTreeWidget::indicator:disabled { border-color: %4; background: %5; }")
+	                                  .arg(c("muted").name(), c("base").name(), c("highlight").name(), mix(0.35), c("window").name()))
 	                  // Kartenstil (Übersicht, Einstellungen): Karten, Kacheln, Abschnitte, Plaketten, Zeilen der Bereichsliste.
 	                  + cardStyle(c("base"), c("window"), c("alternate"), c("muted"), c("text"), c("highlight"))));
 	if (m_model)
@@ -2764,11 +2788,11 @@ void MainWindow::applyTheme(bool dark)
 		qApp->styleHints()->unsetColorScheme();
 	else
 		qApp->styleHints()->setColorScheme(c("window").lightness() < 128 ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-	// Versionsangabe neben dem Logo: Farbe erst jetzt aus der fertigen Palette (unter macOS kam die Änderung der
-	// Palette dort nicht an, die Angabe blieb im dunklen Schema dunkel auf dunkel).
+#endif
+	// Versionsangabe neben dem Logo: Farbe erst jetzt aus der fertigen Palette (die Änderung der Palette kommt dort nicht
+	// immer an, die Angabe blieb im dunklen Schema dunkel auf dunkel).
 	if (m_titleBar && m_titleBar->brand())
 		m_titleBar->brand()->applyVersionColor();
-#endif
 }
 
 void MainWindow::reloadTree()
@@ -2868,6 +2892,7 @@ void MainWindow::reloadTree()
 		m_autoExpand = false;
 	}
 	m_treeLoaded = true;
+	// Das virtuelle Makrofach vor den Vorlagen einfügen, ohne bestehende Zeilen zu verschieben.
 	addMacroShelf();
 	// Offene Ordnerübersicht mit dem neuen Baum auffrischen (z. B. nach dem Anlegen eines Ziels).
 	if (auto* fo = findChild<FolderOverviewTab*>(); fo && !fo->folderId().isEmpty())
@@ -2899,8 +2924,16 @@ void MainWindow::reloadTree()
 			}
 			return QModelIndex();
 		};
-		if (const QModelIndex i = find(QModelIndex()); i.isValid())
+		if (QModelIndex i = find(QModelIndex()); i.isValid())
+		{
+			// setCurrentIndex scrollt zum Eintrag und öffnet dabei zugeklappte Vorfahren.
+			// Nach einer Aktualisierung nur den sichtbaren Teil des Pfads auswählen.
+			if (!searching)
+				for (QModelIndex p = i.parent(); p.isValid(); p = p.parent())
+					if (!m_tree->isExpanded(p))
+						i = p;
 			m_tree->setCurrentIndex(i);
+		}
 	}
 	m_tree->setUpdatesEnabled(true);
 	updateSessionMarks();
@@ -3082,7 +3115,7 @@ void MainWindow::addMacroShelf()
 	if (!searchText().isEmpty() || !m_viewBox->currentData().toString().isEmpty())
 		return;
 	const QJsonArray macros = QJsonDocument::fromJson(edit({ { QStringLiteral("op"), QStringLiteral("macro_list") } }).toUtf8()).array();
-	auto* shelf = new QStandardItem(protocolIcon(QString(), QString(), true), T(m_backend, "macro.shelf"));
+	auto* shelf = new QStandardItem(faIcon(QStringLiteral("scroll")), T(m_backend, "macro.shelf"));
 	shelf->setData(1, RoleMacro);
 	shelf->setEditable(false);
 	shelf->setDragEnabled(false);
@@ -3099,7 +3132,10 @@ void MainWindow::addMacroShelf()
 		it->setToolTip(T(m_backend, "macro.links").arg(m.value(QStringLiteral("links")).toInt()));
 		shelf->appendRow(it);
 	}
-	m_model->invisibleRootItem()->appendRow(shelf);
+	int row = m_model->rowCount();
+	while (row > 0 && m_model->index(row - 1, 0).data(RoleTemplatesRoot).toBool())
+		--row;
+	m_model->invisibleRootItem()->insertRow(row, shelf);
 	if (m_macroShelfOpen)
 		m_tree->expand(shelf->index());
 }
@@ -4526,6 +4562,7 @@ void MainWindow::rebuildTabs()
 		{
 			QWidget* w;
 			QString text;
+			QIcon icon;
 			std::uint64_t after; // Sitzungs-Tab davor (0 = ganz vorn)
 		};
 		QWidget* current = target->currentWidget();
@@ -4535,11 +4572,12 @@ void MainWindow::rebuildTabs()
 		{
 			QWidget* w = target->widget(0);
 			const QString text = target->tabText(0);
+			const QIcon icon = target->tabIcon(0);
 			target->removeTab(0);
 			// Alles außer Sitzungs-Tabs bleibt (Einstellungen, Übersicht, Prüfungen, Anmeldung, Makros, …); nur die
 			// Abfrage der Zugangsdaten gehört zur Verbindung und entfällt mit ihr.
 			if (!w->property("tab").isValid() && !dynamic_cast<ConnectPromptTab*>(w))
-				editors.append({ w, text, anchor });
+				editors.append({ w, text, icon, anchor });
 			else
 			{
 				anchor = w->property("tab").toULongLong();
@@ -4552,7 +4590,7 @@ void MainWindow::rebuildTabs()
 		auto addKept = [&](std::uint64_t after) {
 			for (const Kept& e : std::as_const(editors))
 				if (e.after == after || (after == UINT64_MAX && e.after != 0 && !present.contains(e.after)))
-					target->addTab(e.w, e.text);
+					target->addTab(e.w, e.icon, e.text);
 		};
 		addKept(0);
 		int activeIndex = 0;
@@ -4648,11 +4686,40 @@ void MainWindow::applyAppearance()
 {
 	const QJsonObject a = parseObject(m_backend->uiPrefsJson());
 	FrameView::setFocusFrame(a.value(QStringLiteral("focus_frame")).toBool(true));
+	const QPalette before = qApp->palette();
+	// Das neue Stylesheet setzt eigene Schriftarten einzelner Widgets zurück (z. B. Festbreite der Kennzahlen).
+	QList<std::pair<QPointer<QWidget>, QFont>> fonts;
+	for (QWidget* w : QApplication::allWidgets())
+		if (w->testAttribute(Qt::WA_SetFont))
+			fonts.append({ w, w->font() });
 	applyTheme(qEnvironmentVariable("REMOTEJOE_THEME") == QLatin1String("dark"));
 	applyTreePrefs();
 	for (auto* w : findChildren<QWidget*>())
 		if (dynamic_cast<FrameView*>(w))
 			w->update();
+	// Offene Übersicht: Symbol der Kopfkarte in der neuen Farbe.
+	for (auto* o : findChildren<OverviewTab*>())
+		if (const QString id = o->subject().value(QStringLiteral("id")).toString(); !id.isEmpty())
+			if (const QModelIndexList l = m_model->match(m_model->index(0, 0), RoleId, id, 1, Qt::MatchExactly | Qt::MatchRecursive); !l.isEmpty())
+			{
+				const QIcon icon = l.first().data(Qt::DecorationRole).value<QIcon>();
+				o->setHeadIcon(icon);
+				if (const int tab = m_tabs->indexOf(o); tab >= 0)
+					m_tabs->setTabIcon(tab, icon);
+			}
+	// Umbrechende Texte messen ihre Höhe erst mit dem neuen Stil richtig; sonst bleiben sie abgeschnitten.
+	// Farben, die offene Seiten beim Aufbau festgelegt haben, nachfärben (auch in abgelösten Fenstern und Erweiterungen).
+	QTimer::singleShot(0, this, [this, before, fonts] {
+		for (const auto& [w, f] : fonts)
+			if (w && w->font().family() != f.family())
+				w->setFont(f);
+		const QPalette now = qApp->palette();
+		for (QWidget* w : QApplication::topLevelWidgets())
+			rjRetone(w, before, now);
+		for (auto* l : findChildren<QLabel*>())
+			if (l->wordWrap())
+				l->updateGeometry();
+	});
 }
 
 void MainWindow::openExport()
@@ -5003,6 +5070,30 @@ void MainWindow::handleEvents(const QString& json)
 				reloadTree();
 			else if (t == QLatin1String("unlocked"))
 			{
+				// Erweiterungsseiten halten Daten und Objekt-IDs des vorherigen Tresors.
+				// Nach einem Wechsel auch bei gleichen IDs schließen, vor dem erneuten Anzeigen.
+				const QString path = m_backend->kdbxPath();
+				if (!m_firstUnlock && path != m_lastUnlockedPath)
+				{
+					auto discard = [](QTabWidget* tabs) {
+						if (!tabs)
+							return;
+						for (int i = tabs->count() - 1; i >= 0; --i)
+						{
+							QWidget* page = tabs->widget(i);
+							if (!page || !page->inherits("RjPluginTab"))
+								continue;
+							tabs->removeTab(i);
+							QMetaObject::invokeMethod(page, "wipeSecrets");
+							page->deleteLater();
+						}
+					};
+					discard(m_tabs);
+					for (auto it = m_windowTabs.cbegin(); it != m_windowTabs.cend(); ++it)
+						if (m_windows.value(it.key()))
+							discard(it.value());
+				}
+				m_lastUnlockedPath = path;
 				for (auto* page : findChildren<TrustPage*>())
 					page->reload(true);
 				if (m_sessionProtected || !m_firstUnlock)
@@ -5206,6 +5297,8 @@ void MainWindow::handleEvents(const QString& json)
 				else
 					m_bar->inform(T(m_backend, "kdbx.format41.text"), false, T(m_backend, "kdbx.format41.ok"));
 			}
+			else if (t == QLatin1String("model_mismatch"))
+				m_bar->inform(e.value(QStringLiteral("error")).toString());
 			else if (t == QLatin1String("autosave_failed"))
 				statusBar()->showMessage(T(m_backend, "status.autosave.failed").arg(e.value(QStringLiteral("error")).toString()));
 			else if (t == QLatin1String("resumed"))

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::app::App;
+use crate::overview::inventory::Inventory;
 use crate::cli_service::CliService;
 use crate::jobs::ExternalJobs;
 use crate::sessions::UiEvent;
@@ -130,8 +131,183 @@ impl HostShared for AppShared {
     }
 }
 
+fn target_mut(folder: &mut rj_core::Folder, id: Uuid) -> Option<&mut rj_core::Target> {
+    folder.children.iter_mut().find_map(|node| match node {
+        Node::Folder(child) => target_mut(child, id),
+        Node::Target(t) if t.id == id => Some(t),
+        _ => None,
+    })
+}
+
+fn set_role(folder: &mut rj_core::Folder, id: Uuid, device: Option<&DeviceInfo>) -> bool {
+    let Some(t) = target_mut(folder, id) else { return false };
+    match device {
+        Some(d) => { t.extra.insert("device_role".into(), json!(d)); }
+        None => { t.extra.remove("device_role"); }
+    }
+    true
+}
+
+const MIGRATION: &str = "_migration16";
+
+/// In der KDBX steht nur eine zufällige Kennung, kein Benutzer- oder Rechnername.
+/// Kopiert man die KDBX in ein anderes Profil, darf es nichts nachimportieren.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Migration {
+    profile: Uuid,
+    done: std::collections::BTreeSet<String>,
+}
+
+fn migration_profile(path: &std::path::Path, create: bool) -> std::io::Result<Option<Uuid>> {
+    use rj_core::fsutil::{WriteLock, atomic_write_locked};
+    let file = path.with_added_extension("profile-id");
+    if !file.try_exists()? {
+        if !create { return Ok(None); }
+        if let Some(parent) = file.parent() { std::fs::create_dir_all(parent)?; }
+        let _lock = WriteLock::try_acquire(&file)?;
+        if !file.try_exists()? {
+            atomic_write_locked(&file, Uuid::new_v4().to_string().as_bytes())?;
+        }
+    }
+    Uuid::parse_str(&std::fs::read_to_string(file)?).map(Some).map_err(std::io::Error::other)
+}
+
 impl App {
+    pub(crate) fn restore_portable(&mut self) -> Result<(), String> {
+        self.restore_from(&crate::plugins::all())
+    }
+
+    fn restore_from(&mut self, plugins: &[&dyn crate::plugins::Plugin]) -> Result<(), String> {
+        let migrate = self.vault.as_ref().is_some_and(|v| v.index().original_version < 16 && !v.index().read_only);
+        let mut state = self.index.portable.get(MIGRATION)
+            .and_then(|v| serde_json::from_value::<Migration>(v.clone()).ok());
+        let writable = self.vault.as_ref().is_some_and(|v| !v.index().read_only);
+        let profile = match self.config_path.as_deref() {
+            Some(path) if migrate => migration_profile(path, true)
+                .map_err(|e| format!("Profil für Datenübernahme: {e}"))?,
+            // Ohne eindeutige Zuordnung bleibt eine aktuelle KDBX benutzbar,
+            // aber lokale Altdaten dürfen nicht nachgetragen werden.
+            Some(path) if writable && state.is_some() => migration_profile(path, false).ok().flatten(),
+            _ => None,
+        };
+        if migrate && state.is_none() {
+            state = profile.map(|profile| Migration { profile, done: Default::default() });
+        }
+        let own = state.as_ref().is_some_and(|s| Some(s.profile) == profile);
+        let mut scan_inventory = migrate;
+        let mut identified = std::collections::HashMap::<Uuid, DeviceInfo>::new();
+        self.portable_keys.clear();
+        for plugin in plugins {
+            let keys = match plugin.handle(self, "portable_keys", &Value::Null) {
+                Some(Ok(v)) => match serde_json::from_value::<Vec<String>>(v) {
+                    Ok(keys) => Some(keys),
+                    Err(_) => continue,
+                },
+                Some(Err(_)) => continue,
+                None => None,
+            };
+            if let Some(keys) = &keys {
+                self.portable_keys.extend(keys.iter().filter(|k| k.as_str() != MIGRATION).cloned());
+            }
+            if !migrate && !own { continue; }
+            let id = plugin.info().id;
+            if state.as_ref().is_some_and(|s| s.done.contains(&id)) { continue; }
+            let roles = plugin.handle(self, "portable_roles", &Value::Null);
+            let fields = plugin.handle(self, "portable_import", &Value::Null);
+            // Alte Bibliotheken kennen keine dieser Operationen. In diesem Fall
+            // und bei Fehlern beim nächsten Öffnen erneut versuchen.
+            if keys.is_none() && roles.is_none() && fields.is_none() { continue; }
+            let roles = match roles {
+                Some(Ok(v)) => match serde_json::from_value::<std::collections::HashMap<Uuid, DeviceInfo>>(v) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                },
+                Some(Err(_)) => continue,
+                None => Default::default(),
+            };
+            match fields {
+                Some(Ok(Value::Object(fields))) => {
+                    for (key, value) in fields {
+                        if key != MIGRATION { self.index.portable.entry(key).or_insert(value); }
+                    }
+                }
+                None => {}
+                _ => continue,
+            }
+            identified.extend(roles);
+            for key in keys.unwrap_or_default() {
+                if key == MIGRATION { continue; }
+                if let Some(value) = self.config.features.extra.get(&key) {
+                    self.index.portable.entry(key).or_insert_with(|| json!(value));
+                }
+            }
+            if let Some(s) = &mut state {
+                s.done.insert(id);
+                // Erst jetzt kann die nachgeladene Erweiterung Geräte aus dem
+                // lokalen Inventar erkennen. Nur beim Nachholen erneut suchen.
+                scan_inventory = true;
+            }
+        }
+        if let Some(s) = state.filter(|_| own) {
+            self.index.portable.insert(MIGRATION.into(), json!(s));
+        }
+        self.overview.store.manual.clear();
+        let local = if scan_inventory { self.overview.store.scan_devices() } else { Default::default() };
+        self.overview.devices.clear();
+        let mut roles = Vec::new();
+        let mut manual = Vec::new();
+        self.index.for_each_target(|t| {
+            let fields = t.extra.get("inventory_manual").and_then(|v| serde_json::from_value::<Inventory>(v.clone()).ok())
+                .unwrap_or_else(|| if migrate { self.overview.store.load(t.id) } else { Inventory::default() });
+            manual.push((t.id, fields.portable_fields()));
+            let role = t.extra.get("device_role").and_then(|v| serde_json::from_value::<DeviceInfo>(v.clone()).ok());
+            if let Some(d) = role {
+                self.overview.devices.insert(t.id, d);
+            } else if let Some(d) = identified.remove(&t.id).or_else(|| local.get(&t.id).cloned()) {
+                roles.push((t.id, d));
+            }
+        });
+        for (id, fields) in manual {
+            if migrate && fields != Inventory::default() {
+                if let Some(t) = target_mut(&mut self.index.root, id) {
+                    t.extra.insert("inventory_manual".into(), json!(fields));
+                }
+            }
+            self.overview.store.manual.insert(id, fields);
+        }
+        for (id, d) in roles {
+            set_role(&mut self.index.root, id, Some(&d));
+            self.overview.devices.insert(id, d);
+        }
+        if migrate || own {
+            if let Some(v) = self.vault.as_mut() {
+                v.prepare_migration(self.index.clone()).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+
     /// Inventar eines Ziels (in der Vorführung nur im Speicher).
+    pub(crate) fn remember_manual(&mut self, key: &str, inv: &Inventory) -> Result<(), String> {
+        let Ok(id) = Uuid::parse_str(key) else { return Ok(()) };
+        let Some(v) = self.vault.as_mut() else { return Ok(()) };
+        let saved = inv.portable_fields();
+        if self.overview.store.manual.get(&id) == Some(&saved) { return Ok(()); }
+        let mut idx = self.index.clone();
+        let Some(t) = target_mut(&mut idx.root, id) else { return Ok(()) };
+        if saved == Inventory::default() {
+            t.extra.remove("inventory_manual");
+        } else {
+            t.extra.insert("inventory_manual".into(), json!(saved));
+        }
+        v.set_index(idx.clone()).map_err(|e| e.to_string())?;
+        self.index = idx;
+        self.overview.store.manual.insert(id, saved);
+        self.autosave.request(std::time::Instant::now());
+        Ok(())
+    }
+
     fn host_inventory(&self, key: &str) -> crate::overview::inventory::Inventory {
         if self.demo {
             self.overview.demo_inventory.get(key).cloned().unwrap_or_default()
@@ -140,11 +316,29 @@ impl App {
         }
     }
 
+    /// Automatische Messungen dürfen eine bereits gespeicherte Zuordnung nicht löschen.
+    pub(crate) fn remember_inventory_role(&mut self, key: &str, manual: bool) -> Result<(), String> {
+        let Ok(id) = Uuid::parse_str(key) else { return Ok(()) };
+        let Some(Node::Target(t)) = rj_core::edit::node(&self.index, id) else { return Ok(()) };
+        if !manual {
+            if let Some(d) = t.extra.get("device_role").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                self.overview.devices.insert(id, d);
+                return Ok(());
+            }
+            if !self.overview.devices.contains_key(&id) { return Ok(()); }
+        }
+        let device = self.overview.devices.get(&id).cloned();
+        self.host_call("set_device", json!({"id": id, "device": device}))?;
+        Ok(())
+    }
+
     fn host_inventory_save(&mut self, key: &str, inv: crate::overview::inventory::Inventory) -> Result<Value, String> {
         if self.demo {
             self.overview.demo_inventory.insert(key.to_string(), inv);
         } else {
+            self.remember_manual(key, &inv)?;
             self.overview.save_inventory(key, &inv)?;
+            self.remember_inventory_role(key, false)?;
         }
         Ok(Value::Null)
     }
@@ -315,6 +509,15 @@ impl App {
     }
 
     fn host_call(&mut self, op: &str, a: Value) -> Result<Value, String> {
+        // Auch ältere Aufrufer, die das Ergebnis verwerfen, müssen den Hinweis sehen.
+        if matches!(op, "index_set" | "index_apply") {
+            if let Err(error) = check_model_version(&a) {
+                let event = UiEvent::ModelMismatch { error: error.clone() };
+                let mut events = self.plugin_events.lock().unwrap_or_else(|e| e.into_inner());
+                if !events.contains(&event) { events.push(event); }
+                return Err(error);
+            }
+        }
         match op {
             "edit" => {
                 // Nur was dieser Aufruf selbst ändert, wird von selbst gespeichert; reine Abfragen lösen nichts aus.
@@ -333,7 +536,6 @@ impl App {
             }
             "index" => serde_json::to_value(&self.index).map_err(|e| e.to_string()),
             "index_set" => {
-                check_model_version(&a, "Eine Erweiterung")?;
                 let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
                 rj_core::edit::keep_core_settings_index(&self.index, &mut index);
                 check_index_apply(&self.index, &index)?;
@@ -342,7 +544,6 @@ impl App {
                 Ok(Value::Null)
             }
             "index_apply" => {
-                check_model_version(&a, a["label"].as_str().unwrap_or("Eine Erweiterung"))?;
                 let mut index: rj_core::Index = serde_json::from_value(a["index"].clone()).map_err(|e| e.to_string())?;
                 // Felder, die nur der Kern setzt, aus dem eigenen Stand (ältere Erweiterungen kennen sie nicht).
                 rj_core::edit::keep_core_settings_index(&self.index, &mut index);
@@ -369,12 +570,34 @@ impl App {
                 let names: Vec<&str> = self.index.path_to(id).unwrap_or_default().iter().map(|n| n.name()).collect();
                 Ok(json!({ "path": names.join(" / ") }))
             }
-            "settings_extra" => serde_json::to_value(&self.config.features.extra).map_err(|e| e.to_string()),
+            "settings_extra" => {
+                let mut values = json!(self.config.features.extra);
+                for key in &self.portable_keys {
+                    if let Some(map) = values.as_object_mut() { map.remove(key); }
+                    if let Some(v) = self.index.portable.get(key) {
+                        values[key.as_str()] = v.clone();
+                    }
+                }
+                Ok(values)
+            }
             "set_settings_extra" => {
-                if a.is_object() {
-                    self.config.features.set_section(&a);
+                if let Value::Object(mut local) = a {
+                    if let Some(v) = self.vault.as_mut() {
+                        let mut idx = self.index.clone();
+                        for key in &self.portable_keys {
+                            if let Some(value) = local.remove(key) {
+                                idx.portable.insert(key.clone(), value);
+                            }
+                        }
+                        if idx != self.index {
+                            v.set_index(idx.clone()).map_err(|e| e.to_string())?;
+                            self.index = idx;
+                            self.autosave.request(std::time::Instant::now());
+                        }
+                    }
+                    self.config.features.set_section(&Value::Object(local));
                     if let Some(cp) = self.config_path.clone() {
-                        let _ = self.config.save(&cp);
+                        self.config.save(&cp).map_err(|e| e.to_string())?;
                     }
                 }
                 Ok(Value::Null)
@@ -401,10 +624,10 @@ impl App {
                 let name = a["name"].as_str().unwrap_or_default().to_string();
                 let title = a["title"].as_str().map(str::to_string).unwrap_or_else(|| format!("Anmeldung: {name}"));
                 let vault = self.vault.as_ref().ok_or("Die Schlüsseldatenbank ist gesperrt")?;
-                // Vorlage: Anmeldeobjekt gleichen Namens im Vorlagenordner (Benutzername, Kennwort übernehmen).
+                // Vorlage: Anmeldeobjekt passender Art im Vorlagenordner (Benutzername, Kennwort übernehmen).
                 let template = a["template"].as_str().and_then(|label| {
                     let tf = crate::sitesetup::login_templates_folder(&self.index)?;
-                    self.index.logins.iter().find(|l| l.folder == tf && l.name == label).and_then(|l| vault.credential(l.entry.entry)).map(|c| (c.data.username.clone(), c.data.password.clone()))
+                    self.index.logins.iter().find(|l| l.folder == tf && crate::sitesetup::is_kind(l, label)).and_then(|l| vault.credential(l.entry.entry)).map(|c| (c.data.username.clone(), c.data.password.clone()))
                 });
                 let missing = a["template"].is_string() && template.is_none();
                 let (username, password) = template.unwrap_or_default();
@@ -429,7 +652,16 @@ impl App {
             "device_keys" => Ok(Value::Object(self.overview.devices.iter().map(|(id, d)| (id.to_string(), json!(d.key))).collect())),
             "set_device" => {
                 let id = id_of(&a, "id")?;
-                match serde_json::from_value::<Option<DeviceInfo>>(a["device"].clone()).map_err(|e| e.to_string())? {
+                let device = serde_json::from_value::<Option<DeviceInfo>>(a["device"].clone()).map_err(|e| e.to_string())?;
+                if let Some(v) = self.vault.as_mut() {
+                    let mut idx = self.index.clone();
+                    if set_role(&mut idx.root, id, device.as_ref()) && idx != self.index {
+                        v.set_index(idx.clone()).map_err(|e| e.to_string())?;
+                        self.index = idx;
+                        self.autosave.request(std::time::Instant::now());
+                    }
+                }
+                match device {
                     Some(d) => {
                         self.overview.devices.insert(id, d);
                     }
@@ -620,15 +852,16 @@ impl Host for App {
 /// Vorgabe des Nutzers: Kein älteres Datenmodell darf die Datenbank überschreiben. Eine Erweiterung nennt beim
 /// Zurückschreiben die Datenbankversion, mit der sie gebaut ist (`datenmodell`); fehlt die Angabe oder ist sie
 /// älter, darf sie lesen, aber nichts ändern – sonst gingen Felder verloren, die sie nicht kennt.
-pub(crate) fn check_model_version(a: &Value, who: &str) -> Result<(), String> {
+pub(crate) fn check_model_version(a: &Value) -> Result<(), String> {
     let own = u64::from(rj_core::model::SCHEMA_VERSION);
-    match a.get("datenmodell").and_then(Value::as_u64) {
-        Some(v) if v == own => Ok(()),
-        v => Err(format!(
-            "Erweiterung „{who}“ kennt das aktuelle Datenmodell nicht (Datenbankversion {own}, Erweiterung: {}) und ändert deshalb nichts. Bitte die Erweiterung aktualisieren.",
-            v.map_or("keine Angabe".to_string(), |v| v.to_string())
-        )),
-    }
+    let detail = match a.get("datenmodell").and_then(Value::as_u64) {
+        Some(v) if v == own => return Ok(()),
+        Some(v) => format!("Die Erweiterung verwendet Version {v} des Datenmodells. Erforderlich ist Version {own}."),
+        None => format!("Die Erweiterung meldet keine Datenmodellversion. Erforderlich ist Version {own}."),
+    };
+    // Die Oberfläche verwendet den ersten Satz als Überschrift. Das Label des
+    // Aufrufs bezeichnet die Aktion und ist kein Name der Erweiterung.
+    Err(format!("Erweiterung nicht kompatibel. Die Änderung wurde nicht gespeichert. {detail} Bitte die Erweiterung aktualisieren."))
 }
 
 /// Prüft ein von einer Erweiterung zurückgeschriebenes Verzeichnis gegen das aktuelle: gleiche Wurzel und keine
@@ -669,12 +902,12 @@ mod index_apply_tests {
     #[test]
     fn write_back_requires_the_current_database_version() {
         let own = rj_core::model::SCHEMA_VERSION;
-        assert!(check_model_version(&serde_json::json!({ "datenmodell": own }), "x").is_ok());
-        let e = check_model_version(&serde_json::json!({ "datenmodell": own - 1 }), "Beispiel").unwrap_err();
-        assert!(e.contains("„Beispiel“ kennt das aktuelle Datenmodell nicht") && e.contains("ändert deshalb nichts") && e.contains("aktualisieren"), "{e}");
-        let e = check_model_version(&serde_json::json!({ "index": {} }), "Alt").unwrap_err();
-        assert!(e.contains("keine Angabe"), "{e}");
-        assert!(check_model_version(&serde_json::json!({ "datenmodell": own + 1 }), "x").is_err(), "nur genau die eigene Version");
+        assert!(check_model_version(&serde_json::json!({ "datenmodell": own })).is_ok());
+        let e = check_model_version(&serde_json::json!({ "datenmodell": own - 1 })).unwrap_err();
+        assert!(e.contains("nicht gespeichert") && e.contains("aktualisieren"), "{e}");
+        let e = check_model_version(&serde_json::json!({ "index": {} })).unwrap_err();
+        assert!(e.contains("keine Datenmodellversion"), "{e}");
+        assert!(check_model_version(&serde_json::json!({ "datenmodell": own + 1 })).is_err(), "nur genau die eigene Version");
     }
     use rj_core::{Folder, Index, Node, Protocol, Target};
 
@@ -686,6 +919,39 @@ mod index_apply_tests {
         }
         idx.root.children.push(Node::Folder(f));
         idx
+    }
+
+    #[test]
+    fn copied_vault_restores_role_and_only_selected_options() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut a, path, key) = crate::testing::app_with_vault(dir.path());
+        a.config_path = None;
+        let target = Target::new("Test", Protocol::Web, "192.0.2.1");
+        let id = target.id;
+        a.index.root.children.push(Node::Target(target));
+        a.portable_keys.insert("threshold".into());
+        a.host_call("set_settings_extra", json!({"threshold": 17, "local_path": "/example"})).unwrap();
+        let device = json!({"key": "test/model", "label": "Test", "class": "controller", "web_port": 8443});
+        a.host_call("set_device", json!({"id": id, "device": device})).unwrap();
+        let mut inv = super::Inventory::default();
+        inv.set_manual("name", "example", 1).unwrap();
+        inv.offer("uptime", "123", "test", 2);
+        a.remember_manual(&id.to_string(), &inv).unwrap();
+        a.vault.as_mut().unwrap().save(None).unwrap();
+        let copy = dir.path().join("b.kdbx");
+        std::fs::copy(path, &copy).unwrap();
+        let mut b = crate::app::App::new(false);
+        let v = rj_kdbx::Vault::open(&copy, key, rj_core::config::IndexStorage::KdbxCustomData).unwrap();
+        b.index = v.index().index.clone();
+        b.vault = Some(v);
+        b.restore_portable().unwrap();
+        assert_eq!(b.host_call("device", json!({"id":id})).unwrap(), device);
+        let fields = b.overview.store.load(id);
+        assert_eq!(fields.value("name"), Some("example"));
+        assert!(fields.value("uptime").is_none());
+        assert_eq!(b.index.portable["threshold"], 17);
+        assert!(!b.index.portable.contains_key("local_path"));
     }
 
     #[test]
@@ -758,5 +1024,253 @@ mod secret_tests {
         assert_eq!(cmd(&mut app, json!({ "op": "secret_state", "id": id, "name": "API-Schlüssel" }))["set"], true);
         let _ = cmd(&mut app, json!({ "op": "update", "id": id, "fields": { "secrets": { "API-Schlüssel": null } } }));
         assert_eq!(cmd(&mut app, json!({ "op": "secret_state", "id": id, "name": "API-Schlüssel" }))["set"], false);
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+    use rj_core::config::IndexStorage::KdbxCustomData;
+    use rj_kdbx::{MasterKey, Vault};
+    use std::{fs, path::Path};
+
+    fn open(path: &Path, profile: &Path) -> App {
+        let v = Vault::open(path, MasterKey::password("test"), KdbxCustomData).unwrap();
+        let mut app = App::new(false);
+        app.config = Default::default();
+        app.config_path = Some(profile.to_owned());
+        app.index = v.index().index.clone();
+        app.vault = Some(v);
+        app
+    }
+
+    fn legacy(dir: &Path) -> App {
+        let path = dir.join("old.kdbx");
+        let mut v = Vault::create(&path, MasterKey::password("test"), rj_kdbx::KdfChoice::Weak, KdbxCustomData);
+        v.save(None).unwrap();
+        let key = || keepass::DatabaseKey::new().with_password("test");
+        let mut db = keepass::Database::parse(&fs::read(&path).unwrap(), key()).unwrap();
+        let mut old = json!(v.index().index);
+        old["schema_version"] = json!(15);
+        old["min_program"] = json!("0.1.92");
+        old.as_object_mut().unwrap().remove("portable");
+        rj_kdbx::index_store::write(&mut db, &serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut bytes = vec![];
+        db.save(&mut bytes, key()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        open(&path, &dir.join("a.toml"))
+    }
+
+    #[test]
+    fn upgrade_without_loaded_modules_retains_import_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = legacy(dir.path());
+        app.restore_portable().unwrap();
+        app.index.root.name = "edit".into();
+        assert!(app.save_with(None).contains("\"saved\":true"));
+        let next = open(&dir.path().join("old.kdbx"), &dir.path().join("a.toml"));
+        assert_eq!(next.vault.as_ref().unwrap().index().original_version, 16);
+        assert!(next.index.portable.contains_key("_migration16"));
+    }
+
+    struct Example(bool);
+    impl crate::plugins::Plugin for Example {
+        fn info(&self) -> rj_plugin_api::PluginInfo {
+            rj_plugin_api::PluginInfo { id: "example".into(), modules: vec![], api: rj_plugin_api::API_VERSION }
+        }
+        fn configure(&self, _: &[String], _: bool) {}
+        fn active_modules(&self) -> Vec<String> { vec![] }
+        fn handle(&self, host: &mut dyn Host, op: &str, _: &Value) -> Option<Result<Value, String>> {
+            match op {
+                "portable_roles" if self.0 => {
+                    let mut roles = json!({});
+                    host.index_ref().for_each_target(|t| {
+                        roles[t.id.to_string()] = json!({"key":"test/model","label":"Test","class":"controller","web_port":8443});
+                    });
+                    Some(Ok(roles))
+                }
+                "portable_keys" if self.0 => Some(Ok(json!(["threshold", "limit"]))),
+                "portable_import" if self.0 => Some(Ok(json!({"extra_field": 5}))),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn upgrade_late_import_only_in_origin_and_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.toml");
+        let b = dir.path().join("b.toml");
+        let path = dir.path().join("old.kdbx");
+        let mut old = legacy(dir.path());
+        old.restore_from(&[&Example(false)]).unwrap();
+        old.index.portable.insert("limit".into(), json!(42));
+        let target = rj_core::Target::new("Test", Protocol::Web, "192.0.2.1");
+        let id = target.id;
+        old.index.root.children.push(Node::Target(target));
+        old.save_with(None);
+
+        let mut other = open(&path, &b);
+        other.config.features.extra.insert("threshold".into(), 88i64.into());
+        other.restore_from(&[&Example(true)]).unwrap();
+        assert!(!other.overview.devices.contains_key(&id));
+        assert!(!other.index.portable.contains_key("threshold"));
+        assert!(!other.index.portable.contains_key("extra_field"));
+
+        let mut same = open(&path, &a);
+        for k in ["threshold", "limit", "local"] {
+            same.config.features.extra.insert(k.into(), 9i64.into());
+        }
+        same.restore_from(&[&Example(true)]).unwrap();
+        assert_eq!(same.index.portable["threshold"], 9);
+        assert_eq!(same.index.portable["limit"], 42);
+        assert_eq!(same.index.portable["extra_field"], 5);
+        assert!(!same.index.portable.contains_key("local"));
+        assert!(!same.has_unsaved_changes());
+        same.save_with(None);
+        let mut copy = open(&path, &b);
+        copy.restore_from(&[&Example(true)]).unwrap();
+        assert_eq!(copy.overview.devices[&id].key, "test/model");
+        assert_eq!(copy.host_call("settings_extra", Value::Null).unwrap()["threshold"], 9);
+        same.index.portable.remove("threshold");
+        same.save_with(None);
+        let mut again = open(&path, &a);
+        again.config.features.extra.insert("threshold".into(), 77i64.into());
+        again.restore_from(&[&Example(true)]).unwrap();
+        assert!(!again.index.portable.contains_key("threshold"));
+    }
+
+    /// Liefert keine direkten Rollen. Die Erkennung gelingt ausschließlich über
+    /// das Systemfeld der lokalen Inventardatei.
+    struct InventoryReader;
+    impl crate::plugins::Plugin for InventoryReader {
+        fn info(&self) -> rj_plugin_api::PluginInfo {
+            let module = rj_plugin_api::ModuleInfo { id: "reader".into(), name: "Reader".into() };
+            rj_plugin_api::PluginInfo { id: module.id.clone(), modules: vec![module], api: rj_plugin_api::API_VERSION }
+        }
+        fn configure(&self, _: &[String], _: bool) {}
+        fn active_modules(&self) -> Vec<String> { vec!["reader".into()] }
+        fn handle(&self, _: &mut dyn Host, op: &str, _: &Value) -> Option<Result<Value, String>> {
+            (op == "portable_keys").then(|| Ok(json!(["threshold"])))
+        }
+        fn device_info(&self, system: &str) -> Option<DeviceInfo> {
+            (system == "Testsystem").then(|| serde_json::from_value(json!({
+                "key":"test/reader", "label":"Test", "class":"switch", "web_port":443
+            })).unwrap())
+        }
+    }
+
+    #[test]
+    fn upgrade_late_inventory_roles() {
+        // Die Registrierung gilt pro Prozess. Parallele Tests dürfen den Leser nicht sehen.
+        const CHILD: &str = "RJ_TEST_INVENTORY_READER";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1").env("REMOTEJOE_NO_PLUGINS", "1")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("inventory");
+        let a = dir.path().join("a.toml");
+        let b = dir.path().join("b.toml");
+        let path = dir.path().join("old.kdbx");
+        let mut old = legacy(dir.path());
+        old.overview.store.dir = Some(data.clone());
+        let mut inv = Inventory::default();
+        inv.offer("system", "Testsystem", "test", 1);
+        let mut ids = Vec::new();
+        for _ in 0..13 {
+            let target = rj_core::Target::new("Test", Protocol::Web, "192.0.2.1");
+            ids.push(target.id);
+            old.overview.store.save(target.id, &inv).unwrap();
+            old.index.root.children.push(Node::Target(target));
+        }
+        old.restore_portable().unwrap();
+        assert!(old.overview.devices.is_empty());
+        old.index.root.name = "edit".into();
+        assert!(old.save_as(None, false).contains("\"saved\":true"));
+
+        crate::testing::register(vec![&InventoryReader], rj_plugin_api::Manifest { id: "reader".into(), ..Default::default() });
+        let mut other = open(&path, &b);
+        other.overview.store.dir = Some(data.clone());
+        assert_eq!(other.overview.store.scan_devices().len(), 13);
+        other.restore_portable().unwrap();
+        assert!(other.overview.devices.is_empty());
+
+        let mut same = open(&path, &a);
+        same.overview.store.dir = Some(data.clone());
+        same.restore_portable().unwrap();
+        assert_eq!(same.overview.devices.len(), 13);
+        assert!(!same.has_unsaved_changes());
+        assert!(same.save_as(None, false).contains("\"saved\":true"));
+        let mut copy = open(&path, &b);
+        copy.overview.store.dir = None;
+        copy.restore_from(&[]).unwrap();
+        for id in &ids { assert_eq!(copy.overview.devices[id].key, "test/reader"); }
+
+        // Spätere Änderungen müssen auch bei noch vorhandenen Inventardateien gelten.
+        same.host_call("set_device", json!({"id": ids[0], "device": null})).unwrap();
+        same.host_call("set_device", json!({"id": ids[1], "device": {
+            "key":"test/manual", "label":"Test", "class":"controller", "web_port":443
+        }})).unwrap();
+        assert!(same.save_as(None, false).contains("\"saved\":true"));
+        let mut again = open(&path, &a);
+        again.overview.store.dir = Some(data);
+        again.restore_portable().unwrap();
+        assert!(!again.overview.devices.contains_key(&ids[0]));
+        assert_eq!(again.overview.devices[&ids[1]].key, "test/manual");
+    }
+
+    #[test]
+    fn upgrade_rejected_writes_are_visible_without_changing_data() {
+        let mut app = App::new(false);
+        let before = app.index.clone();
+        for op in ["index_apply", "index_set"] {
+            let error = app.host_call(op, json!({"datenmodell":15, "label":"Als Beispiel führen"})).unwrap_err();
+            println!("{op}: {error}");
+            assert!(!error.contains("Als Beispiel führen"));
+            let (title, body) = error.split_once(". ").unwrap();
+            assert_eq!(title, "Erweiterung nicht kompatibel");
+            assert!(body.contains(&format!("Version {}", rj_core::model::SCHEMA_VERSION)));
+            assert!(body.contains("Version 15") && body.contains("nicht gespeichert") && body.contains("aktualisieren"));
+            assert_eq!(app.index, before);
+            let event = app.plugin_events.lock().unwrap().pop().expect("Hinweis fehlt");
+            assert_eq!(json!(event)["t"], "model_mismatch");
+            assert_eq!(json!(event)["error"], error);
+        }
+    }
+
+    #[test]
+    fn upgrade_trust_autosaves_only_without_user_edits() {
+        for edited in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = legacy(dir.path());
+            let path = dir.path().join("old.kdbx");
+            let before = fs::read(&path).unwrap();
+            app.restore_portable().unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(!app.has_unsaved_changes());
+            if edited {
+                app.index.root.name = "unsaved".into();
+                app.vault.as_mut().unwrap().set_index(app.index.clone()).unwrap();
+            }
+            app.trust_sync();
+            assert!(app.trust.accept_certificate(rj_core::TrustKind::Https, "192.0.2.1", 990, "aa"));
+            app.trust_adopt();
+            assert!(app.autosave_tick(std::time::Instant::now() + std::time::Duration::from_secs(5)).is_none());
+            let next = open(&path, &dir.path().join("a.toml"));
+            if edited {
+                assert_eq!(fs::read(path).unwrap(), before);
+                assert!(app.has_unsaved_changes());
+            } else {
+                assert_eq!(next.index.trusted.len(), 1);
+                assert_eq!(next.index.trusted, app.index.trusted);
+                assert_eq!(next.vault.unwrap().index().original_version, 16);
+            }
+        }
     }
 }

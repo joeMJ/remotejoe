@@ -49,7 +49,9 @@ export PKG_CONFIG_PATH="$BREW/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
 [ -n "$VERSION" ] || fehler "Version in Cargo.toml nicht gefunden"
 LABEL="${LABEL:-$VERSION-beta.1-mac}"
-export CARGO_TARGET_DIR="$ROOT/target/macos-paket"
+# RJ_BAUABLAGE verlegt alle Bauausgaben an einen anderen Ort (Vorgabe: target/ im Arbeitsbaum).
+BAUABLAGE="${RJ_BAUABLAGE:-$ROOT/target}"
+export CARGO_TARGET_DIR="$BAUABLAGE/macos-paket"
 OUT="${OUT:-$CARGO_TARGET_DIR/aus}"
 REL="$CARGO_TARGET_DIR/release"
 STAGE="$CARGO_TARGET_DIR/stage"
@@ -296,7 +298,7 @@ echo "  Mindestfassung macOS $MINOS"
 
 if [ -n "$EXT_OUT" ]; then
     schritt "Erweiterungen (plugins/, eigene Sperrdatei)"
-    EXT_TARGET="$ROOT/target/macos-paket-erweiterungen"
+    EXT_TARGET="$BAUABLAGE/macos-paket-erweiterungen"
     (cd "$ROOT/plugins" && CARGO_TARGET_DIR="$EXT_TARGET" cargo build --release --workspace --locked)
     mkdir -p "$EXT_OUT"
     for lib in "$EXT_TARGET"/release/librj_*_plugin.dylib; do

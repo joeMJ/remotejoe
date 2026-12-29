@@ -222,7 +222,7 @@ fn bekannt_aus(id: &str, katalog: &[String], vorhanden: impl Fn(&str) -> bool) -
 /// Wer den Abgleich mit der Quelle angestoßen hat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyncAnlass {
-    /// Beim Start: nur fehlende bzw. nicht ladbare Erweiterungen.
+    /// Beim Start: fehlende, nicht ladbare oder vor Schema 16 gebaute Fassungen.
     Start,
     /// Nach der Lizenzeingabe (Module aus dem neuen Lizenztext).
     Lizenz,
@@ -245,7 +245,7 @@ pub enum FetchMode {
 
 /// Rechner der Quelle für Meldungen („wird heruntergeladen von …“).
 fn host_of(url: &str) -> String {
-    ablage::parse_link(url).map(|(base, _)| base.trim_start_matches("https://").to_string()).unwrap_or_default()
+    rj_update::http::Url::parse(url.trim()).map(|u| u.host).unwrap_or_default()
 }
 
 /// Zwischenstand einer Erweiterung nach dem Laden aus der Quelle (noch nichts eingespielt).
@@ -400,14 +400,13 @@ fn dep_ids(braucht: &[String]) -> Vec<String> {
 fn laden(s: &ablage::Sitzung, id: &str, platform: &str, key: &sign::VerifyingKey, current: &Version, mode: FetchMode, cancel: &AtomicBool) -> (Geladen, Vec<String>) {
     let r = (|| -> Result<(Geladen, Vec<String>), String> {
         let dir = quelle_dir(id, platform)?;
-        // Erst den Ordner listen: eine Erweiterung, die es in der Quelle (noch) nicht gibt, ist kein Fehler; ein
-        // Netzfehler beim Auflisten schon.
-        let has_index = s.ordner(&dir, Some(cancel))?.is_some_and(|e| e.iter().any(|x| x.name == INDEX_FILE));
-        if !has_index {
-            return Ok((Geladen::Fehlt(format!("In der Update-Quelle liegt keine Erweiterung „{id}“ für diese Plattform.")), Vec::new()));
-        }
         let small = Limits { max_bytes: 1024 * 1024, timeout: std::time::Duration::from_secs(60) };
-        let index = Index::parse(&ablage::datei_geprueft(s, &dir, INDEX_FILE, key, small, Some(cancel), None)?)?;
+        let available = s.direkt() || s.ordner(&dir, Some(cancel))?.is_some_and(|e| e.iter().any(|x| x.name == INDEX_FILE));
+        let bytes = if available { ablage::metadaten(s, &dir, INDEX_FILE, key, small, Some(cancel))? } else { None };
+        let Some(bytes) = bytes else {
+            return Ok((Geladen::Fehlt(format!("In der Update-Quelle liegt keine Erweiterung „{id}“ für diese Plattform.")), Vec::new()));
+        };
+        let index = Index::parse(&bytes)?;
         let Some(f) = index.pick(current, rj_plugin_api::API_VERSION) else {
             let newest = index.fassungen.first().map(|f| format!(" (neueste {} braucht remotejoe {} oder neuer, Schnittstelle {})", f.version, f.min_remotejoe, f.api)).unwrap_or_default();
             return Ok((Geladen::Passt(format!("Keine Fassung der Erweiterung „{id}“ passt zu remotejoe {current}{newest}.")), Vec::new()));
@@ -449,6 +448,12 @@ fn result_json(id: &str, o: Out) -> Value {
     }
 }
 
+// Beim manuellen Programmwechsel läuft kein vorheriger Update-Abgleich.
+// Die alten Pakete sind ladbar, können aber Schema 16 nicht schreiben.
+fn check_at_start(loaded: bool, pending: bool, minimum: Option<&str>) -> bool {
+    !pending && (!loaded || minimum == Some("0.1.92"))
+}
+
 impl App {
     /// Lizenzierte Erweiterungen, deren Abhängigkeiten ebenfalls lizenziert sind (eine Lizenz mit einer
     /// Hersteller-Erweiterung ohne ihre Oberfunktion wird gemeldet, nicht still übergangen). `ids`: Module der Lizenz.
@@ -468,13 +473,17 @@ impl App {
     }
 
     /// Erweiterungen, die dieser Abgleich holen soll: ohne überholte Kennungen der Lizenz (siehe [`bekannt`]), beim
-    /// Start nur fehlende bzw. nicht geladene.
+    /// Start auch die noch geladenen Fassungen aus 0.1.92.
     fn kandidaten(ids: &[String], anlass: SyncAnlass) -> (Vec<String>, Vec<(String, String)>) {
         let (mut ok, bad) = App::fetch_candidates(ids);
         ok.retain(|id| bekannt(id));
         if anlass == SyncAnlass::Start {
             let pending = pending_ids();
-            ok.retain(|id| !is_loaded(id) && !pending.contains(id));
+            ok.retain(|id| {
+                let loaded = crate::plugins::loaded().libs.iter().find(|l| l.geladen && &l.id == id);
+                let min = loaded.and_then(|l| l.manifest.as_ref()).map(|m| m.min_remotejoe.as_str());
+                check_at_start(loaded.is_some(), pending.contains(id), min)
+            });
         }
         (ok, bad)
     }
@@ -510,19 +519,23 @@ impl App {
                 let s = ablage::Sitzung::anmelden(&url, &kennwort, Some(&*cancel))?;
                 // Katalog: fehlt er in der Quelle oder scheitert er, bleibt der zuletzt geladene. Ebenso die Releasenotes
                 // der Erweiterungen (nur mit gültiger Signatur übernommen).
-                let liste = s.ordner(QUELLE_ERWEITERUNGEN, Some(&*cancel));
+                let liste = if s.direkt() { Ok(None) } else { s.ordner(QUELLE_ERWEITERUNGEN, Some(&*cancel)) };
                 let small = Limits { max_bytes: 1024 * 1024, timeout: std::time::Duration::from_secs(60) };
-                let k = (|| -> Result<Option<Katalog>, String> {
-                    if !liste.as_ref().map_err(Clone::clone)?.as_ref().is_some_and(|e| e.iter().any(|x| x.name == KATALOG_FILE)) {
+                let lesen = |name: &str| -> Result<Option<Vec<u8>>, String> {
+                    if !s.direkt() && !liste.as_ref().map_err(Clone::clone)?.as_ref().is_some_and(|e| e.iter().any(|x| x.name == name)) {
                         return Ok(None);
                     }
-                    Ok(Some(Katalog::parse(&ablage::datei_geprueft(&s, QUELLE_ERWEITERUNGEN, KATALOG_FILE, &key, small, Some(&*cancel), None)?)?))
-                })();
-                if liste.as_ref().ok().and_then(|l| l.as_ref()).is_some_and(|e| e.iter().any(|x| x.name == NOTES_FILE)) {
-                    match ablage::datei_geprueft(&s, QUELLE_ERWEITERUNGEN, NOTES_FILE, &key, small, Some(&*cancel), None) {
-                        Ok(b) => notes_speichern(&b),
-                        Err(e) => eprintln!("remotejoe: Releasenotes der Erweiterungen nicht geladen: {e}"),
-                    }
+                    ablage::metadaten(&s, QUELLE_ERWEITERUNGEN, name, &key, small, Some(&*cancel))
+                };
+                let katalog_bytes = lesen(KATALOG_FILE);
+                if s.direkt() {
+                    katalog_bytes.as_ref().map_err(Clone::clone)?;
+                }
+                let k = katalog_bytes.and_then(|data| data.map(|b| Katalog::parse(&b)).transpose());
+                match lesen(NOTES_FILE) {
+                    Ok(Some(b)) => notes_speichern(&b),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("remotejoe: Releasenotes der Erweiterungen nicht geladen: {e}"),
                 }
                 match &k {
                     Ok(Some(k)) => katalog_speichern(k),
@@ -597,7 +610,7 @@ impl App {
         Ok(json!({ "job": job, "quelle": host, "gestartet": [ { "job": job } ], "fehler": [] }))
     }
 
-    /// Beim Start: lizenzierte Erweiterungen holen, die fehlen oder nicht geladen werden konnten (Lizenz mit Wartung
+    /// Beim Start: lizenzierte Erweiterungen holen, die fehlen, nicht ladbar oder aus 0.1.92 sind (Lizenz mit Wartung
     /// vorausgesetzt; Wartendes zählt als da).
     pub fn plugin_fetch_auto(&mut self) {
         if self.plugin_auto_done || self.demo {
@@ -661,6 +674,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_start_checks_old_but_not_current_or_pending_packages() {
+        assert!(check_at_start(true, false, Some("0.1.92")));
+        assert!(check_at_start(false, false, None));
+        assert!(!check_at_start(true, false, Some("0.1.93")));
+        assert!(!check_at_start(true, true, Some("0.1.92")));
+        assert!(!check_at_start(false, true, None));
+    }
 
     #[test]
     fn notes_head_is_the_newest_heading() {

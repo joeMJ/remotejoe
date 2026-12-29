@@ -127,11 +127,10 @@ void BrandStrip::applyVersionColor()
 	QPalette p = m_ver->palette();
 	p.setColor(QPalette::WindowText, qApp->palette().color(QPalette::PlaceholderText));
 	m_ver->setPalette(p);
-#ifdef Q_OS_MACOS
-	// macOS: Im Platzsparmodus trägt die Leiste ein eigenes Stylesheet; die Palettenfarbe kam dort nicht an
-	// (Angabe im dunklen Schema dunkel auf dunkel). Farbe darum direkt am Text.
-	m_ver->setStyleSheet(QStringLiteral("color: %1;").arg(qApp->palette().color(QPalette::PlaceholderText).name()));
-#endif
+	// Im Platzsparmodus trägt die Leiste ein eigenes Stylesheet; die Palettenfarbe kommt dort nicht immer an (Angabe im
+	// dunklen Schema dunkel auf dunkel). Farbe darum direkt am Text. Nur bei Änderung, sonst ruft sich changeEvent selbst.
+	if (const QString css = QStringLiteral("color: %1;").arg(qApp->palette().color(QPalette::PlaceholderText).name(QColor::HexArgb)); m_ver->styleSheet() != css)
+		m_ver->setStyleSheet(css);
 }
 
 void BrandStrip::changeEvent(QEvent* e)

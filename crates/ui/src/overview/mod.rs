@@ -371,7 +371,7 @@ impl App {
                     }
                     inv.offer(k, &v, src, at);
                 }
-                let saved = app.overview.save_inventory(&job_key, &inv);
+                let saved = app.overview.save_inventory(&job_key, &inv).and_then(|_| app.remember_inventory_role(&job_key, false));
                 if services.get("list").is_some() {
                     app.overview.services.insert(job_key.clone(), (Instant::now(), services.clone()));
                 }
@@ -441,7 +441,7 @@ impl App {
                         for (k, v) in found {
                             inv.offer(k, &v, src, at);
                         }
-                        let saved = app.overview.save_inventory(&job_key, &inv);
+                        let saved = app.overview.save_inventory(&job_key, &inv).and_then(|_| app.remember_inventory_role(&job_key, false));
                         let way = Uuid::parse_str(&job_key).is_ok_and(|id| crate::plugins::after_inventory(app, id));
                         json!({ "inventory": inventory_json(&inv), "error": saved.err(), "note": note, "ways_changed": way })
                     }
@@ -488,7 +488,9 @@ impl App {
         } else {
             inv.set_manual(field, c.get("value").and_then(Value::as_str).unwrap_or_default(), now())?;
         }
+        self.remember_manual(&key, &inv)?;
         self.overview.save_inventory(&key, &inv)?;
+        self.remember_inventory_role(&key, field == "system")?;
         Ok(json!({ "inventory": inventory_json(&inv) }))
     }
 
@@ -680,7 +682,7 @@ mod tests {
         idx.root.children.push(rj_core::Node::Target(t));
         app.index = idx;
         let dir = tempfile::tempdir().unwrap();
-        app.overview.store = Store { dir: Some(dir.path().to_path_buf()) };
+        app.overview.store = Store { manual: Default::default(), dir: Some(dir.path().to_path_buf()) };
         let c = json!({ "id": id.to_string(), "kind": "ping" });
         match app.overview_run(&c) {
             Ok(_) => {}

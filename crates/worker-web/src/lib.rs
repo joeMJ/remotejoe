@@ -256,6 +256,8 @@ pub fn step_retry(result: &str) -> Option<(std::time::Duration, u32)> {
     match result.trim_matches('"') {
         // Formular wird erst nach dem Laden aufgebaut: alle 500 ms, höchstens 10 Sekunden.
         RESULT_NO_PASSWORD_FIELD => Some((std::time::Duration::from_millis(500), 20)),
+        // Ausstehende Tastendrücke erst verarbeiten lassen, bevor erneut getippt wird.
+        m if m.starts_with(RESULT_INPUT_MISSING) => Some((std::time::Duration::from_millis(50), 30)),
         // Knopf noch gesperrt (Seite prüft die Eingabe): alle 100 ms, höchstens 3 Sekunden.
         RESULT_BUTTON_LOCKED => Some((std::time::Duration::from_millis(100), 30)),
         _ => None,
@@ -758,7 +760,8 @@ function vis(e){var w=(e.ownerDocument&&e.ownerDocument.defaultView)||window,r=e
 function esc(s){return(window.CSS&&CSS.escape)?CSS.escape(s):s.replace(/[^a-zA-Z0-9_-]/g,'\\$&');}
 function uniq(el,q){try{return el.getRootNode().querySelectorAll(q).length===1;}catch(x){return false;}}
 // Zufällig erzeugte IDs (wechseln bei jedem Laden, z. B. „tHyP31-real“) taugen nicht als Selektor.
-function randomId(id){return /\d[a-zA-Z]/.test(id)||/[a-z][A-Z][a-z]*[A-Z]/.test(id)||(/^[a-z0-9]{8,}$/i.test(id)&&/\d/.test(id)&&/[a-z]/i.test(id));}
+// Wechselnde vierstellige Präfixe vor Widget-Kennungen können nur Buchstaben enthalten.
+function randomId(id){return /^[a-z0-9]{4}[A-Z](?:[a-z]?\d+)(?:-real)?$/.test(id)||/\d[a-zA-Z]/.test(id)||/[a-z][A-Z][a-z]*[A-Z]/.test(id)||(/^[a-z0-9]{8,}$/i.test(id)&&/\d/.test(id)&&/[a-z]/i.test(id));}
 function attr(el,k){var v=el.getAttribute(k);if(!v)return null;var q=el.tagName.toLowerCase()+'['+k+'="'+v.replace(/"/g,'\\"')+'"]';return uniq(el,q)?q:null;}
 function sel(el){
  var root=el.getRootNode(),tag=el.tagName.toLowerCase(),q;

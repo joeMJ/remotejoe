@@ -25,7 +25,7 @@ pub enum IndexStorage {
     /// In der KDBX als Datenbank-`CustomData`.
     #[default]
     KdbxCustomData,
-    /// Eigene verschlüsselte Datei neben der KDBX (`<name>.rjindex`).
+    /// Nur für den Import einer früheren verschlüsselten Datei neben der KDBX (`<name>.rjindex`).
     IndexFile,
 }
 
@@ -511,6 +511,31 @@ impl Config {
         Ok(toml::from_str(text)?)
     }
 
+    /// Erst nach erfolgreicher Kontrolle der gespeicherten KDBX aufrufen.
+    /// Die aktuelle Datei bearbeiten, damit Kommentare und fremde Optionen erhalten bleiben.
+    pub fn finish_index_import(&mut self, path: &Path) -> Result<(), ConfigError> {
+        if self.index_storage != IndexStorage::IndexFile { return Ok(()); }
+        let _lock = crate::fsutil::WriteLock::try_acquire(path)?;
+        let text = std::fs::read_to_string(path)?;
+        let mut doc = text.parse::<toml_edit::Document>()
+            .map_err(|_| std::io::Error::other("config.toml konnte nicht bearbeitet werden"))?;
+        match doc.get("index_storage").and_then(|item| item.as_str()) {
+            Some("index-file") => {
+                doc.remove("index_storage");
+                let updated = doc.to_string();
+                let check: Config = toml::from_str(&updated)?;
+                if check.index_storage != IndexStorage::KdbxCustomData || std::fs::read_to_string(path)? != text {
+                    return Err(std::io::Error::other("config.toml wurde zwischenzeitlich geändert").into());
+                }
+                crate::fsutil::atomic_write_locked(path, updated.as_bytes())?;
+            }
+            None if !doc.contains_key("index_storage") => {}
+            _ => return Err(std::io::Error::other("Einstellung für die Indexablage wurde geändert").into()),
+        }
+        self.index_storage = IndexStorage::KdbxCustomData;
+        Ok(())
+    }
+
     /// Speichert die Konfiguration.
     ///
     /// - Einträge der vorhandenen Datei, die diese Programmversion nicht kennt (aus einer neueren Version), bleiben
@@ -532,6 +557,13 @@ impl Config {
             keep_unknown(&mut table, &old, &known);
             Some(old)
         });
+        // Der Standard braucht keinen Eintrag. Nach einer Übernahme auch bei späteren
+        // Änderungen nicht wieder einfügen. Bestehende explizite Standardwerte belassen.
+        if self.index_storage == IndexStorage::KdbxCustomData
+            && old.as_ref().and_then(|t| t.get("index_storage")).and_then(toml::Value::as_str) != Some("kdbx-custom-data")
+        {
+            table.remove("index_storage");
+        }
         if old.as_ref() == Some(&table) {
             return Ok(());
         }
@@ -604,6 +636,41 @@ mod tests {
             ..Config::default()
         };
         c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+    }
+
+    #[test]
+    fn import_cleanup_preserves_other_settings_and_waits_for_writable_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let text = "# Kommentar\nindex_storage = 'index-file'\n[other]\nindex_storage = 'unrelated'\n";
+        std::fs::write(&p, text).unwrap();
+        let mut c = Config::load(&p).unwrap();
+        let lock = crate::fsutil::WriteLock::try_acquire(&p).unwrap();
+        assert!(c.finish_index_import(&p).is_err());
+        assert_eq!(c.index_storage, IndexStorage::IndexFile);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        drop(lock);
+        c.finish_index_import(&p).unwrap();
+        assert_eq!(c.index_storage, IndexStorage::KdbxCustomData);
+        let after = std::fs::read_to_string(&p).unwrap();
+        assert!(after.contains("[other]\nindex_storage = 'unrelated'"));
+        assert_eq!(Config::load(&p).unwrap(), c);
+        assert_eq!(std::fs::read_to_string(crate::fsutil::backup_path(&p)).unwrap(), text);
+    }
+
+    #[test]
+    fn internal_storage_does_not_restore_retired_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        let mut c = Config { index_storage: IndexStorage::IndexFile, ..Default::default() };
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap().index_storage, IndexStorage::IndexFile);
+        c.index_storage = IndexStorage::KdbxCustomData;
+        c.save(&p).unwrap();
+        c.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("index_storage"));
         assert_eq!(Config::load(&p).unwrap(), c);
     }
 

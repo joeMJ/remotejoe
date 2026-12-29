@@ -230,6 +230,11 @@ QJsonObject OverviewTab::call(const QJsonObject& c) const
 	return QJsonDocument::fromJson(m_backend->edit(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact))).toUtf8()).object();
 }
 
+void OverviewTab::setHeadIcon(const QIcon& icon)
+{
+	m_head->setIcon(icon);
+}
+
 void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon)
 {
 	if (subject == m_subject)

@@ -23,13 +23,13 @@ use uuid::Uuid;
 /// 12 (0.1.88) Angaben von Erweiterungen an Ordnern und Zielen in neuer Form (Vererbung über Ordnerebenen),
 /// 13 (0.1.88) Angaben von Erweiterungen an Ordnern mit eigenen Vorgabewerten, 14 (0.1.89) Vorlagenordner mit den Ordnern
 /// der Erweiterungen (Festlegung des Nutzers), 15 (0.1.92) angenommene Host keys und Zertifikate (`Index::trusted`) und
-/// feste Kennzeichen der Vorlagen (`Login::kind`, `Folder::template`).
-pub const SCHEMA_VERSION: u32 = 15;
+/// feste Kennzeichen der Vorlagen (`Login::kind`, `Folder::template`), 16 (0.1.93) portable Einstellungen und Archivbindung.
+pub const SCHEMA_VERSION: u32 = 16;
 /// Programmversion, die [`SCHEMA_VERSION`] eingeführt hat: Mindestversion jeder gespeicherten Datenbank.
-pub const MODEL_MIN_PROGRAM: &str = "0.1.92";
+pub const MODEL_MIN_PROGRAM: &str = "0.1.93";
 /// Fingerabdruck der Typdefinitionen in dieser Datei zur Datenbankversion (Test `data_model_change_requires_a_higher_database_version`
 /// in `schema.rs`): ändert sich das Datenmodell, schlägt der Test fehl, bis die Datenbankversion steigt und der Wert erneuert ist.
-pub const MODEL_FINGERPRINT: (u32, u64) = (15, 0x69d7_ffff_6536_05e7);
+pub const MODEL_FINGERPRINT: (u32, u64) = (16, 0xfd46eedb5cafc5);
 /// Bis 0.1.86: Ohne zusätzliche Zugangswege wurde Schema 3 geschrieben, mit Zugangswegen Schema 4. Nur noch für
 /// den Hinweis beim Laden älterer Dateien.
 pub const SCHEMA_VERSION_WITHOUT_WAYS: u32 = 3;
@@ -44,6 +44,12 @@ pub struct Index {
     /// Revisionszähler; wird bei jedem Speichern erhöht.
     #[serde(default)]
     pub revision: u64,
+    /// Nur explizit freigegebene fachliche Optionen. Unbekannte Felder bleiben erhalten.
+    #[serde(default)]
+    pub portable: BTreeMap<String, serde_json::Value>,
+    /// Kennworteintrag für lokale Archive. Ein neuer Eintrag eröffnet eine neue Generation.
+    #[serde(default)]
+    pub archive_entry: Option<Uuid>,
     pub root: Folder,
     #[serde(default)]
     pub tunnels: Vec<TunnelDef>,
@@ -144,6 +150,8 @@ impl Default for Index {
         Index {
             schema_version: SCHEMA_VERSION,
             revision: 0,
+            portable: BTreeMap::new(),
+            archive_entry: None,
             root: Folder::new("Wurzel"),
             tunnels: Vec::new(),
             snmp_devices: Vec::new(),

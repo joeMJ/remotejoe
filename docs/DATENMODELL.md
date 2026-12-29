@@ -14,8 +14,10 @@ Oberste Ebene:
 
 | Feld | Inhalt |
 |---|---|
-| `schema_version` | Datenbankversion (derzeit 15); steigt bei jeder Änderung am Datenmodell |
-| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.92); ein älteres Programm meldet das und öffnet sie nicht |
+| `portable` | Von den Erweiterungen ausgewählte fachliche Einstellungen und Zuordnungen |
+| `archive_entry` | UUID des Kennworteintrags für die lokalen Archive |
+| `schema_version` | Datenbankversion (derzeit 16); steigt bei jeder Änderung am Datenmodell |
+| `min_program` | Älteste Programmversion, die die Datei öffnen darf (derzeit 0.1.93); beim Lesen dieses Index lehnt ein älteres Programm ihn ab |
 | `revision` | Zähler, wird bei jedem Speichern erhöht |
 | `root` | Wurzelordner mit dem ganzen Baum |
 | `tunnels` | Tunneldefinitionen (SSH-Kette, System; ältere WireGuard-Einträge bleiben lesbar, ohne Funktion) |
@@ -167,15 +169,34 @@ Standard: Datenbank-`CustomData` der KDBX (Teil des verschlüsselten Inhalts):
 
 KeePassXC lässt diese Daten beim Speichern unverändert (geprüft mit KeePassXC 2.7.6).
 
-Rückfallebene (in `config.toml` wählbar: `index_storage = "index-file"`): eigene Datei
-`<name>.rjindex` neben der KDBX. Aufbau `RJINDEX2` ‖ Verfahren (1 Byte, Argon2id) ‖
+Seit 0.1.93 wird der Index ausschließlich in der KDBX gespeichert. Bei
+`index_storage = "index-file"` übernimmt remotejoe die zugehörige `<name>.rjindex`
+beim Öffnen im ursprünglichen Profil. Vorab beide Dateien sichern und die benötigten
+Erweiterungen bereitstellen. Die alte Indexdatei bleibt unverändert. Sind zwei alte
+Indexstände vorhanden, muss die Zuordnung vorab geklärt werden.
+
+remotejoe speichert die Hauptdatei mit Schema 16, öffnet sie erneut und prüft den
+eingebetteten Index. Erst dann entfernt es `index_storage` aus der `config.toml` dieses
+Profils. Der Pfad der Hauptdatei und die Sicherungsorte bleiben erhalten. Scheitert
+nur die Aktualisierung der TOML, die Datenbank nach Beheben des Schreibfehlers erneut
+öffnen. Die unveränderte Importquelle wird erkannt und der Zielbaum nicht erneut importiert.
+
+Die Einstellung gilt für das gesamte Profil. Weitere bisher extern gespeicherte Datenbanken
+benötigen für ihren Import ebenfalls die Einstellung und ihre jeweilige Indexdatei.
+Nach erfolgreicher Übernahme reicht für den Zielbaum die Hauptdatei. Eine zum Öffnen
+benötigte Schlüsseldatei bleibt erforderlich.
+
+**Achtung:** Vor dem Übertragen alle Rechner aktualisieren. In einem anderen Profil
+mit externer Indexablage liest 0.1.92 die eingebettete Mindestversion nicht und kann
+einen leeren oder veralteten Baum anzeigen. Keine migrierten Dateien damit bearbeiten.
+
+Früheres Format der externen Datei. Aufbau `RJINDEX2` ‖ Verfahren (1 Byte, Argon2id) ‖
 Argon2-Version (1 Byte) ‖ Speicher in KiB, Durchläufe, Fäden (je u32) ‖ Salz (32 Bytes) ‖
 Nonce (24 Bytes) ‖ Chiffrat; XChaCha20-Poly1305 mit dem ganzen Kopf als zusätzlichen
 authentisierten Daten. Der Schlüssel wird mit Argon2id aus dem KDBX-Hauptschlüssel (Kennwort
 und Schlüsseldatei) abgeleitet, mit den Argon2-Parametern der KDBX (bei AES-KDF: 64 MiB,
 10 Durchläufe, 2 Fäden). Das Salz gilt je Datei, die Nonce ist bei jedem Schreiben neu.
-Dateien im älteren Format `RJINDEX1` (Schlüssel per HKDF-SHA256) werden gelesen und beim
-nächsten Speichern im neuen Format geschrieben.
+Auch das ältere Format `RJINDEX1` (Schlüssel per HKDF-SHA256) kann importiert werden.
 
 ## Datenbankversionen
 
@@ -192,7 +213,7 @@ nächsten Speichern im neuen Format geschrieben.
   an VNC-Zielen; 8 → 9: Schritt „Klick“ in der Tastenfolge; 9 → 10: „Klick“ in Prozent; 10 → 11 bis 12 → 13:
   Angaben von Erweiterungen an Zielen und Ordnern; 13 → 14: Vorlagenordner mit den Ordnern der Erweiterungen –
   jeweils ohne Änderung vorhandener Daten; 14 → 15: Liste `trusted`, Kennzeichen der Vorlagen; vorhandene Vorlagen
-  bekommen ihre Art einmal über den heutigen Namen).
+  bekommen ihre Art einmal über den heutigen Namen. 15 → 16 ergänzt die Archivbindung, Geräteart am Ziel und portable Einstellungen).
 - Ist die Version neuer als die des Programms und fehlt `min_program` (Dateien bis 0.1.86), wird der Index
   nachsichtig gelesen (unbekannte Felder werden übergangen) und **schreibgeschützt** geöffnet.
 

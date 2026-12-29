@@ -754,25 +754,32 @@ pub(crate) mod tests {
         if !ok {
             return None;
         }
-        let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
-        let child = std::process::Command::new("openssl")
-            .args(["s_server", "-quiet", "-accept"])
-            .arg(format!("127.0.0.1:{port}"))
-            .arg("-cert")
-            .arg(&cert)
-            .arg("-key")
-            .arg(&key)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
         let der = pem_decode(&std::fs::read_to_string(&cert).ok()?)?;
-        for _ in 0..50 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        // Der ausgesuchte Port kann inzwischen einem anderen Test gehören; dann endet openssl gleich wieder: nächster Port.
+        for _ in 0..5 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
+            let mut child = std::process::Command::new("openssl")
+                .args(["s_server", "-quiet", "-accept"])
+                .arg(format!("127.0.0.1:{port}"))
+                .arg("-cert")
+                .arg(&cert)
+                .arg("-key")
+                .arg(&key)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()?;
+            for _ in 0..50 {
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    std::thread::sleep(Duration::from_millis(200));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if matches!(child.try_wait(), Ok(None)) {
                 return Some((child, port, hex(&der, false)));
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
         None
     }
@@ -849,10 +856,11 @@ pub(crate) mod tests {
     /// Nachahmer eines RDP- bzw. VNC-Servers (Python): beantwortet die Begrüßung, dann TLS mit Testzertifikat.
     const FAKE: &str = r#"
 import socket, ssl, struct, sys
-mode, port, cert, key = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
-srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-srv.bind(("127.0.0.1", port)); srv.listen(4)
+mode, cert, key = sys.argv[1], sys.argv[2], sys.argv[3]
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
+# Den freien Port wählt der Server selbst und nennt ihn; ein vorher ausgesuchter kann inzwischen einem anderen Test gehören.
+srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(4)
+print(srv.getsockname()[1], flush=True)
 def exact(c, n):
     b = b""
     while len(b) < n:
@@ -894,23 +902,21 @@ while True:
         }
         let script = dir.join("fake.py");
         std::fs::write(&script, FAKE).ok()?;
-        let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
-        let child = std::process::Command::new("python3")
+        let mut child = std::process::Command::new("python3")
             .arg("-I")
             .arg(&script)
             .arg(mode)
-            .arg(port.to_string())
             .arg(&cert)
             .arg(&key)
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .ok()?;
         let der = pem_decode(&std::fs::read_to_string(&cert).ok()?)?;
-        for _ in 0..50 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Some((child, port, der));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take()?), &mut line).ok()?;
+        if let Ok(port) = line.trim().parse() {
+            return Some((child, port, der));
         }
         None
     }
@@ -928,7 +934,9 @@ while True:
         assert_eq!(rows[0].state, CheckState::New, "{:?}", rows[0].state);
         assert_eq!(rows[0].fingerprint, hex(&der, false));
         assert_eq!(accept_new(&mut rows, &s).0, 1);
-        assert_eq!(s.of(TrustKind::Rdp)[0].data, std::fs::read_to_string(dir.path().join("c.pem")).unwrap());
+        // Manche OpenSSL-Builds unter Windows schreiben CRLF. Nur die Referenz auf LF vereinheitlichen.
+        let expected = std::fs::read_to_string(dir.path().join("c.pem")).unwrap().replace("\r\n", "\n");
+        assert_eq!(s.of(TrustKind::Rdp)[0].data, expected);
         let rows = run(rt.handle(), vec![spec(Protocol::Rdp, "127.0.0.1", port)], Default::default(), s.clone());
         assert_eq!(rows[0].state, CheckState::Known);
         let _ = child.kill();

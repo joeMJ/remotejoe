@@ -12,7 +12,7 @@ import subprocess
 DATEI = "THIRD_PARTY.md"
 TEXTE = "THIRD_PARTY_LICENSES.txt"
 meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--all-features"], text=True))
-eigene = {p["id"] for p in meta["packages"] if p["source"] is None}
+eigene = {p["id"] for p in meta["packages"] if p["source"] is None and p["name"] != "keyring"}
 fremde = sorted((p for p in meta["packages"] if p["id"] not in eigene), key=lambda p: (p["name"], p["version"]))
 zeilen = sorted({f"| {p['name']} | {p['version']} | {p.get('license') or 'unbekannt'} |" for p in fremde})
 

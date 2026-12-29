@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packt die gebauten Programme (target/release) zu einem Veröffentlichungspaket:
+# Packt die Programme aus dem Unterordner release von CARGO_TARGET_DIR (Standard: target):
 #   scripts/package-linux.sh <version> <ausgabeordner>
 # Voraussetzung: cargo build --release, cargo build --release -p remotejoe-worker-web --features webview
 # und cargo build --release -p remotejoe-update-tool (liefert rj-update). Ergebnis im Ausgabeordner:
@@ -7,11 +7,15 @@
 #   lokal, siehe docs/UPDATE.md). Es gibt eine Fassung; Erweiterungen kommen getrennt als Pakete
 #   (rj-update packen-plugin). Installation im Benutzerkonto mit install.sh.
 set -euo pipefail
+# Relative Cargo-Pfade gelten ab dem Aufrufverzeichnis, auch nach dem cd.
+case "${CARGO_TARGET_DIR:-}" in
+    '') REL=target/release ;;
+    /*) REL="$CARGO_TARGET_DIR/release" ;;
+    *)  REL="$PWD/$CARGO_TARGET_DIR/release" ;;
+esac
 cd "$(dirname "$0")/.."
 VERSION="${1:?Version fehlt (z. B. 1.2.3)}"
 OUT="${2:?Ausgabeordner fehlt}"
-REL=target/release
-
 
 PROGRAMS=(remotejoe rj-worker-ssh rj-worker-rdp rj-worker-vnc rj-worker-psrp rj-worker-web rj-askpass rj-mcp)
 for p in "${PROGRAMS[@]}"; do

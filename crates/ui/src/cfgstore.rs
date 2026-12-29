@@ -1,9 +1,4 @@
-//! Configuration Backup: verschlüsselte Ablage von Gerätekonfigurationen je Ordner in einer eigenen KDBX
-//! (`daten/configuration-backup/<Name> [<ID>].kdbx`, siehe [`rj_kdbx::configstore`]). Das Kennwort dieser Dateien liegt
-//! als ein einziger Eintrag „Configuration Backup“ in der Haupt-KDBX; er wird einmalig nach Rückfrage angelegt.
-//! Bis 0.1.91 hießen Eintrag und Ordner „Konfigsicherung“ bzw. `daten/konfigsicherung`: Ein solcher Eintrag wird weiter
-//! gefunden und beim nächsten Speichern umbenannt, ein solcher Ordner beim ersten Zugriff. Erweiterungen bekommen Griffe
-//! auf geöffnete Ablagen, nie das Kennwort.
+//! Lokale Archive nach Wurzel, Kennworteintrag und Ordner. Alte Dateien bleiben unverändert.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,14 +25,30 @@ const ENTRY_NOTES_OLD: &str = "Kennwort der Konfigsicherungen je Ordner (Ordner 
 const STORE_DIR: &str = "configuration-backup";
 const STORE_DIR_OLD: &str = "konfigsicherung";
 
-/// Ordner der Ablagen unter `data`. Gibt es nur den Ordner mit dem alten Namen, wird er umbenannt; gelingt das nicht
-/// (Datei in Benutzung, Rechte), gilt der alte weiter, damit vorhandene Ablagen erreichbar bleiben.
-fn store_dir_in(data: &std::path::Path) -> PathBuf {
-    let (new, old) = (data.join(STORE_DIR), data.join(STORE_DIR_OLD));
-    if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() {
-        return old;
+fn archive_path(data: &std::path::Path, root: Uuid, entry: Uuid, folder: Uuid) -> PathBuf {
+    data.join(STORE_DIR).join(root.simple().to_string()).join(entry.simple().to_string())
+        .join(format!("{}.kdbx", folder.simple()))
+}
+
+/// Nur einen eindeutigen Altbestand berücksichtigen. Keine Umbenennung beim Lesen.
+fn legacy_path(data: &std::path::Path, folder: Uuid) -> Option<PathBuf> {
+    let tag = format!(" [{}].kdbx", &folder.simple().to_string()[..8]);
+    let mut found = None;
+    for dir in [STORE_DIR, STORE_DIR_OLD] {
+        let entries = match std::fs::read_dir(data.join(dir)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for item in entries {
+            let item = item.ok()?;
+            if item.file_name().to_string_lossy().ends_with(&tag) && item.file_type().ok()?.is_file() {
+                if found.is_some() { return None; }
+                found = Some(item.path());
+            }
+        }
     }
-    new
+    found
 }
 
 #[derive(Default)]
@@ -48,32 +59,6 @@ pub struct CfgStores {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Dateiname ohne Zeichen, die Windows nicht erlaubt.
-fn safe_name(s: &str) -> String {
-    let t: String = s.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
-    let t = t.trim().trim_end_matches('.').to_string();
-    if t.is_empty() { "Ordner".into() } else { t }
-}
-
-/// Datei des Ordners `folder` (Name `name`); eine vorhandene Datei mit derselben Kennung, aber altem Namen wird
-/// umbenannt.
-pub fn store_path(folder: Uuid, name: &str) -> Option<PathBuf> {
-    let dir = store_dir_in(&rj_core::config::data_dir()?);
-    let tag = format!(" [{}].kdbx", &folder.simple().to_string()[..8]);
-    let want = dir.join(format!("{}{tag}", safe_name(name)));
-    if !want.exists() {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                if e.file_name().to_string_lossy().ends_with(&tag) {
-                    let _ = std::fs::rename(e.path(), &want);
-                    break;
-                }
-            }
-        }
-    }
-    Some(want)
 }
 
 impl CfgStores {
@@ -120,14 +105,28 @@ impl CfgStores {
 
 impl App {
     /// Eintrag „Configuration Backup“ der Haupt-KDBX (in der Gruppe `remotejoe`) und ob er noch den alten Titel
-    /// „Konfigsicherung“ trägt. Gibt es beide, gilt der mit dem neuen Titel.
+    /// „Konfigsicherung“ trägt. Ohne Bindung muss genau ein Kandidat vorliegen.
     fn cfgstore_entry(&self) -> Option<(Uuid, bool)> {
         let v = self.vault.as_ref()?;
         let own: Vec<_> = v.entries().into_iter().filter(|e| e.group_path.first().map(String::as_str) == Some(rj_kdbx::GROUP_NAME)).collect();
-        if let Some(e) = own.iter().find(|e| e.title == ENTRY_TITLE) {
-            return Some((e.uuid, false));
+        if let Some(id) = self.index.archive_entry {
+            return own.iter().find(|e| e.uuid == id).map(|e| (id, e.title == ENTRY_TITLE_OLD));
         }
-        own.iter().find(|e| e.title == ENTRY_TITLE_OLD).map(|e| (e.uuid, true))
+        let mut matches = own.iter().filter(|e| e.title == ENTRY_TITLE || e.title == ENTRY_TITLE_OLD);
+        let first = matches.next()?;
+        matches.next().is_none().then_some((first.uuid, first.title == ENTRY_TITLE_OLD))
+    }
+
+    pub(crate) fn bind_archive(&mut self) -> Result<(), String> {
+        if self.index.archive_entry.is_none() {
+            if let Some((id, _)) = self.cfgstore_entry() {
+                let mut idx = self.index.clone();
+                idx.archive_entry = Some(id);
+                self.vault.as_mut().unwrap().set_index(idx.clone()).map_err(|e| e.to_string())?;
+                self.index = idx;
+            }
+        }
+        Ok(())
     }
 
     /// Kennwort der Ablagen aus dem Eintrag der Haupt-KDBX (neuer oder alter Titel).
@@ -159,7 +158,14 @@ impl App {
         }
         let pw = Secret::from_str_exact(&random_password());
         let v = self.vault.as_mut().ok_or("Die Schlüsseldatenbank ist nicht geöffnet")?;
-        v.add_credential(CredentialData {
+        if v.index().read_only { return Err("Die Schlüsseldatenbank ist schreibgeschützt".into()); }
+        if self.index.archive_entry.is_none() && v.entries().iter().any(|e| {
+            e.group_path.first().map(String::as_str) == Some(rj_kdbx::GROUP_NAME)
+                && (e.title == ENTRY_TITLE || e.title == ENTRY_TITLE_OLD)
+        }) {
+            return Err("Mehrere Sicherungseinträge vorhanden. Bitte die Zuordnung prüfen.".into());
+        }
+        let id = v.add_credential(CredentialData {
             title: ENTRY_TITLE.into(),
             username: "remotejoe".into(),
             password: pw,
@@ -167,23 +173,51 @@ impl App {
             ..Default::default()
         })
         .map_err(|e| e.to_string())?;
+        let mut idx = self.index.clone();
+        idx.archive_entry = Some(id);
+        v.set_index(idx.clone()).map_err(|e| e.to_string())?;
+        self.index = idx;
         self.save().map_err(|e| format!("Haupt-KDBX konnte nicht gespeichert werden: {e}"))?;
         Ok(())
     }
 
-    /// Stand für die Oberfläche: Datei, ob sie schon existiert, ob der Eintrag in der Haupt-KDBX fehlt.
-    pub(crate) fn cfgstore_state(&self, folder: Uuid, name: &str) -> Result<Value, String> {
-        let path = store_path(folder, name).ok_or("Datenordner unbekannt")?;
-        Ok(json!({ "path": path.to_string_lossy(), "exists": path.exists(), "needs_entry": self.cfgstore_password().is_none() }))
+    fn archive_location(&self, folder: Uuid) -> Result<(PathBuf, Option<ConfigStore>), String> {
+        let data = rj_core::config::data_dir().ok_or("Datenordner unbekannt")?;
+        self.archive_location_in(&data, folder)
     }
 
-    /// Ablage eines Ordners öffnen (`create`: auch anlegen); `None`, wenn es sie nicht gibt und nicht angelegt wird.
-    pub(crate) fn cfgstore_open(&self, folder: Uuid, name: &str, create: bool) -> Result<Option<u64>, String> {
-        let path = store_path(folder, name).ok_or("Datenordner unbekannt")?;
-        if !path.exists() && !create {
-            return Ok(None);
+    fn archive_location_in(&self, data: &std::path::Path, folder: Uuid) -> Result<(PathBuf, Option<ConfigStore>), String> {
+        let Some((entry, _)) = self.cfgstore_entry() else { return Ok((data.join(STORE_DIR), None)) };
+        let path = archive_path(data, self.index.root.id, entry, folder);
+        if path.try_exists().map_err(|e| e.to_string())? {
+            return Ok((path, None));
         }
+        let legacy = legacy_path(data, folder).and_then(|old| {
+            let mut store = ConfigStore::open_or_create(&old, &self.cfgstore_password()?, KdfChoice::RandomKey, "").ok()?;
+            let targets = rj_core::edit::targets_below(&self.index, folder);
+            if !store.devices().iter().any(|id| targets.contains(id)) { return None; }
+            store.save_as_new(path.clone());
+            Some(store)
+        });
+        Ok((path, legacy))
+    }
+
+    pub(crate) fn cfgstore_state(&self, folder: Uuid, _name: &str) -> Result<Value, String> {
+        let (path, legacy) = self.archive_location(folder)?;
+        let needs = self.cfgstore_password().is_none();
+        Ok(json!({ "path": path.to_string_lossy(), "exists": !needs && (path.is_file() || legacy.is_some()), "needs_entry": needs }))
+    }
+
+    pub(crate) fn cfgstore_open(&self, folder: Uuid, name: &str, create: bool) -> Result<Option<u64>, String> {
+        if self.cfgstore_password().is_none() && !create { return Ok(None); }
         let pw = self.cfgstore_password().ok_or("Eintrag „Configuration Backup“ fehlt in der KDBX")?;
+        let v = self.vault.as_ref().ok_or("Datenbank geschlossen")?;
+        if create && (v.index().read_only || self.cfgstore_entry().is_some_and(|(id, _)| v.created_this_session(id) && v.pending_entry_changes() != 0)) {
+            return Err("Bitte zuerst die Haupt-KDBX speichern".into());
+        }
+        let (path, legacy) = self.archive_location(folder)?;
+        if let Some(store) = legacy { return Ok(Some(self.cfgstores.put(store))); }
+        if !path.try_exists().map_err(|e| e.to_string())? && !create { return Ok(None); }
         let store = ConfigStore::open_or_create(&path, &pw, KdfChoice::RandomKey, &format!("Configuration Backup {name}")).map_err(|e| e.to_string())?;
         Ok(Some(self.cfgstores.put(store)))
     }
@@ -193,21 +227,51 @@ impl App {
 mod tests {
     use super::*;
 
-    /// Ordner mit dem Namen bis 0.1.91 (`konfigsicherung`): Er wird beim ersten Zugriff umbenannt, die Dateien darin
-    /// bleiben; danach und ohne alten Ordner gilt der neue Name.
     #[test]
-    fn old_store_dir_is_renamed_with_its_files() {
-        let data = tempfile::tempdir().unwrap();
-        assert_eq!(store_dir_in(data.path()), data.path().join(STORE_DIR), "ohne Ordner: neuer Name, nichts angelegt");
-        assert!(!data.path().join(STORE_DIR).exists());
-        let old = data.path().join(STORE_DIR_OLD);
+    fn separate_archives_and_no_rename_on_read() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let root = Uuid::new_v4();
+        let entry = Uuid::new_v4();
+        let folder = Uuid::from_u128(1);
+        let path = archive_path(data, root, entry, folder);
+        assert_ne!(path, archive_path(data, root, entry, Uuid::from_u128(2)));
+        assert_ne!(path, archive_path(data, root, Uuid::new_v4(), folder));
+        assert_ne!(path, archive_path(data, Uuid::new_v4(), entry, folder));
+        let old = data.join(STORE_DIR_OLD);
         std::fs::create_dir(&old).unwrap();
-        std::fs::write(old.join("Standort A [12345678].kdbx"), b"x").unwrap();
-        let dir = store_dir_in(data.path());
-        assert_eq!(dir, data.path().join(STORE_DIR));
-        assert!(!old.exists(), "alter Ordner ist weg");
-        assert_eq!(std::fs::read(dir.join("Standort A [12345678].kdbx")).unwrap(), b"x");
-        assert_eq!(store_dir_in(data.path()), dir, "zweiter Zugriff ändert nichts");
+        let file = old.join("A [00000000].kdbx");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(legacy_path(data, folder), Some(file.clone()));
+        std::fs::write(old.join("B [00000000].kdbx"), b"y").unwrap();
+        assert_eq!(legacy_path(data, folder), None);
+        assert_eq!(std::fs::read(file).unwrap(), b"x");
+    }
+
+    #[test]
+    fn copied_database_ignores_foreign_local_archive() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let (mut app, path, key) = crate::testing::app_with_vault(a.path());
+        app.config_path = None;
+        app.cfgstore_ensure_entry().unwrap();
+        let copy = b.path().join("copy.kdbx");
+        std::fs::copy(path, &copy).unwrap();
+        let v = rj_kdbx::Vault::open(&copy, key, rj_core::config::IndexStorage::KdbxCustomData).unwrap();
+        app.index = v.index().index.clone();
+        app.vault = Some(v);
+        let id = app.index.root.id;
+        let old = b.path().join(STORE_DIR).join(format!("Test [{}].kdbx", &id.simple().to_string()[..8]));
+        let foreign = Secret::from_str_exact(&random_password());
+        ConfigStore::open_or_create(&old, &foreign, KdfChoice::Weak, "Test").unwrap().save().unwrap();
+        let before = std::fs::read(&old).unwrap();
+        let (new, legacy) = app.archive_location_in(b.path(), id).unwrap();
+        assert_ne!(new, old);
+        assert!(legacy.is_none());
+        let pw = app.cfgstore_password().unwrap();
+        ConfigStore::open_or_create(&new, &pw, KdfChoice::Weak, "Test").unwrap().save().unwrap();
+        assert!(ConfigStore::open_or_create(&new, &pw, KdfChoice::Weak, "Test").is_ok());
+        assert_eq!(std::fs::read(old).unwrap(), before);
     }
 
     /// Schlüsseldatenbank mit dem Eintrag, wie ihn remotejoe bis 0.1.91 angelegt hat („Konfigsicherung“): Der Eintrag

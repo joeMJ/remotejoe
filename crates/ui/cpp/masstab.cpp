@@ -1,4 +1,5 @@
 #include "masstab.h"
+#include "rjtone.h"
 
 #include "cards.h"
 #include "rjpluginui.h"
@@ -171,7 +172,7 @@ void MassInventoryTab::refresh()
 			it->setToolTip(c, cells.at(c));
 		}
 		if (color.isValid())
-			it->setForeground(3, color);
+			it->setForeground(3, rjInk(color));
 		else
 			it->setData(3, Qt::ForegroundRole, QVariant()); // Farbe des Schemas (ein leerer QBrush wäre schwarz)
 	}

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "tools/update"]
-exclude = ["vendor/snmp2"]
+exclude = ["vendor/snmp2", "vendor/keyring"]
 
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-version = "0.1.92"
+version = "0.1.93"
 authors = ["John Lose (joeMJ)"]
 publish = false
 
@@ -33,4 +33,5 @@ opt-level = 2
 
 # snmp2 mit einer zusätzlichen Option (msgMaxSize der Gegenstelle begrenzen statt ablehnen), siehe vendor/snmp2.
 [patch.crates-io]
+keyring = { path = "vendor/keyring" }
 snmp2 = { path = "vendor/snmp2" }

@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "rjtone.h"
 #include <QPainter>
 #include <QToolButton>
 #include "symbolpicker.h"
@@ -5251,7 +5252,7 @@ void CertCheckTab::fill(const QJsonArray& rows)
 			it->setToolTip(cells.at(c));
 			if (state == QLatin1String("changed"))
 			{
-				it->setForeground(QColor(0xc0, 0x20, 0x20));
+				it->setForeground(rjInk(QColor(0xc0, 0x20, 0x20)));
 				QFont f = it->font();
 				f.setBold(true);
 				it->setFont(f);

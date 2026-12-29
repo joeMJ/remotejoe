@@ -1,7 +1,7 @@
-//! Rückfallebene: Index als eigene verschlüsselte Datei neben der KDBX
+//! Import eines früheren Index aus der verschlüsselten Datei neben der KDBX
 //! (`<name>.rjindex`).
 //!
-//! Aufbau Version 2 (wird geschrieben):
+//! Aufbau Version 2:
 //! `RJINDEX2` (8 Bytes) ‖ Verfahren (1, `1` = Argon2id) ‖ Argon2-Version (1, `0x13`) ‖
 //! Speicher in KiB (u32 LE) ‖ Durchläufe (u32 LE) ‖ Fäden (u32 LE) ‖ Salz (32) ‖
 //! Nonce (24) ‖ Chiffrat.
@@ -11,8 +11,7 @@
 //! Authentisierung einbezogen. Verschlüsselung XChaCha20-Poly1305.
 //!
 //! Version 1 (`RJINDEX1` ‖ Salz ‖ Nonce ‖ Chiffrat, Schlüssel per HKDF-SHA256)
-//! wird weiterhin gelesen und beim nächsten Speichern als Version 2 geschrieben.
-//! Geschrieben wird atomar mit Sicherungskopie.
+//! wird ebenfalls nur gelesen. Die Schreibprobe dient den Format-Tests.
 
 use std::path::{Path, PathBuf};
 
@@ -270,7 +269,8 @@ pub fn read(path: &Path, key: &MasterKey) -> Result<Option<ReadIndex>, IndexFile
 /// Schreibt die Indexdatei atomar mit Sicherungskopie (Version 2). Ein
 /// vorhandener Schlüssel mit denselben Parametern wird wiederverwendet (gleiches
 /// Salz, neue Nonce); sonst wird mit neuem Salz abgeleitet und `cache` gesetzt.
-pub fn write(
+#[cfg(test)]
+fn write(
     path: &Path,
     key: &MasterKey,
     params: Argon2Params,

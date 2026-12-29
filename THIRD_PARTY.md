@@ -22,17 +22,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | asn1-rs | 0.6.2 | MIT OR Apache-2.0 |
 | asn1-rs-derive | 0.5.1 | MIT OR Apache-2.0 |
 | asn1-rs-impl | 0.2.0 | MIT/Apache-2.0 |
-| async-broadcast | 0.7.2 | MIT OR Apache-2.0 |
-| async-channel | 2.5.0 | Apache-2.0 OR MIT |
-| async-executor | 1.14.0 | Apache-2.0 OR MIT |
-| async-fs | 2.2.0 | Apache-2.0 OR MIT |
-| async-io | 2.6.0 | Apache-2.0 OR MIT |
-| async-lock | 3.4.2 | Apache-2.0 OR MIT |
-| async-process | 2.5.0 | Apache-2.0 OR MIT |
-| async-recursion | 1.2.0 | MIT OR Apache-2.0 |
-| async-signal | 0.2.14 | Apache-2.0 OR MIT |
-| async-task | 4.7.1 | Apache-2.0 OR MIT |
-| async-trait | 0.1.92 | MIT OR Apache-2.0 |
 | atk | 0.18.2 | MIT |
 | atk-sys | 0.18.2 | MIT |
 | atomic-polyfill | 1.0.3 | MIT OR Apache-2.0 |
@@ -58,7 +47,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | block-padding | 0.3.3 | MIT OR Apache-2.0 |
 | block-padding | 0.4.2 | MIT OR Apache-2.0 |
 | block2 | 0.6.2 | MIT |
-| blocking | 1.7.0 | Apache-2.0 OR MIT |
 | blowfish | 0.10.0 | MIT OR Apache-2.0 |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 |
 | byteorder | 1.5.0 | Unlicense OR MIT |
@@ -129,7 +117,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | dashmap | 6.2.1 | MIT |
 | data-encoding | 2.11.1 | MIT |
 | dbus | 0.9.12 | Apache-2.0/MIT |
-| dbus-secret-service | 4.1.0 | MIT OR Apache-2.0 |
+| dbus-secret-service | 4.2.1 | MIT OR Apache-2.0 |
 | delegate | 0.13.5 | MIT OR Apache-2.0 |
 | der | 0.8.2 | Apache-2.0 OR MIT |
 | deranged | 0.5.9 | MIT OR Apache-2.0 |
@@ -149,27 +137,22 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | dtoa | 1.0.11 | MIT OR Apache-2.0 |
 | dtoa-short | 0.3.5 | MPL-2.0 |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
-| ecdsa | 0.17.0 | Apache-2.0 OR MIT |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause |
 | either | 1.19.0 | MIT OR Apache-2.0 |
-| elliptic-curve | 0.14.1 | Apache-2.0 OR MIT |
+| elliptic-curve | 0.14.3 | Apache-2.0 OR MIT |
 | embed-resource | 3.0.12 | MIT |
 | embedded-io | 0.4.0 | MIT OR Apache-2.0 |
 | embedded-io | 0.6.1 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
-| endi | 1.1.1 | MIT |
 | enum_dispatch | 0.3.13 | MIT OR Apache-2.0 |
-| enumflags2 | 0.7.12 | MIT OR Apache-2.0 |
-| enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
 | errno | 0.3.14 | MIT OR Apache-2.0 |
-| event-listener | 5.4.2 | Apache-2.0 OR MIT |
-| event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | ff | 0.14.0 | MIT/Apache-2.0 |
 | fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause |
-| field-offset | 0.3.6 | MIT OR Apache-2.0 |
+| field-offset | 0.3.8 | MIT OR Apache-2.0 |
 | filetime | 0.2.29 | MIT/Apache-2.0 |
 | find-msvc-tools | 0.1.14 | MIT OR Apache-2.0 |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 |
@@ -181,7 +164,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | futures-core | 0.3.34 | MIT OR Apache-2.0 |
 | futures-executor | 0.3.34 | MIT OR Apache-2.0 |
 | futures-io | 0.3.34 | MIT OR Apache-2.0 |
-| futures-lite | 2.6.1 | Apache-2.0 OR MIT |
 | futures-macro | 0.3.34 | MIT OR Apache-2.0 |
 | futures-sink | 0.3.34 | MIT OR Apache-2.0 |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 |
@@ -262,7 +244,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | keyring | 3.6.3 | MIT OR Apache-2.0 |
 | lazy-regex | 3.6.2 | MIT |
 | lazy-regex-proc_macros | 3.6.2 | MIT |
-| libc | 0.2.190 | MIT OR Apache-2.0 |
+| libc | 0.2.192 | MIT OR Apache-2.0 |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT |
 | libloading | 0.8.9 | ISC |
 | libredox | 0.1.25 | MIT |
@@ -290,7 +272,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
 | nix | 0.26.4 | MIT |
-| nix | 0.29.0 | MIT |
 | nix | 0.31.3 | MIT |
 | nom | 7.1.3 | MIT |
 | num | 0.4.3 | MIT OR Apache-2.0 |
@@ -326,14 +307,12 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 |
 | openssl-probe | 0.2.1 | MIT OR Apache-2.0 |
 | option-ext | 0.2.0 | MPL-2.0 |
-| ordered-stream | 0.2.0 | MIT OR Apache-2.0 |
 | p256 | 0.14.0 | Apache-2.0 OR MIT |
 | p384 | 0.14.0 | Apache-2.0 OR MIT |
-| p521 | 0.14.0 | Apache-2.0 OR MIT |
+| p521 | 0.14.1 | Apache-2.0 OR MIT |
 | pageant | 0.2.4 | Apache-2.0 |
 | pango | 0.18.3 | MIT |
 | pango-sys | 0.18.0 | MIT |
-| parking | 2.2.1 | Apache-2.0 OR MIT |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | password-hash | 0.6.1 | MIT OR Apache-2.0 |
@@ -378,9 +357,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | rand | 0.10.3 | MIT OR Apache-2.0 |
-| rand | 0.8.8 | MIT OR Apache-2.0 |
 | rand | 0.9.5 | MIT OR Apache-2.0 |
-| rand_chacha | 0.3.1 | MIT OR Apache-2.0 |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 |
@@ -418,18 +395,16 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | scrypt | 0.12.0 | MIT OR Apache-2.0 |
 | sec1 | 0.8.1 | Apache-2.0 OR MIT |
 | secrecy | 0.10.3 | Apache-2.0 OR MIT |
-| secret-service | 4.0.0 | MIT OR Apache-2.0 |
 | security-framework | 2.11.1 | MIT OR Apache-2.0 |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 |
 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 |
 | selectors | 0.38.0 | MPL-2.0 |
 | semver | 1.0.28 | MIT OR Apache-2.0 |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde_bytes | 0.11.19 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 |
-| serde_repr | 0.1.21 | MIT OR Apache-2.0 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.2 | MIT OR Apache-2.0 |
 | serdect | 0.4.3 | Apache-2.0 OR MIT |
@@ -498,14 +473,10 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | toml_edit | 0.25.17+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_parser | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_writer | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
-| tracing | 0.1.44 | MIT |
-| tracing-attributes | 0.1.31 | MIT |
-| tracing-core | 0.1.36 | MIT |
 | twofish | 0.8.0 | MIT OR Apache-2.0 |
 | twox-hash | 2.1.5 | MIT |
 | typed-path | 0.12.3 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
-| uds_windows | 1.2.1 | MIT |
 | unescaper | 0.1.10 | MIT OR GPL-3.0-only |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
@@ -593,12 +564,8 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | wry | 0.57.0 | Apache-2.0 OR MIT |
 | x11 | 2.21.0 | MIT |
 | x11-dl | 2.21.0 | MIT |
-| xdg-home | 1.3.0 | MIT |
 | yoke | 0.8.3 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
-| zbus | 4.4.0 | MIT |
-| zbus_macros | 4.4.0 | MIT |
-| zbus_names | 3.0.0 | MIT |
 | zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerocopy-derive | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerofrom | 0.1.8 | Unicode-3.0 |
@@ -614,9 +581,6 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | zopfli | 0.8.4 | Apache-2.0 |
 | zune-core | 0.4.12 | MIT OR Apache-2.0 OR Zlib |
 | zune-jpeg | 0.4.21 | MIT OR Apache-2.0 OR Zlib |
-| zvariant | 4.2.0 | MIT |
-| zvariant_derive | 4.2.0 | MIT |
-| zvariant_utils | 2.1.0 | MIT |
 
 ## Systembibliotheken (dynamisch gelinkt; unter Linux nicht mitgeliefert)
 

@@ -149,6 +149,13 @@ impl App {
                 // Neu erkannte Geräteart: Weg zur Web-Oberfläche anlegen.
                 let found: Vec<Uuid> = shared.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.state == "erkannt").map(|r| r.target).collect();
                 for id in found {
+                    if let Err(e) = app.remember_inventory_role(&id.to_string(), false) {
+                        if let Some(row) = shared.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|r| r.target == id) {
+                            row.state = "fehler".into();
+                            row.detail = e;
+                        }
+                        continue;
+                    }
                     crate::plugins::after_inventory(app, id);
                 }
                 vec![crate::sessions::UiEvent::JobResult { job, kind: "mass_inventory".into(), target: String::new(), json: "{}".into() }]

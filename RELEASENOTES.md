@@ -1,3 +1,28 @@
+## 0.1.93 – Schlüsseldatenbank auf mehreren Rechnern, FTPS-Zertifikate und Darstellung
+
+**Wichtig für das Update**
+
+- Die Schlüsseldatenbank erhält ein neues Format. Nach dem ersten Speichern mit 0.1.93 können Sie die Datenbank mit remotejoe 0.1.92 oder älter nicht mehr verwenden. Aktualisieren Sie deshalb zuerst alle Arbeitsplätze.
+- Nur wenn in Ihrer `config.toml` die Zeile `index_storage = "index-file"` steht: Sichern Sie vor dem Update die Schlüsseldatenbank und die Datei mit der Endung `.rjindex`. Öffnen Sie die Datenbank danach zuerst an dem Rechner, an dem beide Dateien liegen. Mit dieser Einstellung erkennt remotejoe 0.1.92 das neue Format nicht und kann einen leeren oder veralteten Baum anzeigen. Bearbeiten Sie die Datenbank dann nicht mehr mit 0.1.92.
+
+**Änderungen**
+
+- **Sicherheitskorrektur** – Unter Linux konnten bestimmte D-Bus-Nachrichten den Zugriff auf den Schlüsselbund unterbrechen. remotejoe verwendet jetzt eine andere Anbindung an den Schlüsselbund. Bereits gespeicherte Kennwörter bleiben erhalten.
+- **Feature** – remotejoe speichert den Baum mit allen Ordnern und Zielen jetzt immer in der Schlüsseldatenbank. Für einen anderen Rechner genügt damit die `.kdbx`-Datei, bei Bedarf zusammen mit der Schlüsseldatei. Eine vorhandene `.rjindex`-Datei übernimmt remotejoe beim Öffnen einmalig und lässt sie unverändert liegen.
+- **Feature** – Hat sich bei FTPS das Zertifikat eines Servers geändert, zeigt remotejoe den bisherigen und den neuen Fingerabdruck. Sie können das neue Zertifikat nach der Prüfung annehmen oder ablehnen. Bisher wurde die Verbindung ohne Rückfrage abgelehnt.
+- **Korrektur** – Bei FTPS-Zertifikaten steht als Schlüsseltyp jetzt „X.509“ statt „SHA-256“.
+- **Korrektur** – Zugeklappte Ordner bleiben nach „Inventar abfragen“ zugeklappt.
+- **Korrektur** – „Felder erkennen“ verwendet bei Web-Zielen keine Feldkennungen mehr, die sich bei jedem Laden der Seite ändern. Bei der automatischen Anmeldung wartet remotejoe, bis die Seite die bisherigen Eingaben verarbeitet hat.
+- **Korrektur** – Unter Windows erkennt die Prüfung der angebotenen Dienste geschlossene Ports ohne die bisherige Wartezeit von rund zwei Sekunden je Port.
+- **Korrektur** – In der dunklen Darstellung sind Versionsangabe, Symbole, Statusfarben und Ankreuzfelder in Listen besser zu erkennen. Bereits geöffnete Seiten übernehmen einen Wechsel zwischen hell und dunkel vollständig.
+- **Korrektur** – Für die integrierte Webansicht unter Linux wurde die zurückgezogene Bibliotheksversion von `field-offset` durch Version 0.3.8 ersetzt.
+- **Feature** – Der Eintrag „Makros“ im Baum hat ein eigenes Symbol.
+
+**Bekannte Einschränkungen**
+
+- Unter Linux kann `install.sh` fälschlich melden, dass die Bibliothek `libQt6PrintSupport.so.6` fehlt. Ist das Paket `libqt6printsupport6` bereits installiert, starten Sie das Skript erneut.
+- Bietet ein SSH-Gerät neben dem bekannten Schlüssel einen Schlüssel anderer Art an, meldet remotejoe unter Umständen einen geänderten Hostschlüssel. Vergleichen Sie den Fingerabdruck auch dann mit dem Gerät, bevor Sie ihn annehmen.
+
 ## 0.1.92 – Sicheres Sperren und gemeinsame Verwaltung von Host keys und Zertifikaten
 
 **Wichtig für das Update**

@@ -198,6 +198,8 @@ fn migrate_step(from: u32, value: Value) -> Result<Value, SchemaError> {
         13 => Ok(value),
         // 14 → 15 (0.1.92): Liste angenommener Host keys und Zertifikate. Vorhandene Daten bleiben unverändert.
         14 => Ok(value),
+        // 15 → 16: Optionen und Archivbindung beim ersten Öffnen im Quellprofil ergänzen.
+        15 => Ok(value),
         _ => Err(SchemaError::Migration {
             from,
             reason: "keine Migration bekannt".into(),

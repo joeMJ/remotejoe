@@ -1,4 +1,5 @@
 #include "rjcolumns.h"
+#include "rjtone.h"
 #include "credchecktab.h"
 
 #include "cards.h"
@@ -177,7 +178,7 @@ void CredCheckTab::refresh()
 			it->setToolTip(c, cells.at(c));
 		}
 		if (color.isValid())
-			it->setForeground(5, color);
+			it->setForeground(5, rjInk(color));
 		else
 			it->setData(5, Qt::ForegroundRole, QVariant()); // Farbe des Schemas (ein leerer QBrush wäre schwarz)
 	}

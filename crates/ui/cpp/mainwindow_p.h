@@ -49,6 +49,7 @@ inline constexpr int RoleIconColor = Qt::UserRole + 46;
 inline constexpr int RoleSingle = Qt::UserRole + 47;
 /// Name eines Ordners ohne den Zusatztext, den eine Erweiterung dahinter zeigt (leer: kein Zusatztext).
 inline constexpr int RolePlainName = Qt::UserRole + 48;
+inline constexpr int RoleTemplatesRoot = Qt::UserRole + 49;
 
 QString text(RjBackend* b, const char* key);
 QJsonObject parseJson(const QString& s);

@@ -184,6 +184,8 @@ pub enum UiEvent {
     LockRefused { error: String },
     /// Änderungen aus einer Erweiterung ließen sich nicht von selbst speichern.
     AutosaveFailed { error: String },
+    /// Eine Erweiterung schreibt mit einem inkompatiblen Datenmodell.
+    ModelMismatch { error: String },
     /// Die Schlüsseldatenbank lag als KDBX 4.0 vor und wurde eben als KDBX 4.1 gespeichert (einmaliger Hinweis, #77).
     FormatUpgraded,
     /// Die Sitzung wurde am Ziel gewollt beendet und die Einstellung sagt „Tab schließen“ (#78).

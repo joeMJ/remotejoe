@@ -246,41 +246,69 @@ fn read_only_index_is_not_written() {
 }
 
 #[test]
+fn schema_15_migrates_once_and_preserves_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut v, path, key) = new_vault(dir.path(), IndexStorage::KdbxCustomData);
+    let mut old = serde_json::to_value(v.index().index.clone()).unwrap();
+    old["schema_version"] = 15.into();
+    old["min_program"] = "0.1.92".into();
+    old.as_object_mut().unwrap().remove("portable");
+    old.as_object_mut().unwrap().remove("archive_entry");
+    index_store::write(&mut v.db, &serde_json::to_vec(&old).unwrap()).unwrap();
+    v.index_dirty = false;
+    v.save(None).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut migrating = Vault::open(&path, key.clone(), IndexStorage::KdbxCustomData).unwrap();
+    assert!(migrating.is_dirty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(migrating.save(None).unwrap());
+    assert_eq!(std::fs::read(rj_core::fsutil::backup_path(&path)).unwrap(), before);
+    let mut current = Vault::open(&path, key, IndexStorage::IndexFile).unwrap();
+    assert_eq!(current.index().original_version, 16);
+    assert_eq!(current.index().index.root.id, v.index().index.root.id);
+    assert!(!current.save(None).unwrap());
+}
+
+#[test]
 fn index_file_storage() {
     let dir = tempfile::tempdir().unwrap();
     let (mut v, path, key) = new_vault(dir.path(), IndexStorage::IndexFile);
     let id = v.add_credential(data("A", "b", "c")).unwrap();
     v.set_index(index_with(id, "A").0).unwrap();
     v.save(None).unwrap();
-    assert!(index_file::path_for(&path).exists());
-    assert!(v.database().meta.custom_data.is_empty());
+    assert!(!index_file::path_for(&path).exists());
+    assert!(!v.database().meta.custom_data.is_empty());
     let r = Vault::open(&path, key, IndexStorage::IndexFile).unwrap();
     assert_eq!(r.index().index.revision, 1);
     assert_eq!(r.index().index.referenced_entries().len(), 1);
 }
 
 #[test]
-fn index_file_v1_is_read_and_rewritten_as_argon2id() {
+fn index_file_v1_is_imported_without_modifying_source() {
     let dir = tempfile::tempdir().unwrap();
     let (mut v, path, key) = new_vault(dir.path(), IndexStorage::IndexFile);
     let id = v.add_credential(data("A", "b", "c")).unwrap();
     v.set_index(index_with(id, "A").0).unwrap();
+    // Alte Hauptdatei ohne eingebetteten Index erzeugen.
+    v.index_dirty = false;
     v.save(None).unwrap();
     let ip = index_file::path_for(&path);
-    // Datei im alten Format (HKDF) ersetzen.
+    assert!(Vault::open(&path, key.clone(), IndexStorage::IndexFile).is_err());
     let json = rj_core::schema::to_json(&v.index().index).unwrap();
-    std::fs::write(&ip, index_file::encrypt_v1(&key, &json).unwrap()).unwrap();
+    let source = index_file::encrypt_v1(&key, &json).unwrap();
+    std::fs::write(&ip, &source).unwrap();
     let mut r = Vault::open(&path, key.clone(), IndexStorage::IndexFile).unwrap();
     assert_eq!(r.index().index.referenced_entries().len(), 1);
-    let mut idx = r.index().index.clone();
-    idx.root.children.push(Node::Folder(Folder::new("Neu")));
-    r.set_index(idx).unwrap();
+    assert!(r.is_dirty());
+    std::fs::write(&ip, b"broken").unwrap();
+    assert!(r.save(None).is_err());
+    std::fs::write(&ip, &source).unwrap();
     r.save(None).unwrap();
-    let raw = std::fs::read(&ip).unwrap();
-    assert_eq!(index_file::format_version(&raw), Some(2));
-    // Parameter folgen der KDBX (hier die schwache Testableitung).
-    assert_eq!(u32::from_le_bytes(raw[10..14].try_into().unwrap()), 1024);
-    assert!(Vault::open(&path, key, IndexStorage::IndexFile).is_ok());
+    assert_eq!(std::fs::read(&ip).unwrap(), source);
+    let copy = dir.path().join("copy.kdbx");
+    std::fs::copy(&path, &copy).unwrap();
+    let imported = Vault::open(&copy, key.clone(), IndexStorage::KdbxCustomData).unwrap();
+    assert_eq!(imported.index().index, r.index().index);
     assert!(index_file::read(&ip, &MasterKey::password("falsch")).is_err());
 }
 

@@ -11,11 +11,11 @@ indem jede Auffälligkeit in `Cargo.lock` hier mit Grund, Ort im Programm und ge
 
 | | |
 |---|---|
-| Datum | 27.12.2026 |
-| Programmversion | 0.1.92 |
+| Datum | 29.12.2026 |
+| Programmversion | 0.1.93 |
 | Werkzeug | `cargo audit` 0.23.0 mit der RustSec-Datenbank (<https://rustsec.org>) |
-| Umfang | `Cargo.lock` des Programms: 638 Pakete, alle Plattformen und Merkmale |
-| Ergebnis | **0 Schwachstellen.** 17 Warnungen (nicht mehr gepflegt, „unsound“, zurückgezogen), alle bewertet, siehe unten. |
+| Umfang | `Cargo.lock` des Programms: 602 Pakete, alle Plattformen und Merkmale |
+| Ergebnis | **0 Schwachstellen.** 13 Warnungen (nicht mehr gepflegt, „unsound“), alle bewertet, siehe unten. |
 
 Geprüft wird vor jeder Veröffentlichung. Eine neue Schwachstelle verhindert die Veröffentlichung; eine neue Warnung
 wird bewertet und hier eingetragen, bevor veröffentlicht wird.
@@ -30,8 +30,6 @@ geprüft. Die Prüfungsergebnisse legen wir Revisorinnen und Revisoren auf Wunsc
 | `heapless` 0.7.17 | unsound (RUSTSEC-2026-0574 bis -0582) | `postcard` | Nachrichten zwischen Hauptprogramm und den Verbindungsprozessen (`crates/ipc`) | Die betroffenen Funktionen (sortierte Listen, Deque, IndexMap, Treiber-Stapel) verwendet `postcard` beim Kodieren nicht; das Programm selbst nutzt `heapless` 0.9.4. | Mit einer `postcard`-Fassung auf `heapless` 0.9 |
 | `atomic-polyfill` 1.0.3 | nicht mehr gepflegt (RUSTSEC-2023-0089) | `heapless` 0.7 | wie oben | Ohne Funktion auf den unterstützten Plattformen (Ersatz für fehlende atomare Befehle). | Mit `heapless` 0.9 |
 | `chrono` 0.4.45 | nicht mehr gepflegt (RUSTSEC-2026-0543) | eigene Nutzung und `keepass` 0.15 | Zeitangaben der Schlüsseldatenbank (`crates/kdbx`), Import, Anzeige von Zeiten | Keine bekannte Schwachstelle; das KDBX-Format braucht verlässliche Zeitstempel. | Wechsel auf `time` zusammen mit `keepass` 0.17 |
-| `zvariant`, `zvariant_derive` 4.2.0, `zbus_names` 3.0.0 | nicht mehr gepflegt (RUSTSEC-2026-0370/-0371/-0372) | `zbus` 4 über `keyring` 3 | Nur Linux: Ablage des Kennworts im Schlüsselbund des Desktops (Secret Service) | Keine bekannte Schwachstelle; nur lokal über D-Bus. | Mit `keyring` 4 (Test am Desktop nötig) |
-| `async-executor` 1.14.0 | zurückgezogen (yanked) | `zbus` 4 | wie oben | Zurückgezogen ohne Sicherheitsmeldung. | Mit `keyring` 4 |
 | `glib` 0.18.5 | unsound (RUSTSEC-2024-0429) | GTK3/WebKitGTK | Nur Linux: Web-Ansicht im Web-Prozess | Betrifft `VariantStrIter`, das der eigene Code nicht aufruft. | Mit GTK4-Bindungen (großer Umbau) |
 | `proc-macro-error` 1.0.4 | nicht mehr gepflegt (RUSTSEC-2024-0370) | `glib-macros` (GTK3) | Nur beim Übersetzen, nicht im Programm enthalten | Läuft nur zur Übersetzungszeit. | Mit GTK4-Bindungen |
 
