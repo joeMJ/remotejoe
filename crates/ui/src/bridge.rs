@@ -102,6 +102,9 @@ pub mod qobject {
         #[cxx_name = "hasUnsavedChanges"]
         fn has_unsaved_changes(self: &RjBackend) -> bool;
         #[qinvokable]
+        #[cxx_name = "maintenanceActive"]
+        fn maintenance_active(self: &RjBackend) -> bool;
+        #[qinvokable]
         #[cxx_name = "requiresUnlock"]
         fn requires_unlock(self: &RjBackend) -> bool;
         #[qinvokable]
@@ -148,15 +151,8 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "importApply"]
         fn import_apply(self: Pin<&mut RjBackend>) -> QString;
-        #[qinvokable]
-        #[cxx_name = "startPatchday"]
-        fn start_patchday(self: Pin<&mut RjBackend>, ids_json: &QString, execute: bool) -> QString;
-        #[qinvokable]
-        #[cxx_name = "patchdayJson"]
-        fn patchday_json(self: &RjBackend) -> QString;
-        #[qinvokable]
-        #[cxx_name = "cancelPatchTarget"]
-        fn cancel_patch_target(self: &RjBackend, id: &QString);
+        #[cxx_name = "demoMaintenance"]
+        fn demo_maintenance(self: Pin<&mut RjBackend>, count: u32);
         #[qinvokable]
         #[cxx_name = "acceptHostKey"]
         fn accept_host_key(self: &RjBackend, host: &QString, port: u32, key: &QString) -> bool;
@@ -312,6 +308,7 @@ fn cli_args() -> QString {
 #[derive(Default)]
 pub struct BackendRust {
     app: Option<App>,
+    demo_guards: Vec<rj_plugin_api::Maintenance>,
 }
 
 fn q(s: impl AsRef<str>) -> QString {
@@ -452,6 +449,10 @@ impl qobject::RjBackend {
 
     fn has_unsaved_changes(&self) -> bool {
         self.app().is_some_and(|a| a.has_unsaved_changes())
+    }
+
+    fn maintenance_active(&self) -> bool {
+        self.app().is_some_and(|a| a.maintenance_active())
     }
 
     fn requires_unlock(&self) -> bool {
@@ -598,24 +599,11 @@ impl qobject::RjBackend {
         })
     }
 
-    fn start_patchday(self: Pin<&mut Self>, ids_json: &QString, execute: bool) -> QString {
-        let ids: Vec<Uuid> = serde_json::from_str::<Vec<String>>(&ids_json.to_string()).unwrap_or_default().iter().filter_map(|s| Uuid::parse_str(s).ok()).collect();
-        q(match self.interactive().map(|a| a.start_patchday(&ids, execute)) {
-            Some(Ok(n)) => if n == 1 { "1 Ziel gestartet".to_string() } else { format!("{n} Ziele gestartet") },
-            Some(Err(e)) => e,
-            None => String::new(),
-        })
-    }
-
-    fn patchday_json(&self) -> QString {
-        q(self.app().map(|a| a.patchday_json()).unwrap_or_else(|| "[]".into()))
-    }
-
-    fn cancel_patch_target(&self, id: &QString) {
-        if let (Some(a), Some(u)) = (self.app(), uuid(id)) {
-            if let Some(p) = &a.patchday {
-                p.cancel(u);
-            }
+    // Nur die Bildschirmprobe in der Vorführung simuliert überlappende Wartung.
+    fn demo_maintenance(self: Pin<&mut Self>, count: u32) {
+        let rust = unsafe { self.rust_mut().get_unchecked_mut() };
+        if let Some(app) = rust.app.as_ref().filter(|a| a.demo) {
+            rust.demo_guards.resize_with(count.min(2) as usize, || app.begin_maintenance());
         }
     }
 

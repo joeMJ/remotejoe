@@ -262,7 +262,9 @@ impl App {
         let src = self.update_source();
         let key_text = self.update.key_override.clone().unwrap_or_else(|| UPDATE_KEY.to_string());
         let key = rj_update::sign::public_key_from_text(&key_text).map_err(|e| e.to_string())?;
+        let maintenance = self.begin_maintenance();
         let job = self.jobs.spawn_cancellable("Update herunterladen und installieren", move |job, cancel| {
+            let _maintenance = maintenance;
             let r = release::download_verified(&src, None, &found, &key, Limits::default(), Some(&*cancel))
                 .and_then(|data| if cancel.load(std::sync::atomic::Ordering::Relaxed) { Err(rj_update::UpdateError::Cancelled) } else { Ok(data) })
                 .and_then(|data| install::install(&found.archive.name, &data, &dir));
@@ -291,6 +293,9 @@ impl App {
     pub fn update_apply(&mut self, confirm: bool) -> Result<Value, String> {
         #[cfg(windows)]
         {
+            if self.maintenance_active() {
+                return Err("Laufende Wartungs- oder Setupaufgaben verhindern das Beenden.".into());
+            }
             let (path, version) = self.update.ready.clone().ok_or("Kein geprüftes Update bereit; bitte zuerst herunterladen.")?;
             let open = self.sessions.ids().len();
             if open > 0 && !confirm {

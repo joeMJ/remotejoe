@@ -343,6 +343,13 @@ impl Worker {
         });
         let me = self.clone();
         view.connect_load_changed(move |v, ev| {
+            // Beim Ladebeginn der lokalen Hinweisseite kann noch die vorige Adresse
+            // sichtbar sein. Erst ein übernommenes Web-Dokument ersetzt das Ziel.
+            if ev == LoadEvent::Committed && v.uri().is_some_and(|uri| uri.starts_with("http")) {
+                if let Some(page) = me.page().filter(|page| page.view == *v) {
+                    page.tls.rejected.clear();
+                }
+            }
             if ev == LoadEvent::Started {
                 *me.0.last_error.borrow_mut() = None;
                 me.0.load_started.set(Some(Instant::now()));
@@ -504,6 +511,11 @@ impl Worker {
     fn command(&self, c: WebCommand) {
         let Some(page) = self.page() else { return };
         let v = &page.view;
+        if let WebCommand::Nav { action } = &c {
+            if let Some(uri) = page.tls.rejected.retry(*action) {
+                return v.load_uri(&uri);
+            }
+        }
         match c {
             WebCommand::Nav { action } => match action {
                 NavAction::Back => v.go_back(),
@@ -537,9 +549,9 @@ impl Worker {
             WebCommand::Menu { id, index, action } => {
                 if id == 0 {
                     let edit = match action.as_deref() {
-                        Some("back") => return v.go_back(),
-                        Some("forward") => return v.go_forward(),
-                        Some("reload") => return v.reload(),
+                        Some("back") => return self.command(WebCommand::Nav { action: NavAction::Back }),
+                        Some("forward") => return self.command(WebCommand::Nav { action: NavAction::Forward }),
+                        Some("reload") => return self.command(WebCommand::Nav { action: NavAction::Reload }),
                         Some("copy") => EditAction::Copy,
                         Some("cut") => EditAction::Cut,
                         Some("paste") => EditAction::Paste,
@@ -778,17 +790,29 @@ impl Worker {
                 self.legacy_login(&login);
             }
             FlowAction::Script(step) => self.run_step(step, 0),
-            FlowAction::Type(field, _) => {
-                let Some((user, pw)) = self.login_strings() else { return self.0.login_busy.set(false) };
-                let text: Zeroizing<String> = match field {
-                    Field::User => Zeroizing::new(user),
-                    Field::Password => pw,
-                };
-                self.type_text(&text);
-                let next = self.0.flow.borrow_mut().typed(&action);
-                // Kurz warten, damit die Seite die Tasten verarbeitet hat.
+            FlowAction::Type(Field::User, _) => {
+                let Some((user, _)) = self.login_strings() else { return self.0.login_busy.set(false) };
+                self.type_text(&Zeroizing::new(user));
+                self.after_input(&action);
+            }
+            FlowAction::Type(Field::Password, _) => {
+                let Some(page) = self.page() else { return self.0.login_busy.set(false) };
+                let Some(login) = self.0.flow.borrow().login().cloned() else { return self.0.login_busy.set(false) };
+                let Some((_, pw)) = self.login_strings() else { return self.0.login_busy.set(false) };
+                let args = glib::VariantDict::new(None);
+                args.insert("secret", pw.as_str());
                 let me = self.clone();
-                glib::timeout_add_local_once(Duration::from_millis(150), move || me.drive(next));
+                page.view.call_async_javascript_function(
+                    &password_insert_body(&login), Some(&args.end()), Some("remotejoe-login"), None, None::<&gtk::gio::Cancellable>,
+                    move |result| {
+                        if result.is_ok_and(|v| v.is_boolean() && v.to_boolean()) {
+                            me.after_input(&action);
+                        } else {
+                            me.0.login_busy.set(false);
+                            me.send(FromWorker::Notice("Automatische Anmeldung abgebrochen: Kennwortfeld nicht sicher erkannt.".into()));
+                        }
+                    },
+                );
             }
             FlowAction::PressEnter => {
                 if let Some(page) = self.page() {
@@ -810,6 +834,12 @@ impl Worker {
             }
             FlowAction::None => self.0.login_busy.set(false),
         }
+    }
+
+    fn after_input(&self, action: &FlowAction) {
+        let next = self.0.flow.borrow_mut().typed(action);
+        let me = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(150), move || me.drive(next));
     }
 
     /// Text als echte Tastenanschläge in das fokussierte Feld.
@@ -1176,6 +1206,7 @@ mod tls {
     #[derive(Default)]
     pub struct Pending {
         asks: Rc<RefCell<HashMap<u32, Ask>>>,
+        pub(super) rejected: crate::RejectedNavigation,
         next: Rc<RefCell<u32>>,
         out: RefCell<Option<Sender>>,
     }
@@ -1247,6 +1278,7 @@ mod tls {
         pub fn answer(&self, id: u32, accept: bool, remember: bool) {
             let Some(a) = self.asks.borrow_mut().remove(&id) else { return };
             if !accept {
+                self.rejected.reject(a.uri);
                 a.view.load_html("<html><body style='font-family:sans-serif'><h2>Verbindung abgelehnt</h2><p>Das Zertifikat wurde nicht angenommen.</p></body></html>", None);
                 return;
             }

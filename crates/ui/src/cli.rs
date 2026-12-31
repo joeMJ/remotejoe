@@ -616,7 +616,7 @@ pub fn ssh_try(ip: std::net::Ipv4Addr, c: &Cred, legacy: bool, known: &rj_ssh::k
 
 /// Wie [`ssh_try`], je Befehl mit Rückfragen (siehe [`Step`]).
 pub fn ssh_try_steps(ip: std::net::Ipv4Addr, c: &Cred, legacy: bool, known: &rj_ssh::known_hosts::KnownHosts, steps: &[Step], limit: Duration, log: &mut String) -> Result<Session, CliError> {
-    let spec = crate::patch::JobSpec { protocol: rj_core::Protocol::Ssh, host: ip.to_string(), port: 22, credentials: c.payload.clone(), transport: None, legacy };
+    let spec = crate::cli_service::JobSpec { protocol: rj_core::Protocol::Ssh, host: ip.to_string(), port: 22, credentials: c.payload.clone(), transport: None, legacy };
     match crate::overview::remote::ssh_open(&spec, 22, known.clone()) {
         Ok((rt, conn, _, _, _)) => match rt.block_on(conn.open_shell("vt100", 200, 50)) {
             Ok(shell) => {

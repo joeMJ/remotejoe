@@ -32,7 +32,6 @@ pub mod macro_run;
 pub mod mcp;
 pub mod modules;
 pub mod overview;
-pub mod patch;
 pub mod report;
 pub mod sessions;
 pub mod sitesetup;

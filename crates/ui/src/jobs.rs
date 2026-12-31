@@ -43,15 +43,31 @@ struct ExtJob {
 pub struct ExternalJobs {
     next: u64,
     list: Vec<ExtJob>,
+    maintenance: std::collections::HashSet<u64>,
 }
 
 impl ExternalJobs {
-    pub fn begin(&mut self, label: &str) -> u64 {
+    pub fn maintenance_begin(&mut self) -> u64 {
+        let id = self.next_id();
+        self.maintenance.insert(id);
+        id
+    }
+
+    pub fn maintenance_end(&mut self, id: u64) {
+        self.maintenance.remove(&id);
+    }
+
+    fn next_id(&mut self) -> u64 {
         if self.next < FIRST_JOB + (1 << 32) {
             self.next = FIRST_JOB + (1 << 32);
         }
         let id = self.next;
         self.next += 1;
+        id
+    }
+
+    pub fn begin(&mut self, label: &str) -> u64 {
+        let id = self.next_id();
         self.list.push(ExtJob { id, label: label.to_string(), started: Instant::now(), cancelled: false });
         id
     }
@@ -128,6 +144,10 @@ impl Jobs {
 
     fn ext(&self) -> std::sync::MutexGuard<'_, ExternalJobs> {
         self.external.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn maintenance_active(&self) -> bool {
+        !self.ext().maintenance.is_empty()
     }
 
     pub fn is_pending(&self, id: u64) -> bool {

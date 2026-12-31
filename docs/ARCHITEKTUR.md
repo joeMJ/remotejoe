@@ -9,7 +9,7 @@ anderen Sitzungen unberührt.
 │ Qt-Widgets (C++, crates/ui/cpp)  ⇄  RjBackend (cxx-qt)  ⇄  App (Rust)      │
 │                                                     │                    │
 │   KDBX + Index (rj_kdbx) · Vererbung (rj_core) · Tunnel (rj_tunnel)       │
-│   Supervisor (rj_supervisor) · Aufgaben/Patchday (rj_tasks) · SNMP        │
+│   Supervisor (rj_supervisor) · Makros (rj_tasks)            · SNMP        │
 └──────────┬──────────────┬──────────────┬──────────────┬──────────────────┘
    stdin/stdout     stdin/stdout    stdin/stdout    stdin/stdout  (+ Socket für Bildpuffer)
            │              │              │              │
@@ -33,7 +33,7 @@ anderen Sitzungen unberührt.
 | `worker-psrp` | PowerShell-Remoting über lokales `pwsh` (WinRM oder SSH), Hyper-V-Befehle |
 | `proxmox` | Proxmox-VE-REST, Aktionen, Konsole über VNC-Websocket mit lokaler Brücke |
 | `tunnel` | SSH-Sprungserver-Ketten, System-Tunnel |
-| `tasks` | Makros, apt-Aktualisierung, Windows-Update-Skript, Patchday (parallel) |
+| `tasks` | Makros und Verarbeitung der Terminalausgabe |
 | `files` | FTP/FTPS (explizit über TLS): Verzeichnisse, Holen und Ablegen mit Fortsetzen, Rechte, Zeitstempel, Zeichensätze; Zertifikat über den angenommenen Fingerabdruck |
 | `importer` | Import exportierter Dateien anderer Verbindungsmanager (Planen, dann Anwenden) |
 | `update` | Update-Funktion: SemVer, Abruf von Veröffentlichungen (Gitea, GitHub), HTTPS mit Systemzertifikaten, Ed25519-Signatur und SHA-256, sicheres Entpacken, Installation mit `.alt`-Sicherung |
@@ -155,7 +155,7 @@ einen neuen Worker); der Hauptprozess verarbeitet keine Terminalbytes des Ziels 
   (Standard Ablehnen, voller Fingerabdruck, bei Änderung alter und neuer Fingerabdruck),
   Rückfragen vor dem Bestehen einer Sitzung (Zugangsdatensatz, Sprungserver, Proxmox-Zertifikat)
   im Tab „Verbinden mit …“, Entsperren als Abdeckung des Hauptfensters, SNMP-Geräte,
-  Mehrere Ziele, Import-Vorschau und Patchday als Tabs. Alle Änderungen laufen über
+  Mehrere Ziele und Import-Vorschau als Tabs. Alle Änderungen laufen über
   eine Brückenmethode `edit` (JSON-Befehle, `src/editor.rs`) und von dort über
   `Vault::set_index`/`Vault::save` (Sicherungskopie, atomares Schreiben, Sperre,
   Konfliktabfrage).
@@ -178,12 +178,11 @@ einen neuen Worker); der Hauptprozess verarbeitet keine Terminalbytes des Ziels 
   Bei erfolgreichem Speichern wird der Tresor verworfen. Bei Schreibfehlern hält die Anwendung
   Tresor, Index und ursprüngliche Anmeldefaktoren im Arbeitsspeicher getrennt vom aktiven Zustand,
   bis die erneute Anmeldung gelingt. Ein Prozessabbruch kann ungespeicherte Änderungen vernichten.
-- Bekannte Ausnahme bei laufenden Aktualisierungsprüfungen und Installationen auf Zielrechnern.
-  Sie können während der Sperre weiterlaufen und ihre bestehende Verbindung behalten.
-- Patchday: Jede Aufgabe übernimmt ihre Zugangsdaten beim Start; im Speicher des Laufs bleibt
-  keine Kopie. Sperren löscht noch nicht übernommene Kopien; braucht eine Aufgabe die
-  Zugangsdaten erneut (zweiter Versuch) oder startet sie später, werden sie erst nach dem
-  Entsperren nachgeliefert.
+- Während geschützter Wartungsarbeiten lehnt der Kern Sperren, Beenden und Datenbankwechsel ab.
+  Nach Ende der letzten Aufgabe holt er eine fällige Leerlaufsperre nach.
+  Der Quellenabgleich läuft ohne Wartungsschutz. Erst vor dem Einspielen geprüfter Pakete
+  entscheidet der Oberflächenfaden über den Beginn der Installation. Eine vorherige Sperre
+  bricht die Abfrage ab und verhindert die Installation.
 - Leerlauf zählt mit der monotonen Uhr; Standby zählt nicht. Aufwachen wird über logind
   (D-Bus `PrepareForSleep`), unter Windows über `WM_POWERBROADCAST` und als Rückfall über einen
   Sprung der Systemuhr erkannt. Danach wird nie gesperrt; zwei Minuten lang werden abgebrochene

@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{mpsc, Arc};
 
 use rj_plugin_api::Manifest;
 use rj_update::sign::{self, SIG, SUMS};
@@ -454,6 +455,27 @@ fn check_at_start(loaded: bool, pending: bool, minimum: Option<&str>) -> bool {
     !pending && (!loaded || minimum == Some("0.1.92"))
 }
 
+/// Der Netzabruf darf das Sperren nicht verhindern. Erst für die Übernahme
+/// geprüfter Pakete fordert der Arbeiter im UI-Faden den Wartungsschutz an.
+pub(crate) struct InstallRequest {
+    cancel: Arc<AtomicBool>,
+    reply: mpsc::Sender<rj_plugin_api::Maintenance>,
+}
+
+impl InstallRequest {
+    pub(crate) fn approve(self, app: &App) {
+        if !app.locked && !self.cancel.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = self.reply.send(app.begin_maintenance());
+        }
+    }
+
+    fn start(tx: &mpsc::Sender<Self>, cancel: &Arc<AtomicBool>) -> Result<rj_plugin_api::Maintenance, String> {
+        let (reply, rx) = mpsc::channel();
+        tx.send(Self { cancel: cancel.clone(), reply }).map_err(|_| "Abgebrochen")?;
+        rx.recv().map_err(|_| "Abgebrochen".into())
+    }
+}
+
 impl App {
     /// Lizenzierte Erweiterungen, deren Abhängigkeiten ebenfalls lizenziert sind (eine Lizenz mit einer
     /// Hersteller-Erweiterung ohne ihre Oberfunktion wird gemeldet, nicht still übergangen). `ids`: Module der Lizenz.
@@ -514,7 +536,9 @@ impl App {
         // Voraussichtliche Erweiterungen (für „wird heruntergeladen“ und Meldungen, falls schon die Anmeldung scheitert).
         let vorab = App::kandidaten(&if lizenz_ids.is_empty() { katalog().ids() } else { lizenz_ids.clone() }, anlass).0;
         let laufend = vorab.clone();
+        let install_tx = self.install_tx.clone();
         let job = self.jobs.spawn_cancellable("Erweiterungen mit der Update-Quelle abgleichen".to_string(), move |job, cancel| {
+            let mut maintenance = None;
             let r = (|| -> Result<(Vec<(String, Out)>, Vec<(String, String)>), String> {
                 let s = ablage::Sitzung::anmelden(&url, &kennwort, Some(&*cancel))?;
                 // Katalog: fehlt er in der Quelle oder scheitert er, bleibt der zuletzt geladene. Ebenso die Releasenotes
@@ -561,6 +585,12 @@ impl App {
                     return Err("Abgebrochen".into());
                 }
                 zurueckhalten(&mut stand, &braucht, &|id| installed_manifest(id).is_some());
+                if stand.iter().any(|(_, g)| matches!(g, Geladen::Neu { .. })) {
+                    maintenance = Some(InstallRequest::start(&install_tx, &cancel)?);
+                    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                        return Err("Abgebrochen".into());
+                    }
+                }
                 let unpack = |id: &str, version: &str, datei: &str, data: &[u8]| -> Result<PathBuf, String> {
                     let neu = unpack_verified(id, datei, data, &key)?;
                     let m = installed_manifest(id).ok_or("Manifest im Paket fehlt")?;
@@ -575,6 +605,9 @@ impl App {
                 }), bad))
             })();
             Box::new(move |app: &mut App, cancelled| {
+                // Auch der abschließende Tausch und das Entfernen abgebrochener
+                // Pakete gehören zur geschützten Installation.
+                let _maintenance = maintenance;
                 app.plugin_jobs.clear();
                 if cancelled {
                     if let Ok((out, _)) = &r {
@@ -674,6 +707,101 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_start_source_allows_lock_before_installation() {
+        check_slow_start(false);
+    }
+
+    #[test]
+    fn slow_start_source_allows_idle_lock_before_installation() {
+        check_slow_start(true);
+    }
+
+    fn check_slow_start(auto: bool) {
+        use std::{net::TcpListener, time::{Duration, Instant}};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _, _) = crate::editor::tests::app_with_vault(dir.path());
+        app.config.update.proxy = "none".into();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("https://{}/d/test/", listener.local_addr().unwrap());
+        let job = app.plugins_sync((url, String::new()), Version::parse("0.1.94").unwrap(), SyncAnlass::Start, vec![]).unwrap()["job"].as_u64().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => panic!("Testquelle nicht erreicht: {e}"),
+            }
+        };
+        // Der Server nimmt die Verbindung an, antwortet aber erst einmal nicht.
+        assert!(app.jobs.is_pending(job));
+        if auto {
+            let minute = Duration::from_secs(60);
+            app.idle = crate::idle::IdleWatch::new(1, Instant::now() - minute, std::time::SystemTime::now() - minute);
+            app.poll();
+        } else {
+            app.lock(true).expect("Reiner Quellenabgleich darf die Sperre nicht verhindern");
+        }
+        assert!(app.locked);
+        drop(socket);
+        drop(listener);
+        while app.jobs.is_pending(job) {
+            assert!(Instant::now() < deadline);
+            app.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!app.maintenance_active());
+    }
+
+    #[test]
+    fn install_handoff_obeys_cancel_and_protects_until_completion() {
+        use std::time::{Duration, Instant};
+        for stop in [true, false] {
+            let mut app = App::new(true);
+            let tx = app.install_tx.clone();
+            let (ready, waiting) = mpsc::channel();
+            let (finish, done) = mpsc::channel();
+            let job = app.jobs.spawn_cancellable("Test", move |_, cancel| {
+                let (reply, rx) = mpsc::channel();
+                tx.send(InstallRequest { cancel, reply }).unwrap();
+                ready.send(()).unwrap();
+                let guard = rx.recv().ok();
+                assert_eq!(guard.is_none(), stop);
+                if guard.is_some() {
+                    done.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                Box::new(move |app, _| {
+                    assert_eq!(app.maintenance_active(), !stop);
+                    drop(guard);
+                    vec![]
+                })
+            });
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(!app.maintenance_active());
+            if stop {
+                app.lock(true).unwrap();
+            }
+            app.poll();
+            if !stop {
+                assert!(app.maintenance_active());
+                assert!(app.lock(true).is_err());
+                assert!(app.jobs.cancel(job));
+                assert!(app.lock(true).is_err());
+                finish.send(()).unwrap();
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.jobs.is_pending(job) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                app.poll();
+            }
+            assert!(!app.maintenance_active());
+            assert!(!app.job_results.contains_key(&job));
+            assert_eq!(app.locked, stop);
+        }
+    }
 
     #[test]
     fn upgrade_start_checks_old_but_not_current_or_pending_packages() {

@@ -6,7 +6,7 @@ exclude = ["vendor/snmp2", "vendor/keyring"]
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-version = "0.1.93"
+version = "0.1.94"
 authors = ["John Lose (joeMJ)"]
 publish = false
 

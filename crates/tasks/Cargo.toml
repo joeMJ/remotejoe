@@ -1,6 +1,6 @@
 [package]
 name = "remotejoe-tasks"
-description = "Aufgaben (Aktualisierungen) und Makro-Engine"
+description = "Makro-Engine und Terminalausgabe"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

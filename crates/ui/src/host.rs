@@ -66,6 +66,11 @@ impl HostShared for AppShared {
                 self.deferred.lock().unwrap_or_else(|e| e.into_inner()).push((a["op"].as_str().unwrap_or_default().to_string(), a["args"].clone()));
                 Ok(Value::Null)
             }
+            "maintenance_begin" => Ok(json!(self.jobs.lock().unwrap_or_else(|e| e.into_inner()).maintenance_begin())),
+            "maintenance_end" => {
+                self.jobs.lock().unwrap_or_else(|e| e.into_inner()).maintenance_end(a.as_u64().ok_or("Kennung fehlt")?);
+                Ok(Value::Null)
+            }
             "job_begin" => {
                 let id = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).begin(a["label"].as_str().unwrap_or("Erweiterung"));
                 // Statusleiste sofort nachführen (bisher erst beim Ende einer Aufgabe).
@@ -351,7 +356,7 @@ impl App {
         let payload = self.credential_payload(&r, Protocol::Ssh)?;
         let host = host.map(str::to_string).unwrap_or_else(|| self.overview.services_ip(&id.to_string()).unwrap_or_else(|| t.host.trim().to_string()));
         let port = port.unwrap_or(if view.protocol == Protocol::Ssh { view.effective_port() } else { 22 });
-        let spec = crate::patch::JobSpec { protocol: Protocol::Ssh, host, port, credentials: payload, transport: None, legacy: self.target_legacy_of(id) };
+        let spec = crate::cli_service::JobSpec { protocol: Protocol::Ssh, host, port, credentials: payload, transport: None, legacy: self.target_legacy_of(id) };
         Ok(self.cli.issue(spec, self.known_hosts_ref(), Some(r.reference.entry)))
     }
 
@@ -369,7 +374,7 @@ impl App {
         };
         let creds = self.credential_payload(&r, t.protocol)?;
         let host = self.overview.services_ip(&id.to_string()).unwrap_or_else(|| t.host.trim().to_string());
-        let spec = crate::patch::JobSpec { protocol: Protocol::Psrp, host, port: 0, credentials: creds, transport: rj_core::inherit::resolve_psrp_transport(&self.index, id).ok().flatten(), legacy: false };
+        let spec = crate::cli_service::JobSpec { protocol: Protocol::Psrp, host, port: 0, credentials: creds, transport: rj_core::inherit::resolve_psrp_transport(&self.index, id).ok().flatten(), legacy: false };
         Ok(self.cli.issue(spec, self.known_hosts_ref(), None))
     }
 
@@ -387,7 +392,7 @@ impl App {
         let rc = rj_core::inherit::ResolvedCredential { name: slot.to_string(), reference: r, origin: rj_core::inherit::Origin::Folder(fid), overrides: Default::default() };
         let payload = self.credential_payload(&rc, Protocol::Ssh)?;
         let cred = rc.reference.entry;
-        let spec = crate::patch::JobSpec { protocol: Protocol::Ssh, host: host.to_string(), port, credentials: payload, transport: None, legacy };
+        let spec = crate::cli_service::JobSpec { protocol: Protocol::Ssh, host: host.to_string(), port, credentials: payload, transport: None, legacy };
         Ok(self.cli.issue(spec, self.known_hosts_ref(), Some(cred)))
     }
 
@@ -453,7 +458,7 @@ impl App {
         let c = vault.credential(l.entry.entry).ok_or("Anmeldeobjekt ohne Eintrag in der Schlüsseldatenbank")?;
         let (dom, user) = c.split_domain();
         let payload = rj_ipc::msg::CredentialPayload { username: user.to_string(), domain: dom.map(str::to_string), password: rj_ipc::msg::SecretBytes(c.data.password.as_bytes().to_vec()), private_key: None };
-        let spec = crate::patch::JobSpec { protocol: Protocol::Ssh, host: host.to_string(), port, credentials: payload, transport: None, legacy };
+        let spec = crate::cli_service::JobSpec { protocol: Protocol::Ssh, host: host.to_string(), port, credentials: payload, transport: None, legacy };
         Ok(self.cli.issue(spec, self.known_hosts_ref(), Some(l.entry.entry)))
     }
 

@@ -370,8 +370,7 @@ private:
 	QString m_current;
 };
 
-/// Tab für eine Aufgabe im Hauptfenster (Mehrere Ziele, Import-Vorschau,
-/// Patchday). Schließen verwirft eingegebene Geheimnisse.
+/// Tab für eine Aufgabe im Hauptfenster (Mehrere Ziele, Import-Vorschau). Schließen verwirft eingegebene Geheimnisse.
 class ToolTab : public QWidget
 {
 	Q_OBJECT
@@ -540,29 +539,6 @@ class ImportTab : public ToolTab
 public:
 	/// `report`: Bericht des Imports als JSON-Objekt (siehe `ImportReport`); `summary`: Text als Rückfall.
 	ImportTab(RjBackend* backend, const QString& path, const QJsonObject& report, const QString& summary, QWidget* parent = nullptr);
-};
-
-/// Patchday: Zustand je Ziel, Fortschritt, Protokoll, Abbruch, Ausführen
-/// erst nach Bestätigung in der Leiste.
-class PatchdayTab : public ToolTab
-{
-	Q_OBJECT
-public:
-	PatchdayTab(RjBackend* backend, const QStringList& ids, QWidget* parent = nullptr);
-	void refresh();
-	/// Längste Dauer eines Neuzeichnens (für die Messung).
-	qint64 maxRefreshMs = 0;
-	int refreshes = 0;
-
-private:
-	void cancelRow(int r);
-	RjBackend* m_backend;
-	QStringList m_ids;
-	QTableWidget* m_table;
-	QPlainTextEdit* m_log;
-	ActionBar* m_bar;
-	QTimer* m_timer;
-	qint64 m_version = 0;
 };
 
 /// Mehrere Ziele auf einmal anlegen: ein Host pro Zeile, Namensmuster,

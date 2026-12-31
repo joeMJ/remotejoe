@@ -186,6 +186,8 @@ struct Inner {
     load_started: Cell<Option<Instant>>,
     trace_path: RefCell<Option<PathBuf>>,
     asks: RefCell<HashMap<u32, CertAsk>>,
+    navigation_uri: RefCell<String>,
+    rejected: crate::RejectedNavigation,
     next_ask: Cell<u32>,
     next_download: Cell<u32>,
 }
@@ -228,6 +230,8 @@ impl Worker {
             load_started: Cell::new(None),
             trace_path: RefCell::new(None),
             asks: RefCell::new(HashMap::new()),
+            navigation_uri: RefCell::new(String::new()),
+            rejected: Default::default(),
             next_ask: Cell::new(0),
             next_download: Cell::new(0),
         }))
@@ -471,6 +475,8 @@ impl Worker {
 
     /// Seite und Elternfenster lösen (neues Ziel, Beenden).
     fn close_view(&self) {
+        self.0.rejected.clear();
+        self.0.navigation_uri.borrow_mut().clear();
         self.0.view.borrow_mut().take();
         self.0.ctx.borrow_mut().take();
         self.0.asks.borrow_mut().clear();
@@ -521,6 +527,8 @@ impl Worker {
         let me = self.clone();
         let h = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let uri = args.and_then(|a| uri_of(|p| unsafe { a.Uri(p) })).unwrap_or_default();
+            me.0.rejected.clear();
+            me.0.navigation_uri.replace(uri.clone());
             me.0.loading.set(true);
             *me.0.error.borrow_mut() = None;
             me.0.load_started.set(Some(Instant::now()));
@@ -723,6 +731,13 @@ impl Worker {
     /// Antwort auf eine Zertifikatsfrage; `remember`: für das Profil speichern (sonst nur diese Verbindung).
     fn answer(&self, id: u32, accept: bool, remember: bool) {
         let Some(a) = self.0.asks.borrow_mut().remove(&id) else { return };
+        if !accept {
+            // Ein fehlerhaftes Unterelement darf nie selbst zum Navigationsziel werden.
+            let uri = uri_of(|p| unsafe { a.args.RequestUri(p) }).unwrap_or_default();
+            if uri == *self.0.navigation_uri.borrow() {
+                self.0.rejected.reject(uri);
+            }
+        }
         if accept && remember {
             self.send(FromWorker::Trust(AcceptedCerts::remember(&a.host, &a.der)));
         }
@@ -960,6 +975,9 @@ impl Worker {
             }
             WebCommand::Nav { action } => {
                 let Some(v) = self.view() else { return };
+                if let Some(uri) = self.0.rejected.retry(action) {
+                    return Self::navigate_fresh(&v, &uri);
+                }
                 let core = v.webview();
                 unsafe {
                     let _ = match action {

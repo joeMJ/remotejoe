@@ -411,7 +411,7 @@ impl App {
         }
         let cred_protocol = if windows { t.protocol } else { Protocol::Ssh };
         let creds = self.credential_payload(&r, cred_protocol)?;
-        let spec = crate::patch::JobSpec {
+        let spec = crate::cli_service::JobSpec {
             protocol: t.protocol,
             host: t.host.clone(),
             port: t.effective_port(),

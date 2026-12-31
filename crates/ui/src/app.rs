@@ -104,6 +104,7 @@ pub struct App {
     pub(crate) job_results: std::collections::HashMap<u64, Result<SessionId, String>>,
     /// Sperre nach Leerlauf und Erkennung des Aufwachens.
     pub idle: crate::idle::IdleWatch,
+    idle_lock_pending: bool,
     /// Änderungen aus Erweiterungen, die noch von selbst zu speichern sind.
     pub(crate) autosave: crate::autosave::Autosave,
     /// Beim Speichern von KDBX 4.0 auf 4.1 umgestellt: Hinweis beim nächsten Abholen der Ereignisse (#77).
@@ -123,17 +124,18 @@ pub struct App {
     pub(crate) trust_offers: std::collections::BTreeMap<String, (String, Vec<rj_core::TrustEntry>)>,
     /// Zuletzt abgelehnte Rückfrage zu einem Host-Schlüssel eines Sprungservers.
     hop_question: std::sync::Arc<std::sync::Mutex<Option<HostKeyQuestion>>>,
+    /// Nur reguläre Verbindungen mit einer aufgelösten Anmeldung, keine Gastkonsolen.
+    session_logins: std::collections::HashMap<SessionId, SessionLogin>,
     session_tunnels: std::collections::HashMap<SessionId, (Uuid, String, u16)>,
-    pub patchday: Option<rj_tasks::patchday::Patchday>,
     /// Update-Funktion (gefundene Version, laufende Aufgabe).
     pub update: crate::update::UpdateState,
     /// Laufende Aufträge „Erweiterung holen“ je Kennung, und ob die Prüfung beim Start erledigt ist.
     pub plugin_jobs: std::collections::HashMap<String, u64>,
     pub plugin_auto_done: bool,
+    pub(crate) install_tx: mpsc::Sender<crate::plugin_fetch::InstallRequest>,
+    install_rx: Receiver<crate::plugin_fetch::InstallRequest>,
     /// Letztes Ergebnis je Erweiterung (Kennung → JSON des `plugin_fetch`-Ergebnisses) in diesem Lauf.
     pub plugin_fetch_last: std::collections::HashMap<String, serde_json::Value>,
-    /// Zugangsdaten des laufenden Patchday-Laufs (nur bis zur Übernahme durch die Aufgaben).
-    pub patch_creds: Option<std::sync::Arc<crate::patch::CredStore>>,
     import_plan: Option<rj_importer::plan::ImportPlan>,
     snmp_rx: Option<Receiver<(Uuid, rj_snmp::Light, serde_json::Value)>>,
     snmp_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -194,12 +196,15 @@ impl App {
         });
         let tunnels = std::sync::Arc::new(std::sync::Mutex::new(TunnelManager::new(rt.handle().clone(), known_hosts.clone(), ask)));
         let idle = crate::idle::IdleWatch::new(config.security.lock_after_idle_mins, std::time::Instant::now(), std::time::SystemTime::now());
+        let (install_tx, install_rx) = mpsc::channel();
         let (macro_input_tx, macro_input_rx) = mpsc::channel();
         let mut app = App {
             _rt: rt,
             macro_runs: Vec::new(),
             macro_input_tx,
             macro_input_rx,
+            install_tx,
+            install_rx,
             tunnels,
             deferred_releases: Vec::new(),
             jobs: Default::default(),
@@ -209,6 +214,7 @@ impl App {
             cfgstores: Default::default(),
             job_results: Default::default(),
             idle,
+            idle_lock_pending: false,
             autosave: Default::default(),
             format_notice: false,
             locked: false,
@@ -220,9 +226,8 @@ impl App {
             trust_run: None,
             trust_offers: Default::default(),
             hop_question,
+            session_logins: Default::default(),
             session_tunnels: Default::default(),
-            patchday: None,
-            patch_creds: None,
             import_plan: None,
             snmp_rx: None,
             snmp_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -289,6 +294,7 @@ impl App {
     /// Entsperren im Hintergrund; das Ergebnis kommt über `poll`. `remember`: nach Erfolg das
     /// Hauptkennwort im Schlüsselbund des Systems ablegen (nur auf ausdrücklichen Wunsch).
     pub fn unlock(&mut self, path: String, password: Secret, key_file: Option<String>, remember: bool) {
+        if self.reject_switch() { return; }
         let storage = self.config.index_storage;
         self.recover_authenticated = false;
         self.unlock_key_file = Some(key_file.as_deref().filter(|k| !k.is_empty()).map(PathBuf::from));
@@ -335,6 +341,9 @@ impl App {
     /// Nutzer das eingeschaltet hat). Gibt es keinen Eintrag oder ist der Schlüsselbund nicht erreichbar,
     /// meldet `poll` das als Hinweis und die Entsperrmaske bleibt stehen.
     pub fn unlock_from_keyring(&mut self) -> bool {
+        if self.vault.is_some() && self.maintenance_active() {
+            return false;
+        }
         let Some(path) = self.config.kdbx_path.as_ref().map(|p| p.display().to_string()) else { return false };
         if self.demo || self.locked_vault.is_some() || !self.config.security.keyring_unlock {
             return false;
@@ -384,6 +393,7 @@ impl App {
     /// Entsperren über `poll`. Eine vorhandene Datei wird nie überschrieben.
     /// `make_key_file`: Die Schlüsseldatei unter `key_file` wird neu erzeugt.
     pub fn create_vault(&mut self, path: String, password: Secret, key_file: Option<String>, make_key_file: bool, remember: bool) {
+        if self.reject_switch() { return; }
         let storage = self.config.index_storage;
         let outcome = self.keyring_result.clone();
         let (tx, rx) = mpsc::channel();
@@ -599,8 +609,30 @@ impl App {
         same.then(|| self.config.key_file.as_ref().map(|k| k.display().to_string())).flatten()
     }
 
+    pub fn maintenance_active(&self) -> bool {
+        self.jobs.maintenance_active()
+    }
+
+    pub(crate) fn begin_maintenance(&self) -> rj_plugin_api::Maintenance {
+        rj_plugin_api::Maintenance::begin(&rj_plugin_api::Host::shared(self))
+    }
+
+    fn reject_switch(&mut self) -> bool {
+        if self.vault.is_none() || !self.maintenance_active() {
+            return false;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.unlocking = Some(rx);
+        let _ = tx.send(Err("Laufende Wartungs- oder Setupaufgaben verhindern den Datenbankwechsel.".into()));
+        true
+    }
+
     /// Jede Sperre beendet Verbindungen, auch bei älteren Konfigurationen.
     pub fn lock(&mut self, _disconnect: bool) -> Result<(), String> {
+        if self.maintenance_active() {
+            return Err("Laufende Wartungs- oder Setupaufgaben verhindern das Sperren.".into());
+        }
+        self.idle_lock_pending = false;
         self.recover_authenticated = false;
         let save_failed = self.recovery.is_none() && self.save_before_closing().is_err();
         self.autosave.clear();
@@ -627,9 +659,6 @@ impl App {
         // Dateitransfer-Karten halten Zugangsdaten für das Neuverbinden: Verbindungen beenden.
         self.files.close_all();
         self.stagger = None;
-        if let Some(c) = &self.patch_creds {
-            c.wipe_on_lock();
-        }
         self.inventory_stop.store(true, std::sync::atomic::Ordering::Release);
         self.overview_stop();
         self.console_bridges.clear();
@@ -654,33 +683,28 @@ impl App {
         Ok(())
     }
 
-    /// Nach dem Entsperren: Zugangsdaten der laufenden Sitzungen wieder
-    /// herstellen (für das Neuverbinden).
     fn restore_session_credentials(&mut self) {
-        let mut found: std::collections::HashMap<Uuid, Option<CredentialPayload>> = Default::default();
-        let mut ids = Vec::new();
-        self.index.for_each_target(|t| ids.push((t.id, t.protocol)));
-        for (id, proto) in ids {
-            let p = match resolve_credential(&self.index, id) {
-                Ok(CredentialResolution::Found(r)) => self.payload(&r, proto).ok(),
-                _ => None,
+        for (&id, source) in &self.session_logins {
+            let Some(spec) = self.sessions.spec(id) else { continue };
+            let Some(base) = self.target(spec.target) else { continue };
+            let way = match source.way {
+                Some(w) => match base.ways.iter().find(|x| x.id == w && x.protocol == spec.protocol) {
+                    Some(x) => Some(x),
+                    None => continue,
+                },
+                None if base.protocol == source.base_protocol => None,
+                None => continue,
             };
-            found.insert(id, p);
-        }
-        let protocols: std::collections::HashMap<Uuid, Protocol> = {
-            let mut m = std::collections::HashMap::new();
-            self.index.for_each_target(|t| {
-                m.insert(t.id, t.protocol);
-            });
-            m
-        };
-        // Konsolen von Gästen (anderes Protokoll als das Ziel) bleiben unberührt.
-        self.sessions.unlock(|spec| {
-            if protocols.get(&spec.target) != Some(&spec.protocol) {
-                return None;
+            let Ok(Some(r)) = self.connection_credential(base, way, source.named.as_deref()) else { continue };
+            // Bei geänderter Zuordnung niemals ein anderes Konto an den alten Endpunkt senden.
+            if r.reference.entry != source.entry {
+                continue;
             }
-            found.get(&spec.target).cloned().flatten()
-        });
+            if let Ok(payload) = self.payload(&r, spec.protocol) {
+                self.sessions.set_credentials(id, payload);
+            }
+        }
+        self.sessions.unlock();
     }
 
     /// Eingabe des Benutzers (für die Sperre nach Leerlauf).
@@ -1282,20 +1306,59 @@ impl App {
         self.connect_way(target, WaySel::Default, credential, remember, width, height)
     }
 
+    fn connection_credential(&self, t: &Target, way: Option<&rj_core::model::AccessWay>, credential: Option<&str>) -> Result<Option<ResolvedCredential>, String> {
+        let target = t.id;
+        let way_cred = way.map(|w| w.credential);
+        let way_own = way.and_then(|w| w.own.clone().map(|r| (w.label(), r)));
+        let anonymous = matches!(&t.options, ProtocolOptions::Files(o) if o.anonymous && o.scheme == rj_core::FilesScheme::Ftp);
+        Ok(match (way_cred, credential) {
+            // Eigene Zugangsdaten des Wegs (eigener KDBX-Eintrag) gehen vor.
+            _ if way_own.is_some() => way_own.map(|(name, reference)| ResolvedCredential { name, reference, origin: rj_core::inherit::Origin::Target, overrides: Default::default() }),
+            (Some(rj_core::model::WayCredential::None), _) => None,
+            (Some(rj_core::model::WayCredential::Login(lid)), _) => match self.index.login(lid) {
+                Some(l) => Some(ResolvedCredential { name: l.name.clone(), reference: l.entry.clone(), origin: rj_core::inherit::Origin::Target, overrides: Default::default() }),
+                None => return Err(json!({ "error": "Das Anmeldeobjekt dieses Zugangswegs gibt es nicht mehr" }).to_string()),
+            },
+            (_, Some(name)) => match resolve_credential_named(&self.index, target, name) {
+                Ok(Some(r)) => Some(r),
+                _ => return Err(json!({ "error": format!("Zugangsdatensatz „{name}“ nicht gefunden") }).to_string()),
+            },
+            (_, None) => match resolve_credential(&self.index, target) {
+                Ok(CredentialResolution::Found(r)) => Some(r),
+                Ok(CredentialResolution::Disabled) => None,
+                Ok(CredentialResolution::Ambiguous(list)) => {
+                    let choices: Vec<_> = list
+                        .iter()
+                        .map(|c| json!({ "name": c.name, "title": c.reference.last_title }))
+                        .collect();
+                    return Err(json!({ "ambiguous": choices }).to_string());
+                }
+                // Zusätzlicher Weg „wie das Ziel“, das Ziel hat aber keine: ohne Zugangsdaten verbinden (Anmeldung von Hand).
+                // Serielle Konsole: Zugangsdaten sind freiwillig (nur für Tastenfolgen); die Anmeldung läuft am Gerät.
+                // Anonymes FTP: keine Zugangsdaten nötig.
+                Ok(CredentialResolution::NotFound { .. }) if way_cred.is_some() || t.protocol.is_local_port() || anonymous => None,
+                Ok(CredentialResolution::NotFound { name }) => {
+                    return Err(json!({ "error": format!("Kein Zugangsdatensatz „{name}“ am Ziel oder in einem Elternordner") }).to_string());
+                }
+                Err(e) => return Err(json!({ "error": e.to_string() }).to_string()),
+            },
+        })
+    }
+
     /// Wie [`connect`], mit Wahl des Zugangswegs: Hauptweg, Weg für den Doppelklick oder ein bestimmter Weg.
     pub fn connect_way(&mut self, target: Uuid, sel: WaySel, credential: Option<&str>, remember: bool, width: u32, height: u32) -> String {
-        let Some(base) = self.target(target).cloned() else { return json!({ "error": "Ziel nicht gefunden" }).to_string() };
+        let Some(base) = self.target(target) else { return json!({ "error": "Ziel nicht gefunden" }).to_string() };
         let way = match sel {
             WaySel::Main | WaySel::SshHost(_) | WaySel::WebHost(..) => None,
             WaySel::Default => base.open_with,
             WaySel::Way(w) => Some(w),
         };
-        let (mut t, way_cred, way_own) = match way {
-            None => (base, None, None),
+        let (mut t, selected) = match way {
+            None => (base.clone(), None),
             Some(w) => match (base.via(w), base.ways.iter().find(|x| x.id == w)) {
-                (Some(v), Some(x)) => (v, Some(x.credential), x.own.clone().map(|r| (x.label(), r))),
+                (Some(v), Some(x)) => (v, Some(x)),
                 // Gelöschter Weg als Doppelklick-Weg: Hauptweg nehmen statt zu scheitern.
-                _ if sel == WaySel::Default => (base, None, None),
+                _ if sel == WaySel::Default => (base.clone(), None),
                 _ => return json!({ "error": "Zugangsweg nicht gefunden" }).to_string(),
             },
         };
@@ -1323,41 +1386,16 @@ impl App {
             t.port = Some(port);
             t.name = format!("{} – {ip}", t.name);
         }
-        let anonymous = matches!(&t.options, ProtocolOptions::Files(o) if o.anonymous && o.scheme == rj_core::FilesScheme::Ftp);
-        let resolved = match (way_cred, credential) {
-            // Eigene Zugangsdaten des Wegs (eigener KDBX-Eintrag) gehen vor.
-            _ if way_own.is_some() => way_own.map(|(name, reference)| ResolvedCredential { name, reference, origin: rj_core::inherit::Origin::Target, overrides: Default::default() }),
-            (Some(rj_core::model::WayCredential::None), _) => None,
-            (Some(rj_core::model::WayCredential::Login(lid)), _) => match self.index.login(lid) {
-                Some(l) => Some(ResolvedCredential { name: l.name.clone(), reference: l.entry.clone(), origin: rj_core::inherit::Origin::Target, overrides: Default::default() }),
-                None => return json!({ "error": "Das Anmeldeobjekt dieses Zugangswegs gibt es nicht mehr" }).to_string(),
-            },
-            (_, credential) => match credential {
-            Some(name) => match resolve_credential_named(&self.index, target, name) {
-                Ok(Some(r)) => Some(r),
-                _ => return json!({ "error": format!("Zugangsdatensatz „{name}“ nicht gefunden") }).to_string(),
-            },
-            None => match resolve_credential(&self.index, target) {
-                Ok(CredentialResolution::Found(r)) => Some(r),
-                Ok(CredentialResolution::Disabled) => None,
-                Ok(CredentialResolution::Ambiguous(list)) => {
-                    let choices: Vec<_> = list
-                        .iter()
-                        .map(|c| json!({ "name": c.name, "title": c.reference.last_title }))
-                        .collect();
-                    return json!({ "ambiguous": choices }).to_string();
-                }
-                // Zusätzlicher Weg „wie das Ziel“, das Ziel hat aber keine: ohne Zugangsdaten verbinden (Anmeldung von Hand).
-                // Serielle Konsole: Zugangsdaten sind freiwillig (nur für Tastenfolgen); die Anmeldung läuft am Gerät.
-                // Anonymes FTP: keine Zugangsdaten nötig.
-                Ok(CredentialResolution::NotFound { .. }) if way_cred.is_some() || t.protocol.is_local_port() || anonymous => None,
-                Ok(CredentialResolution::NotFound { name }) => {
-                    return json!({ "error": format!("Kein Zugangsdatensatz „{name}“ am Ziel oder in einem Elternordner") }).to_string();
-                }
-                Err(e) => return json!({ "error": e.to_string() }).to_string(),
-            },
-            },
+        let resolved = match self.connection_credential(&t, selected, credential) {
+            Ok(r) => r,
+            Err(response) => return response,
         };
+        let login = resolved.as_ref().map(|r| SessionLogin {
+            base_protocol: base.protocol,
+            way: selected.map(|w| w.id),
+            named: credential.map(str::to_owned),
+            entry: r.reference.entry,
+        });
         if remember {
             if let Some(name) = credential {
                 let mut idx = self.index.clone();
@@ -1449,6 +1487,9 @@ impl App {
                         spec.request.host = ep.host;
                         spec.request.port = ep.port;
                         let s = app.open_session(spec, Some((def.id, host, port)));
+                        if let Some(login) = login {
+                            app.session_logins.insert(s, login);
+                        }
                         app.job_results.insert(job, Ok(s));
                         vec![UiEvent::SessionOpened { s, job }]
                     }
@@ -1470,6 +1511,9 @@ impl App {
             return json!({ "pending": job }).to_string();
         }
         let s = self.open_session(spec, None);
+        if let Some(login) = login {
+            self.session_logins.insert(s, login);
+        }
         json!({ "session": s }).to_string()
     }
 
@@ -1617,90 +1661,6 @@ impl App {
         }
     }
 
-    /// Patchday für mehrere Ziele starten (Trockenlauf, wenn `execute` falsch).
-    pub fn start_patchday(&mut self, ids: &[Uuid], execute: bool) -> Result<usize, String> {
-        let mut targets = Vec::new();
-        let mut jobs = std::collections::HashMap::new();
-        for id in ids {
-            let Some(t) = self.target(*id).cloned() else { continue };
-            targets.push((t.id, rj_core::charset::mark_visible(&t.name, false).into_owned()));
-            if self.demo {
-                continue;
-            }
-            if let Ok(CredentialResolution::Found(r)) = resolve_credential(&self.index, t.id) {
-                if let Ok(c) = self.payload(&r, t.protocol) {
-                    let transport = rj_core::inherit::resolve_psrp_transport(&self.index, t.id).ok().flatten();
-                    jobs.insert(t.id, crate::patch::JobSpec { protocol: t.protocol, host: t.host.clone(), port: t.effective_port(), credentials: c, transport, legacy: self.target_legacy(t.id) });
-                }
-            }
-        }
-        if targets.is_empty() {
-            return Err("Keine Ziele ausgewählt".into());
-        }
-        let n = targets.len();
-        let exec: std::sync::Arc<dyn rj_tasks::patchday::Executor> = if self.demo {
-            std::sync::Arc::new(crate::patch::DemoExecutor)
-        } else {
-            let creds = std::sync::Arc::new(crate::patch::CredStore::new(jobs));
-            self.patch_creds = Some(creds.clone());
-            std::sync::Arc::new(crate::patch::AppExecutor { creds, execute, full_upgrade: false, known_hosts: self.known_hosts_ref() })
-        };
-        self.patchday = Some(rj_tasks::patchday::Patchday::start(targets, 4, exec));
-        Ok(n)
-    }
-
-    /// Patchday: angeforderte Zugangsdaten nachliefern (nur entsperrt).
-    fn provide_patch_credentials(&mut self) {
-        let Some(store) = self.patch_creds.clone() else { return };
-        if self.locked || self.vault.is_none() {
-            return;
-        }
-        store.set_unlocked();
-        for id in store.wanted() {
-            let spec = self.target(id).cloned().and_then(|t| match resolve_credential(&self.index, t.id) {
-                Ok(CredentialResolution::Found(r)) => self.payload(&r, t.protocol).ok().map(|c| crate::patch::JobSpec {
-                    protocol: t.protocol,
-                    host: t.host.clone(),
-                    port: t.effective_port(),
-                    credentials: c,
-                    transport: rj_core::inherit::resolve_psrp_transport(&self.index, t.id).ok().flatten(),
-                    legacy: self.target_legacy(t.id),
-                }),
-                _ => None,
-            });
-            store.provide(id, spec);
-        }
-    }
-
-    /// Patchday-Zeilen für die Anzeige: ohne Protokolle (außer für das
-    /// gewählte Ziel), mit letzter Protokollzeile. Hat sich seit `since`
-    /// nichts geändert, nur `{"unchanged":true}`.
-    pub fn patchday_view(&self, selected: Option<Uuid>, since: u64) -> serde_json::Value {
-        let Some(p) = &self.patchday else { return json!({ "version": 0, "rows": [] }) };
-        let v = p.version();
-        if v == since {
-            return json!({ "unchanged": true, "version": v });
-        }
-        let rows: Vec<_> = p
-            .rows()
-            .into_iter()
-            .map(|r| {
-                let mut o = serde_json::to_value(&r).unwrap_or_default();
-                o["last"] = json!(r.log.last());
-                o["finished"] = json!(r.state.finished());
-                if Some(r.target) != selected {
-                    o.as_object_mut().map(|m| m.remove("log"));
-                }
-                o
-            })
-            .collect();
-        json!({ "version": v, "rows": rows })
-    }
-
-    pub fn patchday_json(&self) -> String {
-        self.patchday.as_ref().map(|p| serde_json::to_string(&p.rows()).unwrap_or_default()).unwrap_or_else(|| "[]".into())
-    }
-
     /// Importvorschau: liest die Datei und liefert den Bericht (nichts wird geschrieben).
     pub fn import_preview(&mut self, path: &str, password: &str) -> Result<(String, serde_json::Value), String> {
         let pw = (!password.is_empty()).then_some(password);
@@ -1739,6 +1699,7 @@ impl App {
         self.workspace.remove_session(s);
         self.console_bridges.remove(&s);
         self.console_sources.remove(&s);
+        self.session_logins.remove(&s);
         if let Some((id, host, port)) = self.session_tunnels.remove(&s) {
             self.release_tunnel(id, host, port);
         }
@@ -1838,7 +1799,6 @@ impl App {
             self.sessions.detach_macro_tap(s);
             out.push(UiEvent::MacroDone { s, name, ok: o.ok, message: o.message });
         }
-        self.provide_patch_credentials();
         // Gehaltene Sitzungen (Tunnel, Konsolenbrücke): erst Tunnel bzw. Brücke, dann neu verbinden.
         for s in self.sessions.take_reconnect_requests() {
             self.reconnect_session(s);
@@ -1874,17 +1834,22 @@ impl App {
         // Leerlauf und Aufwachen.
         match self.idle.tick(std::time::Instant::now(), std::time::SystemTime::now()) {
             crate::idle::IdleEvent::Lock if !self.locked && (self.vault.is_some() || self.demo) => {
-                match self.lock(true) {
-                    Ok(()) => out.push(UiEvent::Locked { reason: "idle".into() }),
-                    Err(error) => {
-                        // Nach derselben Zeit ohne Eingabe erneut versuchen.
-                        self.idle.activity(std::time::Instant::now());
-                        out.push(UiEvent::LockRefused { error });
-                    }
-                }
+                self.idle_lock_pending = true;
             }
             crate::idle::IdleEvent::Resumed => out.extend(self.on_resume()),
             _ => {}
+        }
+        // Eingaben und Abbruchwünsche heben eine bereits fällige Sperre nicht auf.
+        if self.idle_lock_pending && !self.maintenance_active() {
+            match self.lock(true) {
+                Ok(()) => out.push(UiEvent::Locked { reason: "idle".into() }),
+                Err(error) => out.push(UiEvent::LockRefused { error }),
+            }
+        }
+        // Erst nach der Leerlaufprüfung entscheiden. Sperren und Installationsbeginn
+        // laufen im selben Faden, daher kann kein Paket nach einer Sperre starten.
+        while let Ok(request) = self.install_rx.try_recv() {
+            request.approve(self);
         }
         if let Some(error) = self.autosave_tick(std::time::Instant::now()) {
             out.push(UiEvent::AutosaveFailed { error });
@@ -1909,10 +1874,17 @@ impl App {
         if let Some(r) = opened {
                 self.unlocking = None;
                 match r {
+                    Ok(_) if self.vault.is_some() && self.maintenance_active() => {
+                        // Zwischen der Anmeldung und ihrem Ergebnis kann eine Aufgabe gestartet sein.
+                        out.push(UiEvent::UnlockFailed { reason: "Laufende Wartungs- oder Setupaufgaben verhindern den Datenbankwechsel.".into() });
+                    }
                     Ok((v, lock, restored)) => {
                         if self.vault.is_some() {
                             // Der Wechsel ist erst nach erfolgreicher Anmeldung verbindlich.
-                            self.lock(true).expect("Sperren ist auch bei Schreibfehlern möglich");
+                            if let Err(reason) = self.lock(true) {
+                                out.push(UiEvent::UnlockFailed { reason });
+                                return out;
+                            }
                             if self.recovery.is_some() {
                                 out.push(UiEvent::Locked { reason: "save".into() });
                                 return out;
@@ -2171,6 +2143,14 @@ fn set_target_credential(idx: &mut Index, target: Uuid, name: &str) {
     walk(&mut idx.root, target, name);
 }
 
+/// Nur die Auswahl behalten. Kennwort und Schlüssel kommen nach der Sperre neu aus dem Tresor.
+struct SessionLogin {
+    base_protocol: Protocol,
+    way: Option<Uuid>,
+    named: Option<String>,
+    entry: Uuid,
+}
+
 /// Wahl des Zugangswegs beim Verbinden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaySel {
@@ -2412,51 +2392,6 @@ mod tunnel_tests {
 }
 
 #[cfg(test)]
-mod patchday_tests {
-    use super::*;
-
-    /// 25 Ziele mit Attrappe: Anzeige-Daten bleiben schnell und klein,
-    /// unveränderte Stände werden nicht neu geliefert, Abbruch je Ziel.
-    #[test]
-    fn view_is_cheap_and_cancel_per_target() {
-        let mut app = App::new(true);
-        let mut ids = Vec::new();
-        app.index.for_each_target(|t| ids.push(t.id));
-        ids.truncate(25);
-        assert_eq!(app.start_patchday(&ids, false).unwrap(), 25);
-        let victim = ids[20];
-        app.patchday.as_ref().unwrap().cancel(victim);
-        let mut since = 0;
-        let mut worst = Duration::ZERO;
-        let mut unchanged = 0;
-        let mut largest = 0;
-        let start = std::time::Instant::now();
-        while !app.patchday.as_ref().unwrap().finished() {
-            let t = std::time::Instant::now();
-            let v = app.patchday_view(Some(ids[0]), since);
-            worst = worst.max(t.elapsed());
-            if v["unchanged"] == true {
-                unchanged += 1;
-            } else {
-                since = v["version"].as_u64().unwrap();
-                largest = largest.max(v.to_string().len());
-                // Protokoll nur für das gewählte Ziel.
-                let rows = v["rows"].as_array().unwrap();
-                assert_eq!(rows.iter().filter(|r| r.get("log").is_some()).count(), 1);
-            }
-            assert!(start.elapsed() < Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        println!("MESSWERT Patchday 25 Ziele: längste Aufbereitung {} µs, größte Antwort {largest} Bytes, {unchanged} Takte ohne Änderung, Dauer {:.1} s", worst.as_micros(), start.elapsed().as_secs_f64());
-        assert!(worst < Duration::from_millis(20), "Aufbereitung zu langsam: {worst:?}");
-        let rows = app.patchday.as_ref().unwrap().rows();
-        let r = rows.iter().find(|r| r.target == victim).unwrap();
-        assert_eq!(r.state, rj_tasks::patchday::JobState::Cancelled);
-        assert!(rows.iter().filter(|r| r.target != victim).all(|r| r.state != rj_tasks::patchday::JobState::Cancelled));
-    }
-}
-
-#[cfg(test)]
 mod terminal_settings_tests {
     use super::*;
 
@@ -2540,6 +2475,157 @@ mod terminal_settings_tests {
 #[cfg(test)]
 mod session_lock_tests {
     use super::*;
+
+    fn credential_fixture(dir: &std::path::Path, host: &str) -> (App, Target) {
+        use rj_core::model::{AccessWay, Login, WayCredential};
+        let (mut app, _, _) = crate::editor::tests::app_with_vault(dir);
+        let mut entry = |name: &str| {
+            let entry = app.vault.as_mut().unwrap().add_credential(rj_kdbx::CredentialData {
+                title: name.into(),
+                username: name.into(),
+                password: Secret::from_str_exact(name),
+                ..Default::default()
+            }).unwrap();
+            rj_core::CredentialRef { entry, last_title: None }
+        };
+        let mut t = Target::new("Test", Protocol::Ssh, "localhost");
+        t.settings.credentials.insert("default".into(), entry("base"));
+        t.settings.credentials.insert("second".into(), entry("second"));
+        let mut web = AccessWay::new(Protocol::Web);
+        web.host = host.into();
+        web.options = ProtocolOptions::Web(rj_core::model::WebOptions {
+            user_selector: Some("#user".into()), password_selector: Some("#pw".into()), submit_selector: Some("#go".into()), ..Default::default()
+        });
+        t.open_with = Some(web.id);
+        let mut own = AccessWay::new(Protocol::Web);
+        own.own = Some(entry("own"));
+        let mut login = AccessWay::new(Protocol::Web);
+        let id = Uuid::new_v4();
+        app.index.logins.push(Login { id, name: "Login".into(), folder: app.index.root.id, entry: entry("login"), kind: None });
+        login.credential = WayCredential::Login(id);
+        let mut manual = AccessWay::new(Protocol::Ssh);
+        manual.credential = WayCredential::None;
+        t.ways = vec![web, own, login, manual];
+        app.index.root.children.push(Node::Target(t.clone()));
+        (app, t)
+    }
+
+    fn open_for_restore(app: &mut App, target: Uuid, sel: WaySel, name: Option<&str>) -> SessionId {
+        let result = app.connect_way(target, sel, name, false, 800, 600);
+        serde_json::from_str::<serde_json::Value>(&result).unwrap()["session"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn restore_credentials_per_way_after_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, t) = credential_fixture(dir.path(), "https://localhost/");
+        app.sessions = Manager::new(dir.path().into(), Reconnect { auto: false, max: Duration::ZERO });
+        let mut cases = Vec::new();
+        for (sel, name, expected) in [
+            (WaySel::Main, None, "base"),
+            (WaySel::Default, None, "base"),
+            (WaySel::Way(t.ways[0].id), Some("second"), "second"),
+            (WaySel::Way(t.ways[1].id), None, "own"),
+            (WaySel::Way(t.ways[2].id), None, "login"),
+            (WaySel::Way(t.ways[3].id), None, ""),
+        ] {
+            let s = open_for_restore(&mut app, t.id, sel, name);
+            let c = &app.sessions.spec(s).unwrap().credentials;
+            assert!(c.username == expected && c.password.0 == expected.as_bytes());
+            cases.push((s, sel, expected));
+        }
+        app.sessions.lock();
+        for (s, _, _) in &cases {
+            let c = &app.sessions.spec(*s).unwrap().credentials;
+            assert!(c.username.is_empty() && c.password.0.is_empty() && c.private_key.is_none());
+        }
+        app.restore_session_credentials();
+        for (s, sel, expected) in cases {
+            assert!(app.sessions.stopped_on_lock(s));
+            app.reconnect_session(s);
+            let c = &app.sessions.spec(s).unwrap().credentials;
+            assert!(c.username == expected && c.password.0 == expected.as_bytes(), "Anmeldequelle {sel:?}");
+        }
+    }
+
+    #[test]
+    fn restore_credentials_never_substitutes_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, t) = credential_fixture(dir.path(), "https://localhost/");
+        app.sessions = Manager::new(dir.path().into(), Reconnect { auto: false, max: Duration::ZERO });
+        let sessions: Vec<_> = t.ways.iter().map(|w| open_for_restore(&mut app, t.id, WaySel::Way(w.id), None)).collect();
+        app.sessions.lock();
+        app.index.logins.clear();
+        let Node::Target(changed) = app.index.root.children.last_mut().unwrap() else { unreachable!() };
+        changed.ways[1].own = None;
+        changed.ways.remove(0);
+        app.restore_session_credentials();
+        for s in sessions {
+            let c = &app.sessions.spec(s).unwrap().credentials;
+            assert!(c.username.is_empty() && c.password.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn restore_credentials_reads_current_secret_only_for_registered_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, t) = credential_fixture(dir.path(), "https://localhost/");
+        app.sessions = Manager::new(dir.path().into(), Reconnect { auto: false, max: Duration::ZERO });
+        let s = open_for_restore(&mut app, t.id, WaySel::Default, None);
+        // Gleiches Ziel, aber keine reguläre Anmeldung über connect_way (z. B. Gastkonsole).
+        let spec = app.sessions.spec(s).unwrap().clone();
+        let other = app.open_session(spec, None);
+        app.sessions.lock();
+        let entry = t.settings.credentials["default"].entry;
+        let vault = app.vault.as_mut().unwrap();
+        let mut data = vault.credential(entry).unwrap().data;
+        data.password = Secret::from_str_exact("updated");
+        vault.update_credential(entry, data).unwrap();
+        app.restore_session_credentials();
+        assert!(app.sessions.spec(s).unwrap().credentials.password.0 == b"updated");
+        assert!(app.sessions.spec(other).unwrap().credentials.password.0.is_empty());
+        app.close_session(s);
+        assert!(app.session_logins.is_empty());
+    }
+
+    #[test]
+    fn maintenance_manual_commands_do_not_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, path, _) = crate::editor::tests::app_with_vault(dir.path());
+        let target = dir.path().join("unused.kdbx");
+        let task = app.begin_maintenance();
+        assert!(app.lock(false).is_err());
+        app.unlock(target.display().to_string(), Secret::from_str_exact("test"), None, false);
+        assert!(app.poll().iter().any(|e| matches!(e, UiEvent::UnlockFailed { .. })));
+        app.create_vault(target.display().to_string(), Secret::from_str_exact("test"), None, false, false);
+        assert!(app.poll().iter().any(|e| matches!(e, UiEvent::UnlockFailed { .. })));
+        drop(task);
+        app.poll();
+        assert!(!app.locked && !target.exists());
+        assert_eq!(app.vault.as_ref().unwrap().path(), path);
+        app.lock(true).unwrap();
+    }
+
+    #[test]
+    fn overlapping_maintenance_releases_due_idle_lock_once() {
+        let mut app = App::new(true);
+        let first = app.begin_maintenance();
+        let last = app.begin_maintenance();
+        assert!(app.maintenance_active());
+        app.idle_lock_pending = true;
+        app.poll();
+        assert!(!app.locked);
+        drop(first);
+        app.poll();
+        assert!(!app.locked && app.maintenance_active());
+        drop(last);
+        let idle_locks = |app: &mut App| {
+            app.poll().iter().filter(|e| matches!(e, UiEvent::Locked { reason } if reason == "idle")).count()
+        };
+        assert_eq!(idle_locks(&mut app), 1);
+        assert!(app.locked);
+        assert_eq!(idle_locks(&mut app), 0);
+    }
 
     #[test]
     fn only_a_previously_open_vault_requires_unlock() {

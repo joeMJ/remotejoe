@@ -112,15 +112,11 @@ public:
 	QWidget* showHostKeyQuestionForScreenshot(bool changed);
 	void openImport(const QString& path, const QJsonObject& report, const QString& summary);
 	void detachTabAt(int index);
-	void openPatchday(const QStringList& ids);
-	void patchdayForFirstTargets(int n);
 	/// Vorschau „Gleiche Adressen zusammenfassen“ für den ersten Ordner (Bildschirmfotos).
 	void mergeForFirstFolder();
 	/// Extras → „Geteilte Zugangsdaten prüfen“.
 	void openSharedCheck();
 	void openMerge(const QStringList& ids, const QString& title, bool manual = false);
-	/// Messwerte der Patchday-Ansicht (längstes Neuzeichnen, Anzahl).
-	QString patchdayMeasurement() const;
 	QTreeView* tree() const override { return m_tree; }
 	int treeRowCount() const;
 	/// Eigenschaften-Tab öffnen (oder vorhandenen zeigen).
@@ -241,6 +237,7 @@ public:
 	/// Aufwachen aus dem Standby verarbeiten (Meldung des Systems).
 	void systemResumed();
 	/// Sperren (von Hand oder nach Leerlauf): Abdeckung zeigen, Fenster verbergen.
+	bool blockedByMaintenance();
 	void lockNow(bool alreadyLocked);
 
 	// Beiträge der Module (nur mit dem jeweiligen Modul gebaut).

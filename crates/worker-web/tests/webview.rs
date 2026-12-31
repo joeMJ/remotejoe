@@ -74,6 +74,12 @@ var sr=h.attachShadow({mode:'open'});sr.innerHTML=\"<form method='post' action='
 </body></html>"
             .into(),
 "/streng" => STRICT.into(),
+        "/focus-input" | "/focus-focus" => LOGIN.replace("</form>", r#"
+<input type="hidden" id="marker"></form><script>
+const u=document.querySelector('#user'),p=document.querySelector('#pw');
+u.addEventListener('input',()=>{if(!'admin'.startsWith(u.value))document.querySelector('#marker').name='wrong';});
+p.addEventListener(location.pathname.slice(7),()=>u.focus(),{once:true});
+</script>"#),
         "/zk" => ZK_LIKE.into(),
         // Zufallsteil ohne Ziffer.
         "/zk-buchstaben" => ZK_LIKE.replace("Math.random().toString(36).slice(2,6)", "'geqn'"),
@@ -618,7 +624,25 @@ fn form_login_and_certificate_warning_offscreen() {
     assert!(posted.is_none(), "abgelehntes Zertifikat darf nicht zur Anmeldung führen");
     assert!(s.questions >= 1, "Rückfrage erwartet: {:#?}", s.log);
     assert!(s.log.iter().any(|t| t.contains("nicht vertrauenswürdig")), "{:#?}", s.log);
+    // Im selben Tab erneut laden. Eine neue Sitzung würde den abgelehnten Zustand verlieren.
+    let mut s = s;
+    let before = s.questions;
+    s.command(serde_json::json!({"op": "nav", "action": "reload"}));
+    assert!(s.wait(10, |s| s.questions > before), "Keine erneute Zertifikatsfrage: {:?}", s.log);
+    // Auch nach der zweiten Ablehnung darf weder Vertrauen noch eine Anmeldung entstehen.
+    assert!(!s.wait(1, |_| rx.try_iter().any(|(path, _)| path == "/login")));
+    assert!(TRUST.with(|l| l.borrow().is_empty()));
+    s.accept = true;
+    s.command(serde_json::json!({"op": "nav", "action": "reload"}));
+    let mut posted = None;
+    assert!(s.wait(30, |_| {
+        posted = rx.try_iter().find(|(path, _)| path == "/login").map(|(_, body)| body);
+        posted.is_some()
+    }), "Keine Anmeldung nach Annahme: {:?}", s.log);
+    assert_eq!(s.questions, before + 2);
+    expect_login(&posted, &s);
     drop(s);
+    TRUST.with(|l| l.borrow_mut().clear());
 
     // Angenommen ⇒ Anmeldung; der Eintrag geht an das Hauptprogramm, im Profil liegt nichts.
     let (posted, s) = login_run(&display, data.path(), &url, true, false, &rx);
@@ -671,6 +695,37 @@ fn auto_login_and_field_detection_offscreen() {
     assert!(sel("submits").contains(&"#go".to_string()), "{f}");
     // Werte der Felder werden nie gelesen.
     assert!(!f.to_string().contains(PASSWORD), "{f}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn password_stays_in_password_field_when_focus_moves() {
+    let Some(x) = xvfb() else { return };
+    // Selbst ein später erfolgreicher zweiter Versuch darf keine zwischenzeitliche Fehleingabe verdecken.
+    for event in ["focus", "input"] {
+        let data = tempfile::tempdir().unwrap();
+        let (port, rx) = http_server();
+        let url = format!("http://127.0.0.1:{port}/focus-{event}");
+        let (posted, _s) = login_run(&x.display, data.path(), &url, false, false, &rx);
+        let fields = form_decode(posted.as_deref().expect("Anmeldung fehlt"));
+        assert!(!fields.iter().any(|(key, _)| key == "wrong"), "Falsches Feld nach {event}");
+        assert!(fields == [("user".into(), "admin".into()), ("pw".into(), PASSWORD.into())]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn password_rejects_username_as_destination() {
+    let Some(x) = xvfb() else { return };
+    let data = tempfile::tempdir().unwrap();
+    let (port, rx) = http_server();
+    let opts = serde_json::json!({
+        "url": format!("http://127.0.0.1:{port}/"), "allow_http": true,
+        "login": {"username_selector": "#user", "password_selector": "#user"}
+    });
+    let mut s = Sess::start(&x.display, data.path(), opts, 800, 600, false);
+    assert!(s.wait(8, |s| s.log.iter().any(|m| m.contains("Kennwortfeld nicht sicher erkannt"))));
+    assert!(!rx.try_iter().any(|(path, _)| path == "/login"));
 }
 
 #[test]

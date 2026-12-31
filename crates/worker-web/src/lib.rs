@@ -285,6 +285,28 @@ pub fn step_script(l: &FormLogin, step: Step, user_len: usize, pw_len: usize) ->
     format!("(function(){{{HELPERS}{FIELDS}{body}}})()")
 }
 
+/// WebKitGTK ruft diese Funktion in einer isolierten Skriptwelt auf. Das Kennwort
+/// ist ein separates Argument, weder Teil des Skripttexts noch des Ergebnisses.
+#[cfg(target_os = "linux")]
+pub fn password_insert_body(login: &FormLogin) -> String {
+    let us = js_opt(&login.username_selector);
+    let ps = js_opt(&login.password_selector);
+    format!(r#"{HELPERS}{FIELDS}
+var f=fields({us},{ps}),e=f&&f.p;
+if(!e||e===f.u||e.tagName!=='INPUT'||e.type!=='password'||!vis(e)||e.readOnly)return false;
+focusSel(e);
+function valid(){{return e.isConnected&&e.type==='password'&&vis(e)&&!e.readOnly;}}
+if(!valid())return false;
+// Nur eine Bearbeitung, damit ein Fokuswechsel im input-Ereignis keine weiteren Zeichen umlenkt.
+if(e.getRootNode().activeElement===e&&e.ownerDocument.execCommand('insertText',false,secret))return true;
+// Kein Tastaturfokus: ausschließlich das geprüfte Element ändern.
+if(!valid())return false;
+e.value=secret;
+e.dispatchEvent(new Event('input',{{bubbles:true}}));
+e.dispatchEvent(new Event('change',{{bubbles:true}}));
+return true;"#)
+}
+
 /// Was der Worker nach einem Ereignis tun soll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowAction {

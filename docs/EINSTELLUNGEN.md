@@ -43,7 +43,7 @@ Gespeichert in der `config.toml`, Abschnitt `[general]`: `session_end = "keep"` 
 ### Sperre und Zwischenablage
 
 Sperren trennt die Sitzungen. Nach dem Entsperren wählen Sie im gewünschten Tab **Neu verbinden**.
-Laufende Aktualisierungsprüfungen und Installationen auf Zielrechnern können ihre Verbindung behalten.
+Eine reine Suche nach Aktualisierungen verhindert die Sperre nicht. Während einer Installation wird eine fällige Leerlaufsperre bis zu deren Ende aufgeschoben.
 
 | Einstellung | Vorgabe | Wirkung |
 |---|---|---|

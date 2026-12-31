@@ -419,8 +419,26 @@ fn certificate_question_remembered_per_profile() {
     assert!(posted.is_none(), "abgelehntes Zertifikat darf nicht zur Anmeldung führen");
     assert!(s.questions >= 1, "Rückfrage erwartet: {:#?}", s.log);
     assert!(s.log.iter().any(|t| t.contains("nicht vertrauenswürdig")), "{:#?}", s.log);
+    // Im selben Tab erneut laden. Eine neue Sitzung würde den abgelehnten Zustand verlieren.
+    let mut s = s;
+    let before = s.questions;
+    s.command(serde_json::json!({"op": "nav", "action": "reload"}));
+    assert!(s.wait(10, |s| s.questions > before), "Keine erneute Zertifikatsfrage: {:?}", s.log);
+    // Auch nach der zweiten Ablehnung darf weder Vertrauen noch eine Anmeldung entstehen.
+    assert!(!s.wait(1, |_| rx.try_iter().any(|(path, _)| path == "/login")));
+    assert!(TRUST.with(|l| l.borrow().is_empty()));
+    s.accept = true;
+    s.command(serde_json::json!({"op": "nav", "action": "reload"}));
+    let mut posted = None;
+    assert!(s.wait(30, |_| {
+        posted = rx.try_iter().find(|(path, _)| path == "/login").map(|(_, body)| body);
+        posted.is_some()
+    }), "Keine Anmeldung nach Annahme: {:?}", s.log);
+    assert_eq!(s.questions, before + 2);
+    expect_login(&posted, &s);
     drop(s);
-    assert!(!profile_of(home.path()).join("zertifikate.json").exists(), "abgelehnt darf nichts gemerkt werden");
+    TRUST.with(|l| l.borrow_mut().clear());
+    assert!(!profile_of(home.path()).join("zertifikate.json").exists(), "Zertifikat gehört nicht ins Browserprofil");
 
     // Angenommen ⇒ Anmeldung; der Eintrag geht an das Hauptprogramm, im Profil liegt nichts.
     let (posted, s) = login_run(home.path(), &url, true, false, &rx);

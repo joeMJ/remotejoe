@@ -267,7 +267,7 @@ QWidget* SettingsTab::pageGeneral()
 	m_newNoOverview->setAccessibleName(T("settings.general.no_overview"));
 	noOvText->installEventFilter(new rjui::ClickToggle(m_newNoOverview, noOvText));
 	auto* noOvRow = new QHBoxLayout;
-	noOvRow->addWidget(m_newNoOverview, 0, Qt::AlignTop);
+	noOvRow->addWidget(m_newNoOverview, 0, Qt::AlignVCenter);
 	noOvRow->addWidget(noOvText, 1);
 	f->addRow(QString(), noOvRow);
 	f->addRow(QString(), hint(T("settings.general.no_overview.hint"), w));

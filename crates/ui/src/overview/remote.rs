@@ -21,7 +21,7 @@ use rj_ssh::client::{Auth, ShellEvent, SshConnection, SshParams};
 use rj_ssh::known_hosts::KnownHosts;
 
 use super::inventory::format_bytes;
-use crate::patch::JobSpec;
+use crate::cli_service::JobSpec;
 
 /// Zugang der Erweiterungen aus Aufgaben-Fäden (nebenläufiger Host und Dienst für Tickets).
 #[derive(Clone)]

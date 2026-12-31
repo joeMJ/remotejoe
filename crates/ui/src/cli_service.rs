@@ -11,7 +11,19 @@ use rj_ssh::known_hosts::KnownHosts;
 use serde_json::{json, Value};
 
 use crate::cli::{ssh_try_steps, CliError, Cred, Telnet};
-use crate::patch::JobSpec;
+use rj_core::{Protocol, PsrpTransport};
+use rj_ipc::CredentialPayload;
+
+/// Alles, was eine Aufgabe für ein Ziel braucht (vorab aus Index und KDBX ermittelt).
+pub struct JobSpec {
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+    pub credentials: CredentialPayload,
+    pub transport: Option<PsrpTransport>,
+    /// Ältere SSH-Verfahren zulassen (Option des Ziels).
+    pub legacy: bool,
+}
 
 enum Ticket {
     /// SSH (bei Bedarf Telnet) zu einer Adresse mit aufgelösten Zugangsdaten; `cred`: Eintrag der Zugangsdaten in

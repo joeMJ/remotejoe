@@ -193,15 +193,13 @@ Die vollständige Anleitung steht in [`docs/INSTALLATION.md`](docs/INSTALLATION.
 - **Dateitransfer** (SFTP, FTP, FTPS) als Zieltyp oder als Zugangsweg: Karte mit lokaler und entfernter Seite,
   Warteschlange, Verzeichnisvergleich, Ansehen und Bearbeiten von Dateien, Dateiberechtigungen.
 - **Telnet** für Geräte ohne SSH (unverschlüsselt, die Sitzung weist dauerhaft darauf hin) und **serielle Konsole**.
-- **Aufgaben:** Aktualisierungen prüfen und einspielen (apt über SSH, Windows Update über
-  PowerShell), als „Patchday“ für viele Ziele parallel.
 - **SNMP-Ampel** am Baum (CPU, Speicher, Schnittstellen) mit Verlauf.
 - **Import exportierter Dateien** anderer Verbindungsmanager (Dateiformate `.rdm`, `.rtsz`, `.rtsx`, JSON, CSV)
   und eigener remotejoe-Exporte. Eine CSV-Datei mit Kennwörtern enthält diese im Klartext: Sie werden nur in die
   Schlüsseldatenbank übernommen, der Import weist darauf hin, die Datei danach sicher zu löschen.
 - **Bearbeiten im Hauptfenster:** Ordner und Ziele anlegen, ändern, verschieben, duplizieren
   und löschen im Eigenschaften-Tab, Vorlagen je Zieltyp, Favoriten, Ansichten (z. B.
-  „Patchday“), „Auf Unterobjekte anwenden“, Rückgängig. Die Einstellungen zeigen links die Bereiche mit Kurzfassung
+  „Wartungsgruppe“), „Auf Unterobjekte anwenden“, Rückgängig. Die Einstellungen zeigen links die Bereiche mit Kurzfassung
   und Plakette (geerbt, am Ziel bzw. Ordner, geändert), rechts den gewählten Bereich; Speichern und Verwerfen
   schließen den Tab.
 - **Mehrere Ziele auf einmal anlegen:** ein Host pro Zeile (bis 500), Namensmuster mit
@@ -224,7 +222,7 @@ Die vollständige Anleitung steht in [`docs/INSTALLATION.md`](docs/INSTALLATION.
   Paletten, Fokusrahmen abschaltbar) und **Über**-Dialog; die Fenstergröße wird beim Beenden gemerkt,
   und bei ungespeicherten Änderungen fragt das Programm nach.
 - **Keine Dialogfenster:** Rückfragen, Hinweise und Fehlermeldungen erscheinen als Leiste im
-  Tab oder im Hauptfenster; Import-Vorschau und Patchday sind Tabs.
+  Tab oder im Hauptfenster; die Import-Vorschau öffnet sich als Tab.
 - **Updates** aus den Veröffentlichungen dieses Repositorys auf GitHub:
   Hilfe → Nach Updates suchen …; Pakete sind mit Ed25519 signiert und werden vor der
   Installation geprüft (siehe [`docs/UPDATE.md`](docs/UPDATE.md)).
@@ -312,21 +310,19 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
    Antwort wird nach 120 s abgelehnt. Ein geänderter Schlüssel wird deutlich gewarnt (alter und
    neuer Fingerabdruck) und lässt sich erst nach ausdrücklicher Bestätigung annehmen. Die
    Liste bekannter SSH-Host-Schlüssel (`known_hosts`) hat das Format von OpenSSH.
-7. Kontextmenü **Aufgaben → Aktualisierungen prüfen** startet den Patchday für die gewählten
-   Ziele (zuerst als Trockenlauf).
-8. **Datei → Speichern** schreibt Schlüsseldatenbank und Index (atomar, mit Sicherungskopie `.bak`); hat
+7. **Datei → Speichern** schreibt Schlüsseldatenbank und Index (atomar, mit Sicherungskopie `.bak`); hat
    jemand die Schlüsseldatenbank inzwischen geändert, fragt eine Leiste: eigene, fremde oder beide behalten.
    **Datei → Sperren** (Strg+L) sperrt auch bei einem Speicherfehler. In diesem Fall bleiben die
    ungespeicherte Datenbank und das Hauptkennwort bis zum Entsperren im Arbeitsspeicher.
-   Prüfen Sie danach, ob das Speichern gelingt. **Bekannte Einschränkung:** Laufende
-   Aktualisierungsprüfungen und Installationen auf Zielrechnern können ihre Verbindung behalten.
+   Prüfen Sie danach, ob das Speichern gelingt. Während einer Installation bleibt die Datenbank
+   entsperrt. Eine fällige Leerlaufsperre wird nach dem Ende der Installation nachgeholt.
    **Extras → Einstellungen**, Bereich „Sperre und
    Zwischenablage“, schaltet das automatische Sperren ein und legt fest, wann ein kopiertes Kennwort aus der
    Zwischenablage verschwindet. Alle Einstellungen im Überblick: [docs/EINSTELLUNGEN.md](docs/EINSTELLUNGEN.md).
 
-9. **Fußzeile:** zeigt für die vordere Sitzung den Verbindungstyp, das Ziel, seit wann und als wer
+8. **Fußzeile:** zeigt für die vordere Sitzung den Verbindungstyp, das Ziel, seit wann und als wer
    Sie verbunden sind.
-10. **Terminal:** **Extras → Einstellungen → Terminal** (auch direkt über Extras → Terminal …; Schrift, Größe, Farbschema mit Catppuccin und weiteren
+9. **Terminal:** **Extras → Einstellungen → Terminal** (auch direkt über Extras → Terminal …; Schrift, Größe, Farbschema mit Catppuccin und weiteren
     Schemata, eigene Farben, Größe des Rücklaufs); das Mausrad blättert im Rücklauf (3 Zeilen je
     Raste, Umschalt + Bild↑/↓ seitenweise; bei `less`/`top` senden sie Pfeiltasten), Strg + Mausrad
     ändert die Schriftgröße direkt im Terminal. Kopieren und Einfügen: Rechtsklick-Menü, Strg+Einfg und
@@ -334,7 +330,7 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
     Text geht auf Wunsch sofort in die Zwischenablage, mehrzeiliges Einfügen fragt nach (beides einstellbar).
     Die Auswahl reicht auch über den sichtbaren Bereich hinaus: beim Ziehen über den oberen oder unteren Rand
     rollt das Terminal mit, beim Blättern bleibt sie stehen, Umschalt+Klick erweitert sie.
-11. **Makros** (SSH): Im Baum liegt das Fach **Makros**; Makros werden Zielen oder Ordnern
+10. **Makros** (SSH): Im Baum liegt das Fach **Makros**; Makros werden Zielen oder Ordnern
     zugeordnet (vererbt). In der Kopfzeile jeder SSH-Sitzung legt **Makro anlegen** ein Makro für
     dieses Ziel an, **Makro ausführen ▾** startet eines der zugeordneten. Schritte sind „Senden“
     und „Warten auf“ (Text oder regulärer Ausdruck, Zeitlimit, Fehlermuster); das Kennwort kommt
@@ -347,9 +343,9 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
     läuft nur, wenn man sie am Ziel einschaltet, das Kennwort wird getippt (nicht kopiert) und nie
     protokolliert, **Esc** bricht sie ab.
 
-12. **Hilfe** enthält „Nach Updates suchen …“, „Hilfe“ (diese Anleitung auf GitHub), „Fehler melden / Wunsch …“
+11. **Hilfe** enthält „Nach Updates suchen …“, „Hilfe“ (diese Anleitung auf GitHub), „Fehler melden / Wunsch …“
     (siehe [Fehler melden und Wünsche](#fehler-melden-und-wünsche)) und „Über remotejoe …“.
-13. **Einstellungen:** Alle Programmeinstellungen stehen gesammelt unter **Extras → Einstellungen**, aufgebaut
+12. **Einstellungen:** Alle Programmeinstellungen stehen gesammelt unter **Extras → Einstellungen**, aufgebaut
     wie die Einstellungen eines Ziels: links die Bereiche mit Kurzfassung (Sicherheit, Tastatur,
     Terminal, Darstellung, SNMP-Geräte), rechts der gewählte Bereich. Änderungen gelten sofort und werden
     gespeichert. Die einzelnen Einträge im Menü Extras öffnen den Reiter gleich beim passenden Bereich.

@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::inventory::{device_kind, now, Store};
 use super::remote;
 use crate::app::App;
-use crate::patch::JobSpec;
+use crate::cli_service::JobSpec;
 
 /// Höchstens so viele Abfragen gleichzeitig (Netz nicht belasten).
 pub const PARALLEL: usize = 8;

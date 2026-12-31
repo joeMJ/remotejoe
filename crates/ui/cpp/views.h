@@ -42,6 +42,7 @@ public:
 	/// Web-Sitzung: Fokuswechsel an den Worker melden. Unter Windows läuft die Seite als Kindfenster dieses
 	/// Widgets (WebView2 im Worker-Prozess): das Widget bekommt dafür ein eigenes natives Fenster.
 	void setWeb(bool web);
+	void setWebState(const QString& state);
 	/// Windows: Elternfenster, Bereich, Sichtbarkeit und Kurzbefehle erneut an den Worker senden
 	/// (nach dem Start oder Neustart des Workers; Nachrichten vor dem Start gehen verloren).
 	void resyncWeb();
@@ -97,6 +98,7 @@ private:
 	void webCommand(const QString& cmd);
 	void sendBounds();
 	bool m_web = false;
+	QString m_webPlaceholder;
 	bool m_embedded = false;
 	bool m_adminKeys = false;
 	std::function<void()> m_typeClipboard;

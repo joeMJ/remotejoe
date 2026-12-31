@@ -1146,14 +1146,9 @@ impl Manager {
         }
     }
 
-    /// Zugangsdaten je Ziel für das manuelle Neuverbinden wiederherstellen.
-    pub fn unlock(&mut self, mut creds: impl FnMut(&ConnectSpec) -> Option<CredentialPayload>) {
+    /// Die App hat die Anmeldequellen geprüft. Bis zum manuellen Neuverbinden bleiben die Sitzungen getrennt.
+    pub fn unlock(&mut self) {
         self.locked = false;
-        for x in self.sessions.values_mut() {
-            if let Some(c) = creds(&x.spec) {
-                x.spec.credentials = c;
-            }
-        }
     }
 
     pub fn is_locked(&self) -> bool {
@@ -2006,7 +2001,7 @@ mod autokeys_tests {
         m.app_requests.push(id);
         m.lock();
         m.reconnect(id);
-        m.unlock(|_| None);
+        m.unlock();
         assert!(m.take_reconnect_requests().is_empty());
         assert!(m.stopped_on_lock(id));
         assert_eq!(m.state(id), Some("disconnected"));
@@ -2022,7 +2017,7 @@ mod autokeys_tests {
         m.on_message(id, FromWorker::Term(TermMsg::Event(TermNotice::AllText("Test".into()))));
         m.on_message(id, FromWorker::Term(TermMsg::Event(TermNotice::ClipboardLoad { id: 1 })));
         assert!(!m.poll(Duration::ZERO).iter().any(|e| matches!(e, UiEvent::Clipboard { .. } | UiEvent::ClipboardReadRequest { .. })));
-        m.unlock(|_| None);
+        m.unlock();
         assert!(m.take_all_text(id).is_none());
         m.on_message(id, FromWorker::Clipboard(ClipData::Text("Test".into())));
         assert!(m.poll(Duration::ZERO).iter().any(|e| matches!(e, UiEvent::Clipboard { .. })));

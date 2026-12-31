@@ -9,7 +9,7 @@ use rj_plugin_api::{CliOptions, DialogStep};
 use rj_ssh::known_hosts::KnownHosts;
 use rj_ui::cli_service::CliService;
 use rj_ui::hostkeys;
-use rj_ui::patch::JobSpec;
+use rj_ui::cli_service::JobSpec;
 
 struct Dienst(Child);
 

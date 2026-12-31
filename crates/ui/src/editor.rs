@@ -666,7 +666,7 @@ impl App {
                 },
             };
         }
-        if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("patchday") | Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("terminal_save") | Some("trust") | Some("hostkey_question") | Some("hostkey_accept") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
+        if self.vault.as_ref().is_some_and(|v| v.index().read_only) && !matches!(str_of(&c, "op"), Some("snmp_list") | Some("editor") | Some("check_text") | Some("bulk_preview") | Some("apply_preview") | Some("jobs") | Some("cancel_job") | Some("settings") | Some("set_settings") | Some("webcache_status") | Some("webcache_cleanup") | Some("plugins_safe_mode") | Some("plugins_start_ok") | Some("views") | Some("favorites_tree") | Some("templates") | Some("undo_label") | Some("connect_all") | Some("delete_preview") | Some("cert_check_start") | Some("cert_check_rows") | Some("cert_check_progress") | Some("cert_check_accept") | Some("logins") | Some("overview") | Some("ov_probe") | Some("ov_query") | Some("terminal_save") | Some("trust") | Some("hostkey_question") | Some("hostkey_accept") | Some("ov_field") | Some("ov_run") | Some("ov_stop") | Some("ov_output") | Some("mass_start") | Some("mass_rows") | Some("mass_cancel") | Some("merge_preview") | Some("merge_check") | Some("target_exists") | Some("shared_list") | Some("report_build") | Some("credcheck_start") | Some("credcheck_rows") | Some("credcheck_cancel") | Some("orphans_list") | Some("mcp_call") | Some("mcp_denied") | Some("data_dir") | Some("mcp_settings") | Some("set_mcp_settings") | Some("mcp_log")) {
             return err("Der Index ist schreibgeschützt (neuere Programmversion)");
         }
         let op = str_of(&c, "op").unwrap_or_default().to_string();
@@ -849,7 +849,7 @@ impl App {
                 }
                 Ok(json!({ "dir": crate::symbols::dir().map(|d| d.display().to_string()).unwrap_or_default(), "files": crate::symbols::files() }))
             }
-            "patchday" => Ok(self.patchday_view(id_of(&c, "selected"), c.get("since").and_then(Value::as_u64).unwrap_or(0))),
+
             "snmp_list" => Ok(json!(self
                 .index
                 .snmp_devices
@@ -1669,7 +1669,7 @@ impl App {
         }
         // Zugangswege: vollständig prüfen, bevor etwas geändert wird.
         let ways = match (&node, f.get("ways")) {
-            (Some(Node::Target(t)), Some(v)) => match ways_from(v, t, &self.index) {
+            (Some(Node::Target(t)), Some(v)) => match ways_from(v, t, &self.index, str_of(&f, "host").unwrap_or(&t.host)) {
                 Ok((w, own)) => Some((w, own)),
                 Err(e) => return Ok(json!({ "errors": { "ways": e } })),
             },
@@ -3200,6 +3200,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn edited_web_way_uses_new_endpoint_after_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, path, key) = app_with_vault(dir.path());
+        let root = app.index.root.id;
+        let id = cmd(&mut app, json!({ "op": "add", "parent": root, "kind": "ssh", "name": "Test" }))["id"].as_str().unwrap().to_string();
+        let wid = Uuid::new_v4();
+        let save = |app: &mut App, host: &str, port: u16, options: Value| {
+            let r = cmd(app, json!({ "op": "update", "id": id, "save": true, "fields": {
+                "ways": [{ "id": wid, "protocol": "web", "host": host, "port": port, "options": options }]
+            }}));
+            assert_eq!(r["saved"], true, "{r}");
+        };
+        save(&mut app, "a.test", 443, json!({"url": "https://a.test/path?q=1#part"}));
+        save(&mut app, "b.test", 4343, json!({"ignore_certificate": false}));
+        let v = Vault::open(&path, key, rj_core::config::IndexStorage::KdbxCustomData).unwrap();
+        let Some(Node::Target(t)) = edit::node(&v.index().index, Uuid::parse_str(&id).unwrap()) else { panic!() };
+        let via = t.via(wid).unwrap();
+        assert_eq!(App::endpoint_of(&via), ("b.test".into(), 4343));
+        assert_eq!(j(app.options_json(&via))["url"], "https://b.test:4343/path?q=1#part");
+    }
+
+    #[test]
+    fn web_way_address_changes_keep_scheme_and_suffix() {
+        use rj_core::model::{AccessWay, WebOptions};
+        let app = App::new(false);
+        let mut target = rj_core::Target::new("Test", Protocol::Ssh, "fallback.test");
+        let mut old = AccessWay::new(Protocol::Web);
+        let url = "https://a.test:8080/p?q#f";
+        old.host = url.into();
+        old.options = ProtocolOptions::Web(WebOptions { url: Some(url.into()), ..Default::default() });
+        let id = old.id;
+        target.ways.push(old);
+        for (host, port, expected) in [
+            (url, "", url),
+            (url, "8443", "https://a.test:8443/p?q#f"),
+            ("b.test", "", "https://b.test:8080/p?q#f"),
+            ("", "443", "https://fallback.test/p?q#f"),
+            ("::1", "443", "https://[::1]/p?q#f"),
+            ("https://c.test/new", "", "https://c.test/new"),
+        ] {
+            let input = json!([{"id":id, "protocol":"web", "host":host, "port":port, "options":{}}]);
+            let (ways, _) = ways_from(&input, &target, &app.index, &target.host).unwrap();
+            let mut saved = target.clone();
+            saved.ways = ways;
+            let via = saved.via(id).unwrap();
+            assert_eq!(j(app.options_json(&via))["url"], expected, "{host}:{port}");
+            assert_eq!(App::endpoint_of(&via), rj_core::weburl::endpoint(expected).unwrap());
+        }
+
+        // Ältere Stände konnten eine abweichende URL hinter der sichtbaren Adresse behalten.
+        target.ways[0].host = "b.test".into();
+        target.ways[0].port = Some(443);
+        for (host, port) in [("b.test", 4343), ("c.test", 443)] {
+            let input = json!([{"id":id, "protocol":"web", "host":host, "port":port, "options":{}}]);
+            let (ways, _) = ways_from(&input, &target, &app.index, &target.host).unwrap();
+            let mut saved = target.clone();
+            saved.ways = ways;
+            assert_eq!(App::endpoint_of(&saved.via(id).unwrap()), (host.into(), port));
+        }
+    }
+
+    #[test]
     fn way_options_are_saved_merged_and_validated() {
         let mut app = App::new(false);
         let root = app.index.root.id;
@@ -3951,7 +4013,58 @@ pub(crate) fn way_json(w: &rj_core::model::AccessWay) -> Value {
 /// Eigene Zugangsdaten eines Wegs aus dem Eigenschaften-Tab: Weg, Benutzername, neues Kennwort (falls eingegeben).
 type OwnInput = (Uuid, String, Option<Secret>);
 
-fn ways_from(v: &Value, t: &rj_core::Target, index: &Index) -> Result<(Vec<rj_core::model::AccessWay>, Vec<OwnInput>), String> {
+/// Beim Zusammenführen kann die URL sowohl als Adresse als auch in den Optionen stehen.
+/// Die Maske bearbeitet nur Adresse und Port. Unveränderte Wege behalten ihre URL exakt.
+fn sync_web_way(old: &rj_core::model::AccessWay, way: &mut rj_core::model::AccessWay, fallback: &str) -> Result<(), &'static str> {
+    if way.protocol != Protocol::Web || (way.host == old.host && way.port == old.port) {
+        return Ok(());
+    }
+    let ProtocolOptions::Web(opts) = &mut way.options else { return Ok(()) };
+    let inline = way.host.contains("://");
+    if inline && way.host != old.host {
+        opts.url = Some(way.host.clone());
+        return Ok(());
+    }
+    let url = if old.host.contains("://") {
+        old.host.as_str()
+    } else if let Some(url) = opts.url.as_deref().filter(|s| !s.is_empty()) {
+        url
+    } else {
+        return Ok(());
+    };
+    let invalid = "Ungültige Adresse des Web-Wegs";
+    let (previous_host, previous_port) = rj_core::weburl::endpoint(url).ok_or(invalid)?;
+    let (scheme, rest) = url.trim().split_once("://").ok_or(invalid)?;
+    let suffix = &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..];
+    // Auch nach einer früheren, nur teilweise gespeicherten Änderung haben die
+    // sichtbaren Eingabefelder Vorrang vor den unsichtbaren URL-Optionen.
+    let host = if inline {
+        previous_host.as_str()
+    } else if way.host.is_empty() {
+        fallback
+    } else {
+        &way.host
+    };
+    let host = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else if host.is_empty() || host.contains([':', '/', '?', '#', '@', '[', ']', '\\']) || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid);
+    } else {
+        host.to_string()
+    };
+    let default = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    let port = way.port.unwrap_or(if old.port.is_none() { previous_port } else { default });
+    let port_text = if port == default { String::new() } else { format!(":{port}") };
+    let updated = format!("{scheme}://{authority}{port_text}{suffix}");
+    if inline {
+        way.host = updated.clone();
+    }
+    opts.url = Some(updated);
+    Ok(())
+}
+
+fn ways_from(v: &Value, t: &rj_core::Target, index: &Index, fallback: &str) -> Result<(Vec<rj_core::model::AccessWay>, Vec<OwnInput>), String> {
     use rj_core::model::{AccessWay, WayCredential};
     let list = v.as_array().ok_or("Zugangswege: Liste erwartet")?;
     let mut out = Vec::new();
@@ -4002,9 +4115,10 @@ fn ways_from(v: &Value, t: &rj_core::Target, index: &Index) -> Result<(Vec<rj_co
         };
         let id = w.get("id").and_then(Value::as_str).and_then(|s| Uuid::parse_str(s).ok());
         let mut way = AccessWay::new(protocol);
+        let previous = id.and_then(|id| t.ways.iter().find(|x| x.id == id && x.protocol == protocol));
         if let Some(id) = id {
             way.id = id;
-            if let Some(old) = t.ways.iter().find(|x| x.id == id && x.protocol == protocol) {
+            if let Some(old) = previous {
                 way.options = old.options.clone();
             }
             // Eigene Zugangsdaten: bisherigen Eintrag behalten (Benutzer und Kennwort setzt `apply_way_credentials`).
@@ -4048,6 +4162,9 @@ fn ways_from(v: &Value, t: &rj_core::Target, index: &Index) -> Result<(Vec<rj_co
         way.host = host;
         way.port = port;
         way.credential = credential;
+        if let Some(old) = previous {
+            sync_web_way(old, &mut way, fallback).map_err(|e| format!("Weg {nr}: {e}"))?;
+        }
         out.push(way);
     }
     Ok((out, own))

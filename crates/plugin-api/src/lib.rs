@@ -329,6 +329,31 @@ pub trait HostShared: Send + Sync {
     fn call(&self, op: &str, args: Value) -> Result<Value, String>;
 }
 
+/// Vor dem Start im UI-Faden anmelden, im letzten ausführenden Faden fallen lassen.
+/// Unabhängig von der Anzeige und von einer bloßen Abbruchanforderung.
+/// Der JSON-Kanal erhält die binäre Schnittstelle zu älteren Hosts.
+#[must_use]
+pub struct Maintenance {
+    shared: Arc<dyn HostShared>,
+    id: Option<u64>,
+}
+
+impl Maintenance {
+    pub fn begin(shared: &Arc<dyn HostShared>) -> Self {
+        // Ältere Hosts kennen die Operation nicht.
+        let id = shared.call("maintenance_begin", Value::Null).ok().and_then(|v| v.as_u64());
+        Self { shared: shared.clone(), id }
+    }
+}
+
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            let _ = self.shared.call("maintenance_end", json!(id));
+        }
+    }
+}
+
 fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
 }

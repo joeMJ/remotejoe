@@ -188,6 +188,7 @@ struct Inner {
     closing: Cell<bool>,
     /// Zertifikatsfragen und für diese Verbindung angenommene Zertifikate (Schlüssel, Fingerabdruck).
     asks: RefCell<HashMap<u32, Ask>>,
+    rejected: crate::RejectedNavigation,
     next_ask: Cell<u32>,
     allowed_once: RefCell<HashSet<(String, String)>>,
     profile: RefCell<Option<PathBuf>>,
@@ -218,7 +219,12 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _view: &WKWebView, _nav: Option<&WKNavigation>) {
-            with_worker(|w| w.load_event("Antwort beginnt"));
+            with_worker(|w| {
+                if w.current_uri().starts_with("http") {
+                    w.0.rejected.clear();
+                }
+                w.load_event("Antwort beginnt");
+            });
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -328,6 +334,7 @@ impl Worker {
             session: RefCell::new(None),
             closing: Cell::new(false),
             asks: RefCell::new(HashMap::new()),
+            rejected: Default::default(),
             next_ask: Cell::new(1),
             allowed_once: RefCell::new(HashSet::new()),
             profile: RefCell::new(None),
@@ -411,6 +418,7 @@ impl Worker {
     }
 
     fn open(&self, r: ConnectRequest) -> Result<(), String> {
+        self.0.rejected.clear();
         let mtm = self.0.mtm;
         let opts: WebOptions = if r.options_json.trim().is_empty() { WebOptions::default() } else { serde_json::from_str(&r.options_json).map_err(|e| format!("Optionen: {e}"))? };
         let url = start_url(&opts, &r.host, r.port).map_err(|e| e.to_string())?;
@@ -646,6 +654,11 @@ impl Worker {
     }
 
     fn command(&self, c: WebCommand) {
+        if let WebCommand::Nav { action } = &c {
+            if let Some(uri) = self.0.rejected.retry(*action) {
+                return self.load(&uri);
+            }
+        }
         let Some(page) = self.page() else { return };
         let v = &page.view;
         match c {
@@ -672,10 +685,9 @@ impl Worker {
             WebCommand::Menu { id, index, action } => {
                 if id == 0 {
                     let edit = match action.as_deref() {
-                        // SAFETY: wie oben.
-                        Some("back") => return unsafe { drop(v.goBack()) },
-                        Some("forward") => return unsafe { drop(v.goForward()) },
-                        Some("reload") => return unsafe { drop(v.reload()) },
+                        Some("back") => return self.command(WebCommand::Nav { action: NavAction::Back }),
+                        Some("forward") => return self.command(WebCommand::Nav { action: NavAction::Forward }),
+                        Some("reload") => return self.command(WebCommand::Nav { action: NavAction::Reload }),
                         Some("copy") => EditAction::Copy,
                         Some("cut") => EditAction::Cut,
                         Some("paste") => EditAction::Paste,
@@ -1081,6 +1093,7 @@ impl Worker {
     fn answer(&self, id: u32, accept: bool, remember: bool) {
         let Some(a) = self.0.asks.borrow_mut().remove(&id) else { return };
         if !accept {
+            self.0.rejected.reject(a.uri);
             self.load_html("<html><body style='font-family:sans-serif'><h2>Verbindung abgelehnt</h2><p>Das Zertifikat wurde nicht angenommen.</p></body></html>");
             return;
         }

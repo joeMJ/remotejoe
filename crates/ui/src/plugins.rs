@@ -751,8 +751,8 @@ pub fn ssh_inventory(shared: &Arc<dyn HostShared>, cli: &crate::cli_service::Cli
 }
 
 /// Inventar eines Switches über seine Befehlszeile (Sammelinventur): Schein aus Zugangsdaten des Kerns.
-pub fn switch_inventory(shared: &Arc<dyn HostShared>, cli: &crate::cli_service::CliService, spec: &crate::patch::JobSpec, port: u16, known: &rj_ssh::known_hosts::KnownHosts) -> Result<Found, String> {
-    let spec = crate::patch::JobSpec { protocol: spec.protocol, host: spec.host.clone(), port, credentials: spec.credentials.clone(), transport: spec.transport.clone(), legacy: spec.legacy };
+pub fn switch_inventory(shared: &Arc<dyn HostShared>, cli: &crate::cli_service::CliService, spec: &crate::cli_service::JobSpec, port: u16, known: &rj_ssh::known_hosts::KnownHosts) -> Result<Found, String> {
+    let spec = crate::cli_service::JobSpec { protocol: spec.protocol, host: spec.host.clone(), port, credentials: spec.credentials.clone(), transport: spec.transport.clone(), legacy: spec.legacy };
     let t = cli.issue(spec, known.clone(), None);
     let r = all().into_iter().find_map(|p| p.switch_inventory(shared, t)).unwrap_or_else(|| Err("Keine verwertbare Antwort über SSH".into()));
     cli.revoke(t);

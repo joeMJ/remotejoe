@@ -447,14 +447,25 @@ void FrameView::damage(int, int, int, int)
 	update();
 }
 
+void FrameView::setWebState(const QString& state)
+{
+	if (!m_web)
+		return;
+	const bool down = state == QLatin1String("disconnected") || state == QLatin1String("failed") || state == QLatin1String("crashed");
+	m_webPlaceholder = down ? QStringLiteral("state.") + state : QString();
+	if (down)
+		unmap();
+	update();
+}
+
 void FrameView::paintEvent(QPaintEvent*)
 {
 	QPainter p(this);
 	p.fillRect(rect(), palette().window());
-	if (m_image.isNull())
+	if (m_image.isNull() || !m_webPlaceholder.isEmpty())
 	{
 		p.setPen(palette().text().color());
-		p.drawText(rect(), Qt::AlignCenter, m_backend->text(QStringLiteral("state.connecting")));
+		p.drawText(rect(), Qt::AlignCenter, m_backend->text(m_webPlaceholder.isEmpty() ? QStringLiteral("state.connecting") : m_webPlaceholder));
 		return;
 	}
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -1666,6 +1677,8 @@ QWidget* SessionPane::view() const
 void SessionPane::setState(const QString& state, const QString& detail)
 {
 	m_state = state;
+	if (m_frame)
+		m_frame->setWebState(state);
 	// Web unter Windows: Worker (neu) gestartet, Elternfenster und Bereich noch einmal melden.
 	if (m_frame && m_frame->isEmbedded() && (state == QLatin1String("connecting") || state == QLatin1String("authenticating") || state == QLatin1String("connected")))
 		m_frame->resyncWeb();

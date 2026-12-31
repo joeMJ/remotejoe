@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::app::App;
-use crate::patch::JobSpec;
+use crate::cli_service::JobSpec;
 
 /// Höchstens so viele Sätze gleicher Zugangsdaten gleichzeitig.
 pub const PARALLEL: usize = 8;

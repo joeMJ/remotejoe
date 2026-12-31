@@ -4,7 +4,10 @@
 #include "editor.h"
 #include "mainwindow.h"
 #include "settingstab.h"
+#include "views.h"
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtWidgets/QMessageBox>
 #include <QtCore/QJsonObject>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QPushButton>
@@ -65,6 +68,70 @@ void screenshots(MainWindow& w, const QString& dir)
 {
 	QDir().mkpath(dir);
 	pump(600);
+	// In der Vorführung die tatsächlichen Menüaktionen, Tastenkürzel und das
+	// Schließen während einer und zweier überlappender Aufgaben auslösen.
+	if (qEnvironmentVariableIsSet("RJ_SHOT_MAINTENANCE"))
+	{
+		auto* backend = w.backendForScreenshot();
+		if (backend->maintenanceActive())
+			return;
+		w.activateWindow();
+		pump(100);
+		for (int count : { 1, 2 })
+		{
+			backend->demoMaintenance(count);
+			for (const QString& name : { QStringLiteral("lock"), QStringLiteral("quit"), QStringLiteral("open"), QStringLiteral("new"),
+			                             QStringLiteral("close"), QStringLiteral("ctrl-l"), QStringLiteral("quit-key") })
+			{
+				// Nach dem letzten modalen Dialog die Aktivierung des Hauptfensters abwarten.
+				w.activateWindow();
+				QElapsedTimer activation;
+				activation.start();
+				do
+					pump(20);
+				while (!w.isActiveWindow() && activation.elapsed() < 1000);
+				bool seen = false;
+				QTimer check;
+				check.setSingleShot(true);
+				QObject::connect(&check, &QTimer::timeout, &w, [&] {
+					if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+					{
+						seen = box->text() == backend->text(QStringLiteral("maintenance.blocked"))
+						    && box->windowTitle() == backend->text(QStringLiteral("maintenance.blocked.title"));
+						if (seen)
+							save(box, dir, QStringLiteral("maintenance-%1-%2.png").arg(count).arg(name));
+						box->accept();
+					}
+				});
+				check.start(30);
+				if (name == QStringLiteral("close"))
+					w.close();
+				else if (name == QStringLiteral("ctrl-l") || name == QStringLiteral("quit-key"))
+				{
+					const QKeySequence keys = name == QStringLiteral("ctrl-l") ? QKeySequence(QStringLiteral("Ctrl+L")) : QKeySequence(QKeySequence::Quit);
+					if (keys.isEmpty())
+						continue;
+					QKeyEvent key(QEvent::KeyPress, keys[0].key(), keys[0].keyboardModifiers());
+					QApplication::sendEvent(&w, &key);
+				}
+				else
+				{
+					for (auto* a : w.findChildren<QAction*>())
+						if (a->text() == backend->text(QStringLiteral("menu.file.") + name))
+						{
+							a->trigger();
+							break;
+						}
+				}
+				if (!seen || !w.isVisible() || !backend->maintenanceActive())
+					return;
+			}
+		}
+		backend->demoMaintenance(0);
+		if (!backend->maintenanceActive())
+			save(&w, dir, QStringLiteral("maintenance-complete.png"));
+		return;
+	}
 	// Web-Sitzungen (RJ_DEMO_WEB): Seite im Tab, gerendert im Worker ohne eigenes Fenster.
 	if (w.showWebTabForScreenshot())
 	{
@@ -271,18 +338,6 @@ void screenshots(MainWindow& w, const QString& dir)
 	save(&w, dir, QStringLiteral("einstellungen-tastatur.png"));
 	// Module (nur mit dem jeweiligen Modul gebaut).
 	w.moduleScreenshots(pump, [&](const QString& name) { save(&w, dir, name); });
-	w.patchdayForFirstTargets(25);
-	pump(1500);
-	QString patchday;
-	save(w.findChild<QWidget*>(QStringLiteral("patchdayTab")), dir, QStringLiteral("patchday.png"));
-	// Lauf über alle 25 Ziele beobachten, dann Messwerte festhalten.
-	pump(6000);
-	patchday = w.patchdayMeasurement();
-	if (auto* t = w.findChild<ToolTab*>(QStringLiteral("patchdayTab")))
-	{
-		w.tabs()->removeTab(w.tabs()->indexOf(t));
-		t->deleteLater();
-	}
 	// Bearbeiten: Eigenschaften-Tab, Zugangsdaten-Auswahl, Hinzufügen-Menü, Entsperren.
 	if (PropertiesTab* ed = w.openFirstTargetProperties())
 	{
@@ -336,6 +391,21 @@ void screenshots(MainWindow& w, const QString& dir)
 		pump(200);
 	}
 	QString extra;
+	if (qEnvironmentVariableIsSet("RJ_TEST_WEB_PLACEHOLDER"))
+	{
+		// Nach dem Entsperren entsteht die Sitzungskarte ohne Bild des Workers.
+		SessionPane pane(w.backend(), 0, QStringLiteral("Web"), QStringLiteral("web"));
+		pane.resize(600, 400);
+		pane.ensurePolished();
+		auto picture = [&](const char* state) {
+			pane.setState(QString::fromLatin1(state), QString());
+			return pane.frame()->grab().toImage();
+		};
+		const auto down = picture("disconnected");
+		const auto connecting = picture("connecting");
+		const bool ok = !down.isNull() && !connecting.isNull() && down != connecting && picture("disconnected") == down;
+		extra += QStringLiteral("web_getrennt=%1\n").arg(ok ? 1 : 0);
+	}
 	if (BulkAddTab* b = w.openBulkAdd(QString()))
 	{
 		b->hosts()->setPlainText(QStringLiteral("# Webserver Nord\nweb01.example.test\nweb02.example.test:2222\n\nweb 03\nweb04\u200B.example.test\n192.0.2.40\n"
@@ -484,7 +554,7 @@ void screenshots(MainWindow& w, const QString& dir)
 	save(w.detachedWindow(), dir, QStringLiteral("abgerissenes-fenster.png"));
 	QFile f(QDir(dir).filePath(QStringLiteral("messwerte.txt")));
 	if (f.open(QIODevice::WriteOnly))
-		f.write((QStringLiteral("erstes_zeichnen_ms=%1\nbaum_eintraege=%2\n").arg(w.firstPaintMs).arg(w.treeRowCount()) + patchday + extra).toUtf8());
+		f.write((QStringLiteral("erstes_zeichnen_ms=%1\nbaum_eintraege=%2\n").arg(w.firstPaintMs).arg(w.treeRowCount()) + extra).toUtf8());
 	std::fprintf(stderr, "Erstes Zeichnen nach %lld ms, Baumeinträge: %d\n", (long long)w.firstPaintMs, w.treeRowCount());
 }
 

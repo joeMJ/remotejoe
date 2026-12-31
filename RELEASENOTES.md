@@ -1,3 +1,28 @@
+## 0.1.94 – Geschützte Installationen, zuverlässigere Web-Anmeldung und besser sichtbare Häkchen
+
+**Wichtig für das Update**
+
+- Das Format der Schlüsseldatenbank bleibt gegenüber 0.1.93 gleich. Kommen Sie von 0.1.92 oder älter, beachten Sie die Hinweise zu 0.1.93.
+
+**Änderungen**
+
+- **Sicherheitskorrektur** – Unter Linux konnten bei der automatischen Anmeldung an einer Webseite Zeichen des Kennworts sichtbar im Feld für den Benutzernamen landen, wenn die Seite während der Eingabe das Feld wechselte. remotejoe trägt das Kennwort jetzt nur noch in das geprüfte Kennwortfeld ein. Ist das Feld nicht sicher zu erkennen, bricht remotejoe die Anmeldung ab und zeigt einen Hinweis.
+- **Sicherheitskorrektur** – Nach dem Sperren und Entsperren konnte ein zusätzlicher Zugangsweg beim Neuverbinden die Zugangsdaten des Hauptwegs verwenden, obwohl für ihn eigene Zugangsdaten oder die Anmeldung von Hand eingestellt waren. Betroffen waren Zugangswege mit demselben Protokoll wie der Hauptweg. Jede Sitzung verwendet jetzt wieder die Anmeldung, mit der sie geöffnet wurde. (#152)
+- **Feature** – Solange remotejoe ein eigenes Update installiert, können Sie das Programm nicht sperren oder beenden und keine andere Schlüsseldatenbank öffnen. Ein Hinweis nennt den Grund. Wird in dieser Zeit die Sperre nach Leerlauf fällig, sperrt sich remotejoe direkt nach dem Ende der Installation. Eine reine Suche nach Aktualisierungen verhindert das Sperren nicht. (#114)
+- **Korrektur** – Das Programm wurde bereinigt, doppelte Funktionen wurden entfernt. (#154)
+- **Korrektur** – Öffnen Sie an einem Ziel mit anderem Protokoll, zum Beispiel SSH, die Web-Oberfläche als Zugangsweg, meldet sich remotejoe auch nach dem Entsperren und „Neu verbinden“ wieder automatisch an. Bisher fehlten die Zugangsdaten. (#152)
+- **Korrektur** – Ändern Sie Adresse oder Port eines Web-Zugangswegs, verbindet remotejoe mit der neuen Adresse. Bisher konnte weiterhin die alte Adresse gelten. (#103)
+- **Korrektur** – Haben Sie das Zertifikat einer Webseite abgelehnt, fragt remotejoe bei „Neu laden“ erneut. Bisher blieb die Seite leer. (#106)
+- **Korrektur** – Ein getrennter Web-Tab zeigt nach dem Entsperren auch in der Mitte „Getrennt“ statt „Verbindet …“. (#136)
+- **Korrektur** – Ankreuzfelder zeigen in allen Farbschemata ein deutliches Häkchen statt einer farbigen Fläche, teilweise ausgewählte Einträge einen Strich. Auch leere Felder sind in der dunklen Darstellung gut zu erkennen. (#111, #139)
+
+**Bekannte Einschränkungen**
+
+- Unter Windows öffnet remotejoe eine ICA-Datei nach dem Download gelegentlich nicht automatisch. Das wurde insbesondere beim direkten Aufruf einer Download-Adresse beobachtet. (#101)
+- Lehnen Sie unter Windows das Zertifikat einer Webseite ab, bleibt der Tab leer, und in der Meldung der Statusleiste fehlt der Rechnername. „Neu laden“ fragt wie vorgesehen erneut. (#153)
+- Unter Linux kann `install.sh` fälschlich melden, dass die Bibliothek `libQt6PrintSupport.so.6` fehlt. Ist das Paket `libqt6printsupport6` bereits installiert, starten Sie das Skript erneut.
+- Bietet ein SSH-Gerät neben dem bekannten Schlüssel einen Schlüssel anderer Art an, meldet remotejoe unter Umständen einen geänderten Hostschlüssel. Vergleichen Sie den Fingerabdruck auch dann mit dem Gerät, bevor Sie ihn annehmen.
+
 ## 0.1.93 – Schlüsseldatenbank auf mehreren Rechnern, FTPS-Zertifikate und Darstellung
 
 **Wichtig für das Update**

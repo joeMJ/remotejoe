@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "checkstyle.h"
 #include "rjtone.h"
 #include "faicons.h"
 #include "symbolpicker.h"
@@ -84,7 +85,6 @@
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStatusBar>
 #include <QtWidgets/QProxyStyle>
-#include <QtWidgets/QStyleFactory>
 #include <QtWidgets/QStyleOption>
 #include <QtGui/QStyleHints>
 #include <QtGui/QDesktopServices>
@@ -721,37 +721,6 @@ QStringList selectedTargets(QTreeView* tree, QStandardItemModel* model)
 QIcon rjDeviceIcon(const QString& kind, const QString& light)
 {
 	return protocolIcon(kind, light, false);
-}
-
-void MainWindow::openPatchday(const QStringList& ids)
-{
-	const QString res = m_backend->startPatchday(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(ids)).toJson(QJsonDocument::Compact)), false);
-	statusBar()->showMessage(res, 5000);
-	auto* t = new PatchdayTab(m_backend, ids, m_tabs);
-	addToolTab(t, T(m_backend, "patch.title"));
-}
-
-QString MainWindow::patchdayMeasurement() const
-{
-	auto* p = findChild<PatchdayTab*>();
-	return p ? QStringLiteral("patchday_neuzeichnen_max_ms=%1\npatchday_neuzeichnen_anzahl=%2\n").arg(p->maxRefreshMs).arg(p->refreshes) : QString();
-}
-
-void MainWindow::patchdayForFirstTargets(int n)
-{
-	QStringList ids;
-	std::function<void(const QModelIndex&)> walk = [&](const QModelIndex& parent) {
-		for (int r = 0; r < m_model->rowCount(parent) && ids.size() < n; ++r)
-		{
-			const QModelIndex i = m_model->index(r, 0, parent);
-			if (i.data(RoleFolder).toBool())
-				walk(i);
-			else
-				ids << i.data(RoleId).toString();
-		}
-	};
-	walk(QModelIndex());
-	openPatchday(ids);
 }
 
 void MainWindow::openMerge(const QStringList& ids, const QString& title, bool manual)
@@ -2256,7 +2225,7 @@ void MainWindow::applyMenuIcons()
 		{ "menu.help.about", "circle-info" }, { "menu.help.news", "r-lightbulb" }, { "menu.help.firststeps", "circle-info" },
 		// Kontextmenü des Baums
 		{ "ctx.connect", "plug" }, { "ctx.tile", "table-columns" }, { "ctx.copy.user", "user" }, { "ctx.copy.password", "key" },
-		{ "ctx.add", "plus" }, { "ctx.properties", "pen-to-square" }, { "ctx.tasks", "list-check" }, { "ctx.convert", "arrow-right-arrow-left" }, { "ctx.mass", "magnifying-glass-chart" },
+		{ "ctx.add", "plus" }, { "ctx.properties", "pen-to-square" }, { "ctx.convert", "arrow-right-arrow-left" }, { "ctx.mass", "magnifying-glass-chart" },
 		{ "ctx.certcheck", "shield-halved" }, { "ctx.credcheck", "user-check" }, { "ctx.credmerge", "object-group" },
 		{ "ctx.merge", "arrows-to-circle" }, { "ctx.merge.manual", "object-ungroup" }, { "ctx.up", "arrow-up" }, { "ctx.down", "chevron-down" },
 		{ "ctx.all.connect", "plug" }, { "ctx.all.reconnect", "arrows-rotate" }, { "ctx.all.disconnect", "link-slash" },
@@ -2284,7 +2253,7 @@ void MainWindow::applyMenuIcons()
 void MainWindow::buildMenus()
 {
 	QMenu* file = m_menuBar->addMenu(T(m_backend, "menu.file"));
-	file->addAction(T(m_backend, "menu.file.new"), this, [this] { m_overlay->openNew(); });
+	file->addAction(T(m_backend, "menu.file.new"), this, [this] { showNewVault(); });
 	file->addAction(T(m_backend, "menu.file.open"), QKeySequence::Open, this, [this] { showUnlock(); });
 	file->addAction(T(m_backend, "menu.file.import"), this, [this] {
 		const QString path = QFileDialog::getOpenFileName(this, T(m_backend, "menu.file.import"), QString(),
@@ -2623,7 +2592,6 @@ static QString cardStyle(const QColor& base, const QColor& window, const QColor&
 
 void MainWindow::applyTheme(bool dark)
 {
-	qApp->setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
 	QJsonObject p = parseObject(m_backend->paletteJson());
 	if (p.value(QStringLiteral("mode")).toString() != QLatin1String("system") && qEnvironmentVariableIsSet("REMOTEJOE_THEME") && dark != (QColor(p.value(QStringLiteral("base")).toString()).lightness() < 128))
 	{
@@ -2634,6 +2602,8 @@ void MainWindow::applyTheme(bool dark)
 	// „System“: Farben aus der Stilpalette (hell oder dunkel und Akzentfarbe vom Desktop);
 	// sonst ein Standardschema oder eine eigene Palette.
 	const bool system = p.value(QStringLiteral("mode")).toString() == QLatin1String("system");
+	// Auch die Systempalette braucht den Strich für Teilauswahl und gut sichtbare Ränder.
+	qApp->setStyle(new CheckStyle);
 	QPalette pal = system ? qApp->style()->standardPalette() : QPalette();
 	auto c = [&](const char* k) -> QColor {
 		if (system)
@@ -2759,21 +2729,11 @@ void MainWindow::applyTheme(bool dark)
 	                      .arg(c("warning").name(), c("highlight").name())
 	                      .arg(tabLine.name(), c("button").name(), c("muted").name(), c("base").name(), c("text").name(), c("alternate").name())
 	                      .arg(rowHeight)
-	                  // Feste Farbschemata: Der Stil leitet den Rand der Optionsknöpfe und Kästchen aus der Fensterfarbe ab;
-	                  // bei dunklen Schemata wäre er unsichtbar. Darum eigener Rand und Füllung in der Akzentfarbe.
+	                  // Optionsknöpfe behalten die bisherige Darstellung.
 	                  + (system ? QString()
-	                            : QStringLiteral("QRadioButton::indicator, QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid %1; background: %2; }"
-	                                             "QRadioButton::indicator { border-radius: 7px; }"
-	                                             "QCheckBox::indicator { border-radius: 2px; }"
+	                            : QStringLiteral("QRadioButton::indicator { width: 13px; height: 13px; border: 1px solid %1; background: %2; border-radius: 7px; }"
 	                                             "QRadioButton::indicator:checked { background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 %3, stop:0.5 %3, stop:0.6 %2, stop:1 %2); border-color: %3; }"
-	                                             "QCheckBox::indicator:checked { background: %3; border-color: %3; }"
-	                                             "QRadioButton::indicator:disabled, QCheckBox::indicator:disabled { border-color: %4; background: %5; }"
-	                                             // Qt 6.5 übermalt bei einer passenden indicator-Regel das Symbol der ausgewählten Zeile.
-	                                             // Den Verbindungsbaum ohne Kästchen deshalb ausnehmen.
-	                                             "QListView::indicator, QTableView::indicator, QTreeWidget::indicator { width: 11px; height: 11px; border: 1px solid %1; border-radius: 2px; background: %2; }"
-	                                             "QListView::indicator:checked, QTableView::indicator:checked, QTreeWidget::indicator:checked { background: %3; }"
-	                                             "QListView::indicator:indeterminate, QTableView::indicator:indeterminate, QTreeWidget::indicator:indeterminate { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %2, stop:0.3 %2, stop:0.31 %3, stop:0.69 %3, stop:0.7 %2, stop:1 %2); }"
-	                                             "QListView::indicator:disabled, QTableView::indicator:disabled, QTreeWidget::indicator:disabled { border-color: %4; background: %5; }")
+	                                             "QRadioButton::indicator:disabled { border-color: %4; background: %5; }")
 	                                  .arg(c("muted").name(), c("base").name(), c("highlight").name(), mix(0.35), c("window").name()))
 	                  // Kartenstil (Übersicht, Einstellungen): Karten, Kacheln, Abschnitte, Plaketten, Zeilen der Bereichsliste.
 	                  + cardStyle(c("base"), c("window"), c("alternate"), c("muted"), c("text"), c("highlight"))));
@@ -3988,13 +3948,7 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 	// Mehrere markierte Ziele: zu einem Ziel zusammenfassen, gleich welche Adresse.
 	if (const QStringList sel = selectedTargets(m_tree, m_model); sel.size() > 1)
 		menu.addAction(T(m_backend, "ctx.merge.manual"), this, [this, sel] { openMerge(sel, T(m_backend, "mass.title.n").arg(sel.size()), true); });
-	QMenu* tasks = new QMenu(T(m_backend, "ctx.tasks"), &menu);
-	tasks->addAction(T(m_backend, "ctx.tasks.updates"), this, [this] {
-		const QStringList ids = selectedTargets(m_tree, m_model);
-		if (!ids.isEmpty())
-			openPatchday(ids);
-	});
-	// Abschnitt füllen: Umwandeln (nur mit Einträgen), Untermenüs der Erweiterungen, Aufgaben; Linie davor.
+	// Abschnitt füllen: Umwandeln (nur mit Einträgen), Untermenüs der Erweiterungen; Linie davor.
 	{
 		QList<QAction*> section;
 		if (!convert->isEmpty())
@@ -4004,8 +3958,8 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 			menu.removeAction(a);
 			section << a;
 		}
-		section << tasks->menuAction();
-		menu.insertSeparator(sectionEnd);
+		if (!section.isEmpty())
+			menu.insertSeparator(sectionEnd);
 		for (QAction* a : section)
 			menu.insertAction(sectionEnd, a);
 	}
@@ -4265,13 +4219,26 @@ void MainWindow::updateAdminIndicators()
 			}
 }
 
+bool MainWindow::blockedByMaintenance()
+{
+	if (!m_backend->maintenanceActive())
+		return false;
+	QMessageBox::warning(this, T(m_backend, "maintenance.blocked.title"), T(m_backend, "maintenance.blocked"));
+	return true;
+}
+
 void MainWindow::showUnlock()
 {
+	// Der Abgleich beim Start darf das erste Öffnen nicht als Datenbankwechsel blockieren.
+	if (m_backend->isVaultOpen() && blockedByMaintenance())
+		return;
 	m_overlay->open(m_backend->kdbxPath(), m_backend->requiresUnlock());
 }
 
 void MainWindow::showNewVault()
 {
+	if (blockedByMaintenance())
+		return;
 	m_overlay->openNew();
 }
 
@@ -5583,6 +5550,8 @@ void MainWindow::lockNow(bool alreadyLocked)
 {
 	if (!alreadyLocked)
 	{
+		if (blockedByMaintenance())
+			return;
 		// Die Sperre gilt auch bei einem Speicherfehler.
 		const QString refused = m_backend->lock();
 		if (!refused.isEmpty())
@@ -6231,6 +6200,11 @@ void MainWindow::askUnsaved()
 
 void MainWindow::closeEvent(QCloseEvent* e)
 {
+	if (blockedByMaintenance())
+	{
+		e->ignore();
+		return;
+	}
 	if (m_backend->requiresUnlock() && m_backend->hasUnsavedChanges())
 	{
 		e->ignore();

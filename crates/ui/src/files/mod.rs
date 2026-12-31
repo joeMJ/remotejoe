@@ -719,7 +719,7 @@ pub fn clean_view_dir() {
 }
 
 /// Zugangsdaten-Prüfung („Ziele prüfen“): Anmeldung und das Startverzeichnis lesen.
-pub fn check_login(spec: &crate::patch::JobSpec, opts: rj_core::FilesOptions, known: KnownHosts, cancel: &AtomicBool) -> (&'static str, String) {
+pub fn check_login(spec: &crate::cli_service::JobSpec, opts: rj_core::FilesOptions, known: KnownHosts, cancel: &AtomicBool) -> (&'static str, String) {
     let ep = Endpoint {
         host: spec.host.clone(),
         port: spec.port,
