@@ -682,7 +682,31 @@ public:
 	/// Lage: 0 auf, 1 über, 2 unter dem Eintrag, 3 freie Fläche.
 	std::function<void(const QModelIndex& source, const QModelIndex& target, int position)> onDrop;
 
+private:
+	static bool allowed(const QModelIndex& src, const QModelIndex& dst, int pos)
+	{
+		if (!src.isValid() || src.data(RoleGuest).isValid() || src.data(RolePlaceholder).toBool() ||
+		    dst.data(RoleGuest).isValid() || dst.data(RolePlaceholder).toBool() ||
+		    src.data(RoleMacro).toInt() || dst.data(RoleMacro).toInt())
+			return false;
+		// Einzelner Eintrag einer Erweiterung: nur davor oder danach ablegen.
+		return pos != 0 || !dst.data(RoleSingle).toBool();
+	}
+
 protected:
+	void dragMoveEvent(QDragMoveEvent* e) override
+	{
+		// Qt bestimmt die Lage der Linie. Nach einem ungültigen Ziel wieder neu berechnen.
+		setDropIndicatorShown(true);
+		QTreeView::dragMoveEvent(e);
+		if (!allowed(currentIndex(), indexAt(e->position().toPoint()), int(dropIndicatorPosition())))
+		{
+			setDropIndicatorShown(false);
+			e->ignore();
+			viewport()->update();
+		}
+	}
+
 	void dropEvent(QDropEvent* e) override
 	{
 		const QModelIndex src = currentIndex();
@@ -690,7 +714,7 @@ protected:
 		const int pos = int(dropIndicatorPosition());
 		e->setDropAction(Qt::IgnoreAction);
 		e->accept();
-		if (onDrop && src.isValid())
+		if (onDrop && allowed(src, dst, pos))
 			onDrop(src, dst, pos);
 	}
 };
@@ -1038,6 +1062,12 @@ private:
 	int m_hover = -1;
 };
 
+// Nur Sitzungsseiten erhalten beim Aufbau eine Tab-ID des Arbeitsbereichs.
+std::uint64_t detachableTabId(const QWidget* page)
+{
+	return page ? page->property("tab").toULongLong() : 0;
+}
+
 /// Tab-Bereich mit der selbst gezeichneten Tableiste.
 class RjTabWidget : public QTabWidget
 {
@@ -1349,12 +1379,6 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	tree->setDropIndicatorShown(true);
 	tree->setDragDropMode(QAbstractItemView::InternalMove);
 	tree->onDrop = [this](const QModelIndex& src, const QModelIndex& dst, int pos) {
-		if (src.data(RoleGuest).isValid() || src.data(RolePlaceholder).toBool() || dst.data(RoleGuest).isValid() || dst.data(RolePlaceholder).toBool() ||
-		    src.data(RoleMacro).toInt() || dst.data(RoleMacro).toInt())
-			return;
-		// Einzelner Eintrag einer Erweiterung: nichts hinein ablegen (davor und danach bleibt möglich).
-		if (pos == 0 && dst.data(RoleSingle).toBool())
-			return;
 		QString parent;
 		QJsonValue at;
 		if (!dst.isValid() || pos == 3)
@@ -1990,6 +2014,7 @@ MainWindow::MainWindow(RjBackend* backend, QWidget* parent)
 	});
 	connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
 		updateNotice();
+		markExtNewsSeen();
 		if (auto t = currentTab())
 			m_backend->activateTab(t);
 		updateStatus();
@@ -2389,10 +2414,12 @@ void MainWindow::buildMenus()
 	view->addAction(T(m_backend, "menu.view.term.smaller"), this, [this] { TerminalView::applyToAll(parseObject(m_backend->terminalFontStep(-1))); });
 	view->addAction(T(m_backend, "menu.view.term.default"), this, [this] { TerminalView::applyToAll(parseObject(m_backend->terminalFontStep(0))); });
 	view->addSeparator();
-	view->addAction(T(m_backend, "menu.view.detach"), QKeySequence(QStringLiteral("Ctrl+Shift+D")), this, [this] {
-		if (m_backend->detachTab(currentTab()))
-			rebuildTabs();
+	auto* detach = view->addAction(T(m_backend, "menu.view.detach"), QKeySequence(QStringLiteral("Ctrl+Shift+D")), this, [this] {
+		detachTabAt(m_tabs->currentIndex());
 	});
+	auto updateDetach = [this, detach] { detach->setEnabled(detachableTabId(m_tabs->currentWidget()) != 0); };
+	connect(m_tabs, &QTabWidget::currentChanged, detach, updateDetach);
+	updateDetach();
 	view->addSeparator();
 	view->addAction(T(m_backend, "menu.view.tree"), QKeySequence(Qt::Key_F9), this, [this] { setTreeVisible(m_treeHidden); });
 	view->addAction(T(m_backend, "menu.view.reset_window"), this, [this] { resetWindow(); });
@@ -3360,7 +3387,7 @@ void MainWindow::chooseCredential(ConnectPromptTab* tab, const QJsonArray& choic
 	});
 }
 
-void MainWindow::addToolTab(ToolTab* t, const QString& title)
+void MainWindow::addToolTab(ToolTab* t, const QString& title, int position, bool activate)
 {
 	connect(t, &ToolTab::indexChanged, this, [this] {
 		reloadTree();
@@ -3371,7 +3398,9 @@ void MainWindow::addToolTab(ToolTab* t, const QString& title)
 	});
 	connect(t, &ToolTab::status, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
 	connect(t, &ToolTab::closeRequested, this, [this, t] { closeToolTab(t); });
-	m_tabs->setCurrentIndex(m_tabs->addTab(t, title));
+	const int index = m_tabs->insertTab(position, t, title);
+	if (activate)
+		m_tabs->setCurrentIndex(index);
 }
 
 void MainWindow::addToolTab(QWidget* t, const QString& title)
@@ -3902,7 +3931,7 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 		const QStringList ids = selectedIds();
 		if (ids.isEmpty())
 			return;
-		// Ein Lauf zur Zeit: ein vorhandener Reiter wird ersetzt.
+		// Ein Lauf zur Zeit: ein vorhandener Tab wird ersetzt.
 		if (auto* old = findChild<MassInventoryTab*>())
 			closeToolTab(old);
 		const QString title = ids.size() == 1 ? m_tree->currentIndex().data().toString() : T(m_backend, "mass.title.n").arg(ids.size());
@@ -3923,7 +3952,7 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 		const QStringList ids = selectedIds();
 		if (ids.isEmpty())
 			return;
-		// Ein Lauf zur Zeit: ein vorhandener Reiter wird ersetzt.
+		// Ein Lauf zur Zeit: ein vorhandener Tab wird ersetzt.
 		if (auto* old = findChild<CredCheckTab*>())
 			closeToolTab(old);
 		const QString title = ids.size() == 1 ? m_tree->currentIndex().data().toString() : T(m_backend, "mass.title.n").arg(ids.size());
@@ -4050,10 +4079,13 @@ void MainWindow::tabContextMenu(QTabWidget* tabs, const QPoint& pos)
 		menu.addSeparator();
 	}
 	if (tabs == m_tabs)
-		menu.addAction(T(m_backend, "menu.view.detach"), this, [this, tab] {
-			if (m_backend->detachTab(tab))
-				rebuildTabs();
-		});
+	{
+		const QPointer<QWidget> page = tabs->widget(idx);
+		menu.addAction(T(m_backend, "menu.view.detach"), this, [this, page] {
+			if (page)
+				detachTabAt(m_tabs->indexOf(page));
+		})->setEnabled(detachableTabId(page) != 0);
+	}
 	else
 		menu.addAction(QStringLiteral("Zurück ins Hauptfenster"), this, [this, tab] {
 			if (m_backend->attachTab(tab))
@@ -5040,8 +5072,12 @@ void MainWindow::handleEvents(const QString& json)
 				// Erweiterungsseiten halten Daten und Objekt-IDs des vorherigen Tresors.
 				// Nach einem Wechsel auch bei gleichen IDs schließen, vor dem erneuten Anzeigen.
 				const QString path = m_backend->kdbxPath();
+				const auto overview = std::exchange(m_lockedOverview, LockedOverview{});
+				const bool sameVault = !path.isEmpty() && path == m_lastUnlockedPath;
 				if (!m_firstUnlock && path != m_lastUnlockedPath)
 				{
+					if (auto* page = findChild<OverviewTab*>())
+						closeToolTab(page);
 					auto discard = [](QTabWidget* tabs) {
 						if (!tabs)
 							return;
@@ -5078,6 +5114,7 @@ void MainWindow::handleEvents(const QString& json)
 					statusBar()->setEnabled(true);
 				}
 				m_overlay->hide();
+				markExtNewsSeen();
 				for (auto& w : m_windows)
 					if (w)
 					{
@@ -5092,6 +5129,12 @@ void MainWindow::handleEvents(const QString& json)
 					m_treeLoaded = false;
 				}
 				reloadTree();
+				if (sameVault && !overview.id.isEmpty())
+				{
+					const QJsonObject exists = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("target_exists") }, { QStringLiteral("id"), overview.id } }));
+					if (exists.value(QStringLiteral("exists")).toBool())
+						showOverview({ { QStringLiteral("id"), overview.id } }, overviewTabIcon(overview.id), overview.position, overview.active);
+				}
 				for (auto* ed : findChildren<PropertiesTab*>())
 					ed->reload();
 				statusBar()->showMessage(T(m_backend, "status.unlocked"), 5000);
@@ -5184,6 +5227,11 @@ void MainWindow::handleEvents(const QString& json)
 						// Prüfung beim Start: nur ein Hinweis in der Fußzeile.
 						statusBar()->showMessage(T(m_backend, "update.available").arg(r.value(QStringLiteral("found")).toObject().value(QStringLiteral("version")).toString()), 15000);
 				}
+				else if (kind == QLatin1String("plugin_notes"))
+				{
+					m_extNewsStale = !r.value(QStringLiteral("ok")).toBool();
+					displayNews(true, false);
+				}
 				else if (kind == QLatin1String("plugin_fetch"))
 				{
 					// Erweiterung heruntergeladen (gilt mit dem nächsten Start), aktuell oder Fehler: Fußzeile und Lizenzseite.
@@ -5216,7 +5264,7 @@ void MainWindow::handleEvents(const QString& json)
 					applyGuests(e.value(QStringLiteral("target")).toString(), r);
 				else if (kind == QLatin1String("mass_inventory"))
 				{
-					// Der Reiter fragt den Stand selbst ab; hier nur die Symbole im Baum nachziehen.
+					// Der Tab fragt den Stand selbst ab; hier nur die Symbole im Baum nachziehen.
 					reloadTree();
 				}
 				else if (kind == QLatin1String("cert_check"))
@@ -5226,7 +5274,7 @@ void MainWindow::handleEvents(const QString& json)
 				}
 				else if (kind == QLatin1String("credcheck"))
 				{
-					// Der Reiter fragt den Stand selbst ab.
+					// Der Tab fragt den Stand selbst ab.
 				}
 				else if (kind == QLatin1String("cert_accept"))
 				{
@@ -5565,6 +5613,13 @@ void MainWindow::lockNow(bool alreadyLocked)
 	if (m_backend->requiresUnlock())
 	{
 		m_sessionProtected = true;
+		// Der Index ist bereits leer. Keine Inhalte, Gastdaten oder Abfragen über die Sperre hinweg behalten.
+		if (auto* page = findChild<OverviewTab*>(); page && m_tabs->indexOf(page) >= 0)
+		{
+			m_lockedOverview = { page->subject().value(QStringLiteral("id")).toString(), m_tabs->indexOf(page), m_tabs->currentWidget() == page };
+			closeToolTab(page);
+			page->setParent(nullptr); // Bis deleteLater nicht mehr über findChild erreichbar.
+		}
 		m_center->setEnabled(false);
 		m_center->hide();
 		m_menuBar->setEnabled(false);
@@ -5652,9 +5707,9 @@ QWidget* MainWindow::showHostKeyQuestionForScreenshot(bool changed)
 
 void MainWindow::detachTabAt(int index)
 {
-	if (QWidget* w = m_tabs->widget(index))
-		if (m_backend->detachTab(w->property("tab").toULongLong()))
-			rebuildTabs();
+	const auto id = detachableTabId(m_tabs->widget(index));
+	if (id && m_backend->detachTab(id))
+		rebuildTabs();
 }
 
 void MainWindow::paintEvent(QPaintEvent* e)
@@ -6254,7 +6309,7 @@ void MainWindow::showEditResult(const QJsonObject& r, const QString& okMessage)
 	for (auto* ed : findChildren<PropertiesTab*>())
 		if (!ed->isDirty())
 			ed->reload();
-	// Offene Übersicht nachziehen (z. B. Name und Reitertitel nach dem Umbenennen); liest nur Gespeichertes.
+	// Offene Übersicht nachziehen (z. B. Name und Titel des Tabs nach dem Umbenennen); liest nur Gespeichertes.
 	if (auto* o = findChild<OverviewTab*>())
 		o->refresh();
 }
@@ -6495,6 +6550,13 @@ void MainWindow::connectWay(const QJsonObject& s, const QString& way)
 
 void MainWindow::openOverview(const QJsonObject& subject, const QIcon& icon)
 {
+	showOverview(subject, icon, -1, true);
+}
+
+void MainWindow::showOverview(const QJsonObject& subject, const QIcon& icon, int position, bool activate)
+{
+	if (m_sessionProtected || m_backend->requiresUnlock())
+		return;
 	auto* t = findChild<OverviewTab*>();
 	if (!t)
 	{
@@ -6521,12 +6583,12 @@ void MainWindow::openOverview(const QJsonObject& subject, const QIcon& icon)
 		// Knopf eines Zugangswegs: Ziel wählen und über diesen Weg verbinden.
 		connect(t, &OverviewTab::connectWayRequested, this, &MainWindow::connectWay);
 		connect(t, &OverviewTab::statusMessage, this, [this](const QString& m) { statusBar()->showMessage(m, 8000); });
-		addToolTab(t, T(m_backend, "ov.title").arg(QString()));
+		addToolTab(t, T(m_backend, "ov.title").arg(QString()), position, activate);
 	}
-	else
+	else if (activate)
 		m_tabs->setCurrentWidget(t);
-	t->showSubject(subject, icon);
-	// Reiter mit dem Symbol des Ziels wie im Baum (eigenes, automatisch zugeordnetes oder Symbol des Zugangswegs).
+	t->showSubject(subject, icon, position < 0);
+	// Tab mit dem Symbol des Ziels wie im Baum (eigenes, automatisch zugeordnetes oder Symbol des Zugangswegs).
 	m_tabs->setTabIcon(m_tabs->indexOf(t), icon.isNull() ? overviewTabIcon(subject.value(QStringLiteral("id")).toString()) : icon);
 }
 
@@ -7070,7 +7132,7 @@ void MainWindow::placeFlyout()
 {
 	if (m_pinned || !m_flyOpen)
 		return;
-	// Unter der Reiterzeile, damit Tabs und Logo sichtbar bleiben.
+	// Unter den Tabs, damit Tabs und Logo sichtbar bleiben.
 	const int x = m_rail->isVisible() ? m_rail->geometry().right() + 1 : 0;
 	const int w = qBound(220, m_treeWidth, qMax(220, m_center->width() - x - 120));
 	QTabBar* bar = m_tabs->tabBar();
@@ -7115,22 +7177,46 @@ void MainWindow::flyoutForScreenshot(bool unpinned, bool open)
 
 void MainWindow::openNews(bool ext)
 {
+	displayNews(ext, true);
+}
+
+void MainWindow::displayNews(bool ext, bool activate)
+{
 	const QString name = ext ? QStringLiteral("newsTabExt") : QStringLiteral("newsTab");
+	QTextBrowser* view = nullptr;
 	for (int i = 0; i < m_tabs->count(); ++i)
 		if (m_tabs->widget(i)->objectName() == name)
 		{
-			m_tabs->setCurrentIndex(i);
-			return;
+			view = qobject_cast<QTextBrowser*>(m_tabs->widget(i));
+			break;
 		}
-	auto* view = new QTextBrowser(m_tabs);
-	view->setObjectName(name);
-	view->setOpenExternalLinks(true);
-	view->setFrameShape(QFrame::NoFrame);
-	view->document()->setDocumentMargin(24);
+	// Ein späteres Abrufresultat darf keinen Tab öffnen oder den Fokus wechseln.
+	if (!view && !activate)
+		return;
+	const QString text = m_backend->legalText(ext ? QStringLiteral("releasenotes_ext") : QStringLiteral("releasenotes"));
+	if (ext && text.trimmed().isEmpty())
+		return;
+	const bool stale = ext && m_extNewsStale;
+	if (view && view->property("newsText").toString() == text && view->property("newsStale").toBool() == stale)
+	{
+		if (activate)
+			m_tabs->setCurrentWidget(view);
+		return;
+	}
+	if (!view)
+	{
+		view = new QTextBrowser(m_tabs);
+		view->setObjectName(name);
+		view->setOpenExternalLinks(true);
+		view->setFrameShape(QFrame::NoFrame);
+		view->document()->setDocumentMargin(24);
+	}
+	view->setProperty("newsText", text);
+	view->setProperty("newsStale", stale);
 	// Kopf mittig (Logo, Titel, Link auf GitHub), darunter die Releasenotes aus dem Markdown.
 	{
 		QTextDocument md;
-		md.setMarkdown(m_backend->legalText(ext ? QStringLiteral("releasenotes_ext") : QStringLiteral("releasenotes")));
+		md.setMarkdown(text);
 		QString body = md.toHtml();
 		const int open = body.indexOf(QStringLiteral("<body"));
 		const int start = open >= 0 ? body.indexOf(QLatin1Char('>'), open) + 1 : 0;
@@ -7141,10 +7227,28 @@ void MainWindow::openNews(bool ext)
 		const QString head = QStringLiteral("<p align=\"center\"><img src=\":/logo/remotejoe-128.png\" width=\"96\" height=\"96\"></p>"
 		                                    "<p align=\"center\" style=\"font-size: x-large; font-weight: 600;\">%1</p>%2<hr>")
 		                       .arg(T(m_backend, ext ? "news.heading.ext" : "news.heading").toHtmlEscaped(), link);
-		view->setHtml(head + body);
+		const QString notice = stale ? QStringLiteral("<p><b>%1</b></p>").arg(T(m_backend, "news.stale").toHtmlEscaped()) : QString();
+		view->setHtml(head + notice + body);
 	}
-	const int i = m_tabs->addTab(view, faIcon(QStringLiteral("r-lightbulb")), T(m_backend, ext ? "news.title.ext" : "news.title"));
-	m_tabs->setCurrentIndex(i);
+	if (m_tabs->indexOf(view) < 0)
+		m_tabs->addTab(view, faIcon(QStringLiteral("r-lightbulb")), T(m_backend, ext ? "news.title.ext" : "news.title"));
+	if (activate)
+		m_tabs->setCurrentWidget(view);
+	if (ext && m_tabs->currentWidget() == view)
+		markExtNewsSeen();
+}
+
+void MainWindow::markExtNewsSeen()
+{
+	auto* view = m_tabs->currentWidget();
+	if (!view || view->objectName() != QLatin1String("newsTabExt") || m_sessionProtected)
+		return;
+	// Ein inzwischen eingetroffener neuer Stand ist noch nicht angezeigt.
+	const auto prefs = parseObject(m_backend->uiPrefsJson());
+	const QString head = prefs.value(QStringLiteral("ext_notes_head")).toString();
+	if (!head.isEmpty() && head != prefs.value(QStringLiteral("ext_notes_seen")).toString() &&
+	    view->property("newsText").toString() == m_backend->legalText(QStringLiteral("releasenotes_ext")))
+		m_backend->setAppearance(QString::fromUtf8(QJsonDocument(QJsonObject{ { QStringLiteral("ext_notes_seen"), head } }).toJson(QJsonDocument::Compact)));
 }
 
 void MainWindow::showNewsIfNew()
@@ -7167,7 +7271,6 @@ void MainWindow::showExtNewsIfNew()
 	const QString head = a.value(QStringLiteral("ext_notes_head")).toString();
 	if (head.isEmpty() || head == a.value(QStringLiteral("ext_notes_seen")).toString())
 		return;
-	m_backend->setAppearance(QString::fromUtf8(QJsonDocument(QJsonObject{ { QStringLiteral("ext_notes_seen"), head } }).toJson(QJsonDocument::Compact)));
 	openNews(true);
 }
 

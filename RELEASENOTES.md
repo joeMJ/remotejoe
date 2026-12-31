@@ -1,3 +1,29 @@
+## 0.1.95 – Warnung bei Tastenfolgen, Empfehlung für VNC und Korrekturen an der Oberfläche
+
+**Wichtig für das Update**
+
+- remotejoe benötigt eine Bildschirmauflösung von mindestens 1280 × 720 Pixeln (720p).
+- Das Format der Schlüsseldatenbank bleibt gegenüber 0.1.93 und 0.1.94 gleich. Kommen Sie von 0.1.92 oder älter, beachten Sie die Hinweise zu 0.1.93.
+
+**Änderungen**
+
+- **Feature** – Bei RDP-, SSH- und VNC-Zielen warnt remotejoe jetzt direkt unter „Tastenfolge nach dem Verbinden senden“: Ist das Ziel bereits entsperrt, kann die Tastenfolge im falschen Fenster oder Eingabefeld landen und ein Kennwort im Klartext sichtbar machen. Der Hinweis erscheint auch, wenn die Option ausgeschaltet ist. Am Senden der Tastenfolge ändert sich nichts. (#158)
+- **Feature** – Bei VNC-Zielen steht unter „Farbtiefe“ eine Empfehlung für Verbindungen zu macOS: „ZRLE“ und „Mittel (16 Bit)“. Ihre Einstellungen bleiben unverändert. (#158)
+- **Korrektur** – In einem schmalen Fenster passt sich die Seite „Verbindung“ eines VNC-Ziels an die Breite an. Bisher mussten Sie dort seitlich scrollen. (#158)
+- **Korrektur** – Die Übersicht eines Ziels ist nach dem Sperren und Entsperren wieder da, am bisherigen Platz. Bisher fehlte der Tab. (#113)
+- **Korrektur** – Bei der Rückfrage zum Host key ist die Überschrift nur noch dann farbig hervorgehoben, wenn sich der Host key geändert hat. Bisher konnte sie nach einem Tabwechsel auch bei einem unbekannten Host key wie eine Warnung aussehen. (#108)
+- **Korrektur** – Unter Einstellungen → Sicherheit → „Host keys, Zertifikate“ stehen die Hinweise „Noch nichts angenommen.“ und „Die Schlüsseldatenbank ist gesperrt.“ wieder über dem Suchfeld. (#110)
+- **Korrektur** – „Tab als eigenes Fenster“ ist nur noch bei Sitzungen wählbar. Bei anderen Tabs, zum Beispiel Übersicht oder Einstellungen, blieb der Befehl bisher ohne Wirkung. (#132)
+- **Korrektur** – Beim Ziehen im Baum erscheint die Ablagelinie nur noch dort, wo Sie den Eintrag ablegen können. Bisher war sie auch am Eintrag „Makros“ zu sehen, obwohl das Ablegen dort nichts bewirkte. (#133)
+- **Korrektur** – Das Programm wurde bereinigt, nicht verwendete Bestandteile wurden entfernt. (#89)
+
+**Bekannte Einschränkungen**
+
+- Unter Windows öffnet remotejoe eine ICA-Datei nach dem Download gelegentlich nicht automatisch. Das wurde insbesondere beim direkten Aufruf einer Download-Adresse beobachtet. (#101)
+- Lehnen Sie unter Windows das Zertifikat einer Webseite ab, bleibt der Tab leer, und in der Meldung der Statusleiste fehlt der Rechnername. „Neu laden“ fragt wie vorgesehen erneut. (#153)
+- Unter Linux kann `install.sh` fälschlich melden, dass die Bibliothek `libQt6PrintSupport.so.6` fehlt. Ist das Paket `libqt6printsupport6` bereits installiert, starten Sie das Skript erneut.
+- Bietet ein SSH-Gerät neben dem bekannten Host key einen Host key anderer Art an, meldet remotejoe unter Umständen einen geänderten Host key. Vergleichen Sie den Fingerabdruck auch dann mit dem Gerät, bevor Sie ihn annehmen.
+
 ## 0.1.94 – Geschützte Installationen, zuverlässigere Web-Anmeldung und besser sichtbare Häkchen
 
 **Wichtig für das Update**

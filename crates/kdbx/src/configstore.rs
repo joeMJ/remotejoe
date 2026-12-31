@@ -1,4 +1,4 @@
-//! Konfigablage: eine eigene KDBX je Ordner mit Konfigurationsständen von Geräten (von Erweiterungen gefüllt).
+//! Configuration Backup: eine eigene KDBX je Ordner mit Konfigurationsständen von Geräten (von Erweiterungen gefüllt).
 //!
 //! Je Gerät ein Eintrag (Kennung = Ziel-ID im Index) in der Gruppe „Switches“ bzw. „Controller“; jeder Stand ist ein
 //! Anhang `JJJJ-MM-TT_hh-mm-ss.txt`, sein Anlass ein Zusatzfeld `Anlass JJJJ-MM-TT_hh-mm-ss`. Bleibt die
@@ -134,26 +134,39 @@ impl ConfigStore {
     /// gesetzt und `false` zurückgegeben. Danach höchstens `keep` Stände.
     #[allow(clippy::too_many_arguments)]
     pub fn add(&mut self, device: Uuid, group: &str, title: &str, url: &str, series: &str, stamp: &str, reason: &str, text: &str, keep: usize) -> bool {
+        self.add_with_refresh(device, group, title, url, series, stamp, reason, text, keep, None)
+    }
+
+    /// Nur wenn der jüngste Inhalt noch dem verglichenen Original entspricht, darf der
+    /// Aufrufer ihn ohne neuen Historieneintrag aktualisieren. Sonst normal archivieren.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_refresh(&mut self, device: Uuid, group: &str, title: &str, url: &str, series: &str, stamp: &str, reason: &str, text: &str, keep: usize, expected: Option<&str>) -> bool {
         let id = EntryId::from_uuid(device);
-        let newest = self.stands(device).first().and_then(|s| self.text(device, &s.name));
-        let changed = newest.is_none_or(|n| normalized(&n) != normalized(text));
+        let old = self.stands(device);
+        let newest = old.first().and_then(|s| self.text(device, &s.name));
+        let refresh = expected.is_some() && expected == newest.as_deref();
+        let changed = !refresh && newest.is_none_or(|n| normalized(&n) != normalized(text));
         if self.db.entry(id).is_none() {
             let gid = self.group(group);
             let mut g = self.db.group_mut(gid).expect("Gruppe vorhanden");
             let _ = g.add_entry_with_id(id);
         }
-        let old: Vec<String> = self.stands(device).into_iter().map(|s| s.name).collect();
         let mut e = self.db.entry_mut(id).expect("Eintrag vorhanden");
         e.set_unprotected(fields::TITLE, title);
         e.set_unprotected(fields::URL, url);
         e.set_unprotected(fields::NOTES, series);
         e.set_unprotected(CHECKED, stamp.replacen('_', " ", 1));
-        if changed {
+        if refresh {
+            // Der Name und der Anlass gehören zum bestehenden Stand. Nur der Inhalt
+            // und „Zuletzt geprüft“ folgen der jüngsten vollständigen Ausgabe.
+            e.add_attachment(old[0].name.clone(), Value::protected(text.as_bytes().to_vec()));
+        } else if changed {
             let name = format!("{stamp}{SUFFIX}");
             e.add_attachment(name, Value::protected(text.as_bytes().to_vec()));
             e.set_unprotected(format!("{REASON}{stamp}"), reason);
             // Älteste über `keep` hinaus entfernen (`old` ist neueste zuerst, ohne den neuen).
-            for n in old.iter().skip(keep.saturating_sub(1)) {
+            for stand in old.iter().skip(keep.saturating_sub(1)) {
+                let n = &stand.name;
                 e.remove_attachment_by_name(n);
                 e.fields.remove(&format!("{REASON}{}", n.trim_end_matches(SUFFIX)));
             }

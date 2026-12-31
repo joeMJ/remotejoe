@@ -92,6 +92,7 @@ TrustPage::TrustPage(Text text, Edit edit, QWidget* parent)
 	m_state = new QLabel(this);
 	m_state->setObjectName(QStringLiteral("trustState"));
 	m_state->setWordWrap(true);
+	v->addWidget(m_state);
 	auto* find = new QHBoxLayout;
 	m_search = new QLineEdit(this);
 	m_search->setObjectName(QStringLiteral("trustSearch"));
@@ -104,7 +105,9 @@ TrustPage::TrustPage(Text text, Edit edit, QWidget* parent)
 	find->addWidget(m_count);
 	v->addLayout(find);
 	// Unter dem Suchfeld: Erscheint der Hinweis, bleibt das Suchfeld an seiner Stelle.
-	v->addWidget(m_state);
+	m_noMatch = new QLabel(m_text("trust.nomatch"), this);
+	m_noMatch->setWordWrap(true);
+	v->addWidget(m_noMatch);
 	// Erst suchen, wenn das Tippen kurz ruht (die Liste kann lang sein).
 	m_wait.setSingleShot(true);
 	m_wait.setInterval(200);
@@ -226,9 +229,10 @@ void TrustPage::fill()
 			return m_order == Qt::AscendingOrder ? n < 0 : n > 0;
 		return order.compare(address(a), address(b)) < 0;
 	});
-	m_state->setText(!m_open ? m_text("trust.locked") : m_rows.isEmpty() ? m_text("trust.empty") : rows.isEmpty() ? m_text("trust.nomatch") : QString());
+	m_state->setText(!m_open ? m_text("trust.locked") : m_rows.isEmpty() ? m_text("trust.empty") : QString());
+	m_noMatch->setVisible(m_open && !m_rows.isEmpty() && rows.isEmpty());
 	m_state->setVisible(!m_state->text().isEmpty());
-	m_search->setEnabled(!m_rows.isEmpty());
+	m_search->setEnabled(m_open && !m_rows.isEmpty());
 	m_count->setText(m_rows.isEmpty() ? QString() : words.isEmpty() ? (m_rows.size() == 1 ? m_text("trust.count.one") : m_text("trust.count").arg(m_rows.size())) : m_text("trust.count.of").arg(rows.size()).arg(m_rows.size()));
 	const int at = m_table->verticalScrollBar()->value(), had = m_table->rowCount();
 	m_view = rows;

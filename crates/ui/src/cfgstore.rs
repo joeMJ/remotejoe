@@ -87,7 +87,10 @@ impl CfgStores {
             "cfgstore_add" => {
                 let d = device()?;
                 let s = |k: &str| a[k].as_str().unwrap_or_default();
-                let changed = store.add(d, s("group"), s("title"), s("url"), s("series"), s("stamp"), s("reason"), s("text"), a["keep"].as_u64().unwrap_or(5) as usize);
+                let changed = store.add_with_refresh(
+                    d, s("group"), s("title"), s("url"), s("series"), s("stamp"), s("reason"), s("text"),
+                    a["keep"].as_u64().unwrap_or(5) as usize, a["refresh_latest"].as_str(),
+                );
                 Ok(json!({ "changed": changed, "stands": store.stands(d).len() }))
             }
             "cfgstore_save" => store.save().map(|size| json!({ "size": size })).map_err(|e| e.to_string()),
@@ -104,8 +107,8 @@ impl CfgStores {
 }
 
 impl App {
-    /// Eintrag „Configuration Backup“ der Haupt-KDBX (in der Gruppe `remotejoe`) und ob er noch den alten Titel
-    /// „Konfigsicherung“ trägt. Ohne Bindung muss genau ein Kandidat vorliegen.
+    /// Eintrag „Configuration Backup“ der Haupt-KDBX (in der Gruppe `remotejoe`) und ob er noch den Titel
+    /// aus Version 0.1.91 trägt. Ohne Bindung muss genau ein Kandidat vorliegen.
     fn cfgstore_entry(&self) -> Option<(Uuid, bool)> {
         let v = self.vault.as_ref()?;
         let own: Vec<_> = v.entries().into_iter().filter(|e| e.group_path.first().map(String::as_str) == Some(rj_kdbx::GROUP_NAME)).collect();
@@ -135,7 +138,7 @@ impl App {
         Some(self.vault.as_ref()?.credential(uuid)?.data.password)
     }
 
-    /// Eintrag mit dem alten Titel „Konfigsicherung“ auf „Configuration Backup“ umstellen (Kennwort und Benutzer
+    /// Eintrag mit dem alten Titel auf „Configuration Backup“ umstellen (Kennwort und Benutzer
     /// bleiben; die Notiz nur, wenn sie noch die vorgegebene ist). Geschieht vor jedem Speichern der Haupt-KDBX, die
     /// Änderung steht also mit dem nächsten Speichern in der Datei. `true`, wenn umgestellt wurde.
     pub(crate) fn cfgstore_rename_old_entry(&mut self) -> bool {
@@ -274,7 +277,7 @@ mod tests {
         assert_eq!(std::fs::read(old).unwrap(), before);
     }
 
-    /// Schlüsseldatenbank mit dem Eintrag, wie ihn remotejoe bis 0.1.91 angelegt hat („Konfigsicherung“): Der Eintrag
+    /// Schlüsseldatenbank mit dem Eintrag, wie ihn remotejoe bis 0.1.91 angelegt hat: Der Eintrag
     /// wird weiter gefunden, eine damit geschriebene Ablage bleibt lesbar, und beim nächsten Speichern heißt er
     /// „Configuration Backup“ – auch nach dem Wiederöffnen der Datei, ohne dass ein zweiter Eintrag entsteht.
     #[test]

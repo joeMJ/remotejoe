@@ -1,5 +1,5 @@
 //! Dienst für Befehlszeilen-Sitzungen, SNMP und externe Programme mit den Zugangsdaten des Kerns. Erweiterungen
-//! bekommen Zugangsscheine (Nummern); die Zugangsdaten bleiben hier und werden beim Sperren verworfen.
+//! bekommen Tickets (Nummern); die Zugangsdaten bleiben hier und werden beim Sperren verworfen.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,7 +57,7 @@ pub struct CliService {
     next: AtomicU64,
     /// Gestartete externe Programme (Prozessnummer → Kind), zum Beenden und für den Zustand.
     children: Mutex<HashMap<u32, std::process::Child>>,
-    /// Abbruch je laufendem Schein (siehe [`CliService::abort`]).
+    /// Abbruch je laufendem Ticket (siehe [`CliService::abort`]).
     aborts: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
 }
 
@@ -72,12 +72,12 @@ impl CliService {
         CliTicket(id)
     }
 
-    /// Schein für SSH/Telnet mit aufgelösten Zugangsdaten (`cred`: Eintrag in der Schlüsseldatenbank).
+    /// Ticket für SSH/Telnet mit aufgelösten Zugangsdaten (`cred`: Eintrag in der Schlüsseldatenbank).
     pub fn issue(&self, spec: JobSpec, known: KnownHosts, cred: Option<uuid::Uuid>) -> CliTicket {
         self.put(Ticket::Cli { spec, known, cred, einmal: crate::hostkeys::zugestimmt() })
     }
 
-    /// Schein für eine offene Verbindung (der Aufrufer holt sie mit [`take_open`](Self::take_open) zurück).
+    /// Ticket für eine offene Verbindung (der Aufrufer holt sie mit [`take_open`](Self::take_open) zurück).
     pub fn issue_open(&self, open: OpenSsh) -> CliTicket {
         self.put(Ticket::Open { open })
     }
@@ -86,17 +86,17 @@ impl CliService {
         self.put(Ticket::Snmp { device, lenient: false })
     }
 
-    /// SNMP-Schein mit Option „Höchstgröße der Gegenstelle begrenzen“.
+    /// SNMP-Ticket mit Option „Höchstgröße der Gegenstelle begrenzen“.
     pub fn issue_snmp_with(&self, device: rj_snmp::Device, lenient: bool) -> CliTicket {
         self.put(Ticket::Snmp { device, lenient })
     }
 
-    /// Schein für HTTPS-Anfragen (Zugangsdaten bleiben im Kern).
+    /// Ticket für HTTPS-Anfragen (Zugangsdaten bleiben im Kern).
     pub fn issue_http(&self, spec: crate::https_ticket::HttpSpec) -> CliTicket {
         self.put(Ticket::Http { spec: Arc::new(spec) })
     }
 
-    /// HTTPS-Anfrage über einen Schein (siehe [`crate::https_ticket::request`]); mehrere Anfragen dürfen gleichzeitig
+    /// HTTPS-Anfrage über ein Ticket (siehe [`crate::https_ticket::request`]); mehrere Anfragen dürfen gleichzeitig
     /// laufen.
     pub fn http(&self, t: CliTicket, a: &Value) -> Result<Value, String> {
         let spec = match lock(&self.tickets).get(&t.0) {
@@ -114,7 +114,7 @@ impl CliService {
         }
     }
 
-    /// Laufenden Dialog über diesen Schein abbrechen.
+    /// Laufenden Dialog über dieses Ticket abbrechen.
     pub fn abort(&self, t: CliTicket) {
         if let Some(f) = lock(&self.aborts).get(&t.0) {
             f.store(true, Ordering::SeqCst);
@@ -135,7 +135,7 @@ impl CliService {
         lock(&self.tickets).remove(&t.0);
     }
 
-    /// Beim Sperren: alle Scheine verwerfen.
+    /// Beim Sperren: alle Tickets verwerfen.
     pub fn clear(&self) {
         for flag in lock(&self.aborts).values() {
             flag.store(true, Ordering::SeqCst);
@@ -143,7 +143,7 @@ impl CliService {
         lock(&self.tickets).clear();
     }
 
-    /// Adresse und Port hinter einem Schein (ohne Zugangsdaten).
+    /// Adresse und Port hinter einem Ticket (ohne Zugangsdaten).
     pub fn info(&self, t: CliTicket) -> Value {
         match lock(&self.tickets).get(&t.0) {
             Some(Ticket::Cli { spec, cred, .. }) => json!({ "host": spec.host, "port": spec.port, "user": spec.credentials.username, "legacy": spec.legacy, "cred_id": cred }),
@@ -259,8 +259,8 @@ impl CliService {
                 }
                 (r, Some(Ticket::Open { open }))
             }
-            Ticket::Snmp { device, lenient } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Snmp { device, lenient })),
-            Ticket::Http { spec } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Http { spec })),
+            Ticket::Snmp { device, lenient } => (Err("Kein CLI-Ticket".into()), Some(Ticket::Snmp { device, lenient })),
+            Ticket::Http { spec } => (Err("Kein CLI-Ticket".into()), Some(Ticket::Http { spec })),
             Ticket::Busy => (Err("Ticket ist gerade in Benutzung".into()), None),
         };
         let mut tab = lock(&self.tickets);
@@ -318,8 +318,8 @@ impl CliService {
                 let r = if protocol.eq_ignore_ascii_case("sftp") { sftp_on(&open.rt, &open.conn) } else { Err("Offene Verbindung: nur sftp".into()) };
                 (r, Some(Ticket::Open { open }))
             }
-            Ticket::Snmp { device, lenient } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Snmp { device, lenient })),
-            Ticket::Http { spec } => (Err("Kein Befehlszeilen-Schein".into()), Some(Ticket::Http { spec })),
+            Ticket::Snmp { device, lenient } => (Err("Kein CLI-Ticket".into()), Some(Ticket::Snmp { device, lenient })),
+            Ticket::Http { spec } => (Err("Kein CLI-Ticket".into()), Some(Ticket::Http { spec })),
             Ticket::Busy => (Err("Ticket ist gerade in Benutzung".into()), None),
         };
         let mut tab = lock(&self.tickets);
@@ -330,7 +330,7 @@ impl CliService {
     }
 
     /// `secret_ticket` der Schritte durch das Kennwort des genannten Tickets ersetzen (als geheime Antwort, die
-    /// nie ins Protokoll gelangt). Unbekannter Schein = Fehler, damit kein Befehl ohne Antwort hängen bleibt.
+    /// nie ins Protokoll gelangt). Unbekanntes Ticket = Fehler, damit kein Befehl ohne Antwort hängen bleibt.
     fn resolve_secrets(&self, steps: &[DialogStep]) -> Result<Vec<DialogStep>, String> {
         let tab = lock(&self.tickets);
         steps
@@ -348,7 +348,7 @@ impl CliService {
             .collect()
     }
 
-    /// SNMP-Werte über den Schein eines Geräts.
+    /// SNMP-Werte über das Ticket eines Geräts.
     pub fn snmp_get(&self, t: CliTicket, host: &str, oids: &[String]) -> Result<Value, String> {
         let (d, lenient) = self.snmp_device(t, host)?;
         let mut cl = rj_snmp::Client::open_with(&d, lenient).map_err(|e| e.to_string())?;
@@ -368,11 +368,11 @@ impl CliService {
     fn snmp_device(&self, t: CliTicket, host: &str) -> Result<(rj_snmp::Device, bool), String> {
         match lock(&self.tickets).get(&t.0) {
             Some(Ticket::Snmp { device, lenient }) => Ok((rj_snmp::Device { host: if host.is_empty() { device.host.clone() } else { host.to_string() }, ..device.clone() }, *lenient)),
-            _ => Err("Kein SNMP-Schein".into()),
+            _ => Err("Kein SNMP-Ticket".into()),
         }
     }
 
-    /// Externes Programm mit den Zugangsdaten eines Scheins: `{{user}}`/`{{password}}` in Argumenten, Umgebung und
+    /// Externes Programm mit den Zugangsdaten eines Tickets: `{{user}}`/`{{password}}` in Argumenten, Umgebung und
     /// der ersten Eingabezeile (`stdin`, danach geschlossen); Ausgabe und Fehlerausgabe gehen in die Datei `log`.
     /// Unter Windows ohne Konsolenfenster.
     pub fn run_external(&self, t: CliTicket, program: &str, args: &[String], env: &serde_json::Map<String, Value>, cwd: &str, log: &str, stdin: Option<&str>) -> Result<u32, String> {
@@ -575,7 +575,7 @@ fn snmp_json(values: Vec<(String, rj_snmp::Val)>) -> Value {
     Value::Object(out)
 }
 
-/// FTP/FTPS mit den Zugangsdaten eines Scheins. Unbekanntes oder geändertes Zertifikat: Fehler mit
+/// FTP/FTPS mit den Zugangsdaten eines Tickets. Unbekanntes oder geändertes Zertifikat: Fehler mit
 /// `{"certificate":{"host","fingerprint","old"}}` wie bei HTTPS, annehmbar über `https_accept_certificate`.
 fn ftp_op(spec: &JobSpec, trust: &rj_core::trust::TrustStore, scheme: rj_files::Scheme, op: &str, path: &str, depth: u32, remote: &str, local: &std::path::Path) -> Result<Value, String> {
     let key = format!("{}:{}", spec.host, spec.port);

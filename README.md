@@ -48,6 +48,12 @@ remotejoe bündelt alle Fernzugänge in einem schlanken, schnellen Programm:
 - [`THIRD_PARTY.md`](THIRD_PARTY.md) – verwendete Bibliotheken Dritter mit Lizenzen
 - [`SECURITY.md`](SECURITY.md) – Sicherheitslücken vertraulich melden
 
+## Hinweise
+
+remotejoe benötigt eine Bildschirmauflösung von mindestens **1280 × 720 Pixeln (720p)**.
+
+Der Quellcode von remotejoe wurde mit Unterstützung von künstlicher Intelligenz (KI) erstellt.
+
 > [!WARNING]
 > * **Keine Unterstützung zugesagt:** Pull Requests werden nicht bearbeitet, Feature-Wünsche nicht zugesagt. Fehler und Wünsche können als [Issue](https://github.com/joeMJ/remotejoe/issues) gemeldet werden – es kann aber dauern, bis ein Issue bearbeitet wird.
 > * **Keine Garantie, Haftung:** Das Programm wird unentgeltlich als Privatprojekt „wie besehen“ bereitgestellt. Es besteht kein Anspruch auf Verfügbarkeit, Fehlerfreiheit, Aktualisierungen oder Support. Für Schäden aus der Nutzung hafte ich nur bei Vorsatz, grober Fahrlässigkeit sowie bei Verletzung von Leben, Körper oder Gesundheit; im Übrigen nur nach den gesetzlichen Vorschriften.
@@ -348,7 +354,7 @@ Verbindungsereignisse, keine Kennwörter, Eingaben oder Inhalte der Zwischenabla
 12. **Einstellungen:** Alle Programmeinstellungen stehen gesammelt unter **Extras → Einstellungen**, aufgebaut
     wie die Einstellungen eines Ziels: links die Bereiche mit Kurzfassung (Sicherheit, Tastatur,
     Terminal, Darstellung, SNMP-Geräte), rechts der gewählte Bereich. Änderungen gelten sofort und werden
-    gespeichert. Die einzelnen Einträge im Menü Extras öffnen den Reiter gleich beim passenden Bereich.
+    gespeichert. Die einzelnen Einträge im Menü Extras öffnen den Tab gleich beim passenden Bereich.
     Unter **Sicherheit** stehen Sperre nach Leerlauf, Löschen kopierter Kennwörter und **Bei Schlüsselfehlern
     trotzdem fortfahren** (Vorgabe aus): Unbekannte oder geänderte Host-Schlüssel und Zertifikate – bei Sitzungen,
     Hintergrundabfragen, Proxmox und „Zugangsdaten prüfen“ – werden dann ohne Rückfrage angenommen, nur für

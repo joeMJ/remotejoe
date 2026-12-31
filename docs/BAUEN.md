@@ -155,7 +155,7 @@ Web-Ziele, PowerShell 7 (`pwsh`) für PowerShell-Remoting und Hyper-V.
 
 `.github/workflows/windows.yml` führt dieselben Schritte auf einem Windows-Rechner von GitHub
 aus (Qt über `install-qt-action`, vcpkg mit Zwischenspeicher). Der Lauf startet **nur von
-Hand** (Reiter „Actions“ → „Windows (von Hand)“ → „Run workflow“), nie bei einem Push.
+Hand** (Tab „Actions“ → „Windows (von Hand)“ → „Run workflow“), nie bei einem Push.
 
 ### Bekannte Stolpersteine
 

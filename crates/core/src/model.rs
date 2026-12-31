@@ -761,7 +761,7 @@ impl SerialOptions {
     }
 }
 
-/// Protokoll eines Dateitransfer-Ziels (Reiter Allgemein, Feld „Protokoll“).
+/// Protokoll eines Dateitransfer-Ziels (Tab Allgemein, Feld „Protokoll“).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FilesScheme {

@@ -2,7 +2,7 @@
 
 #include <QtCore/QHash>
 
-// Extras → Einstellungen: ein Reiter im Kartenstil wie die Einstellungen eines Ziels. Kopfkarte, links die
+// Extras → Einstellungen: ein Tab im Kartenstil wie die Einstellungen eines Ziels. Kopfkarte, links die
 // Bereiche (Sperre und Zwischenablage, Tastatur, Terminal, Darstellung, SNMP-Geräte), rechts die Karte des
 // gewählten Bereichs. Alle Änderungen gelten sofort und werden gespeichert; es gibt nichts zu speichern oder
 // zu verwerfen.

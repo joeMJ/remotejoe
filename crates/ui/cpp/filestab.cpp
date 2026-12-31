@@ -558,7 +558,7 @@ FilesTab::FilesTab(RjBackend* backend, quint64 card, const QString& key, const Q
 	connect(m_localSplit, &QSplitter::splitterMoved, this, [this] { m_remoteSplit->setSizes(m_localSplit->sizes()); });
 	connect(m_remoteSplit, &QSplitter::splitterMoved, this, [this] { m_localSplit->setSizes(m_remoteSplit->sizes()); });
 
-	// Protokoll mit Reitern „Protokoll“ und „Nur Fehler“ (beide zeigen dieselbe Ansicht, gefiltert).
+	// Protokoll mit Tabs „Protokoll“ und „Nur Fehler“ (beide zeigen dieselbe Ansicht, gefiltert).
 	auto* logBox = new QWidget(this);
 	{
 		auto* v = new QVBoxLayout(logBox);

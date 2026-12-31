@@ -178,7 +178,7 @@ public:
 	QStandardItemModel* model() const override { return m_model; }
 	ActionBar* bar() const { return m_bar; }
 	void reloadTree() override;
-	void addToolTab(ToolTab* t, const QString& title);
+	void addToolTab(ToolTab* t, const QString& title, int position = -1, bool activate = true);
 	void closeToolTab(ToolTab* t);
 	QString edit(const QJsonObject& cmd) override;
 	QString currentId() const override;
@@ -324,7 +324,7 @@ private:
 	void rebuildTabs();
 	QIcon sessionTabIcon(std::uint64_t session) const;
 	void refreshSessionTabIcons();
-	/// Symbol eines Ziels wie im Baum (für den Reiter der Übersicht); leer, wenn das Ziel nicht im Baum steht.
+	/// Symbol eines Ziels wie im Baum (für den Tab der Übersicht); leer, wenn das Ziel nicht im Baum steht.
 	QIcon overviewTabIcon(const QString& id) const;
 	QWidget* buildTabContent(const QJsonObject& tab);
 	/// Alle markierten Ziele verbinden (bei nur einem: das aktuelle).
@@ -406,7 +406,18 @@ private:
 	bool m_treeLoaded = false;
 	/// Noch nie entsperrt: beim ersten Entsperren gilt der Startzustand des Baums.
 	bool m_firstUnlock = true;
+	bool m_extNewsStale = false;
+	void displayNews(bool ext, bool activate);
+	void markExtNewsSeen();
 	QString m_lastUnlockedPath;
+	struct LockedOverview
+	{
+		QString id;
+		int position = -1;
+		bool active = false;
+	};
+	LockedOverview m_lockedOverview;
+	void showOverview(const QJsonObject& subject, const QIcon& icon, int position, bool activate);
 	// Vom erfolgreichen Sperren bis zum bestätigten Entsperrereignis.
 	bool m_sessionProtected = false;
 	/// Aufklappen durch das Programm (Wiederherstellen, Suche): dabei keine Gäste laden.

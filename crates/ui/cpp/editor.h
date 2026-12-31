@@ -448,7 +448,7 @@ class LoginTab : public ToolTab
 public:
 	LoginTab(RjBackend* backend, const QString& id, const QString& folder, QWidget* parent = nullptr);
 	QString loginId() const { return m_id; }
-	/// Im Baum umbenannt: Namensfeld, Kopfkarte und Reiter nachziehen, andere Eingaben bleiben.
+	/// Im Baum umbenannt: Namensfeld, Kopfkarte und Tab nachziehen, andere Eingaben bleiben.
 	void setName(const QString& name);
 	/// Symbol der Kopfkarte (wie im Baum).
 	void setIcon(const QIcon& icon);

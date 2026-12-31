@@ -3,7 +3,7 @@
 //! Der Kern kennt keine Hersteller und keine Fachfunktionen der Erweiterungen. Er stellt einer Erweiterung einen [`Host`] zur Verfügung
 //! (Index, Einstellungen, Inventar, Texte, Datenordner, Bearbeitungsbefehle) und einen nebenläufig nutzbaren
 //! [`HostShared`] (Ereignisse, Aufträge, Befehlszeilen-Sitzungen zu Geräten mit den Zugangsdaten des Kerns, SNMP).
-//! Die Erweiterung sieht nie Kennwörter: Sie löst im Kern einen Zugangsschein (`cli_ticket`) für ein Ziel, und der
+//! Die Erweiterung sieht nie Kennwörter: Sie erhält vom Kern ein Ticket (`cli_ticket`) für ein Ziel, und der
 //! Kern baut damit die Verbindung auf.
 //!
 //! Alle Operationen sind JSON rein, JSON raus, damit dieselbe Schnittstelle später über eine C-Schnittstelle zu
@@ -247,7 +247,7 @@ impl DialogStep {
     }
 }
 
-/// Zugangsschein für Befehlszeilen-Sitzungen: der Kern hat die Zugangsdaten eines Ziels aufgelöst und verwahrt sie
+/// Ticket für Befehlszeilen-Sitzungen: der Kern hat die Zugangsdaten eines Ziels aufgelöst und verwahrt sie
 /// unter dieser Nummer bis zum Sperren; die Erweiterung reicht nur die Nummer weiter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CliTicket(pub u64);
@@ -270,7 +270,7 @@ pub struct CliOptions {
     pub switch_cli: bool,
     /// Offene Verbindung des Kerns vorher neu aufbauen (Geräte, die nach einem Befehl den Kanal schließen).
     pub fresh: bool,
-    /// Andere Adresse als die im Schein (gleiche Zugangsdaten), z. B. APs eines Controllers oder eine Suche im Netz.
+    /// Andere Adresse als die im Ticket (gleiche Zugangsdaten), z. B. APs eines Controllers oder eine Suche im Netz.
     pub host: Option<String>,
     /// Nur Telnet (Port 23), kein SSH.
     pub telnet_only: bool,
@@ -475,11 +475,11 @@ pub trait HostExt {
     fn services_ip(&mut self, key: &str) -> Option<String> {
         self.call_json("services_ip", json!({ "key": key })).ok().and_then(|v| v.as_str().map(str::to_string))
     }
-    /// Zugangsschein für Befehlszeilen-Sitzungen zu einem Ziel (SSH mit den Zugangsdaten des Ziels bzw. Wegs).
+    /// Ticket für Befehlszeilen-Sitzungen zu einem Ziel (SSH mit den Zugangsdaten des Ziels bzw. Wegs).
     fn cli_ticket(&mut self, target: Uuid) -> Result<CliTicket, String> {
         self.call_json("cli_ticket", json!({ "target": target })).and_then(|v| v.get("ticket").and_then(Value::as_u64).map(CliTicket).ok_or_else(|| "Kein Ticket".to_string()))
     }
-    /// Zugangsschein mit den Zugangsdaten eines Ziels, aber für eine andere Adresse (z. B. AP des Controllers).
+    /// Ticket mit den Zugangsdaten eines Ziels, aber für eine andere Adresse (z. B. AP des Controllers).
     fn cli_ticket_at(&mut self, target: Uuid, host: &str, port: u16) -> Result<CliTicket, String> {
         self.call_json("cli_ticket", json!({ "target": target, "host": host, "port": port })).and_then(|v| v.get("ticket").and_then(Value::as_u64).map(CliTicket).ok_or_else(|| "Kein Ticket".to_string()))
     }
@@ -487,7 +487,7 @@ pub trait HostExt {
     fn light(&mut self, id: Uuid) -> Value {
         self.call_json("light", json!({ "id": id })).unwrap_or(Value::Null)
     }
-    /// Zugangsschein für eine Adresse mit einem Anmeldeobjekt (`login`) oder dem Anmeldeobjekt eines Ordners für einen
+    /// Ticket für eine Adresse mit einem Anmeldeobjekt (`login`) oder dem Anmeldeobjekt eines Ordners für einen
     /// Zugangsdaten-Slot (`folder` + `slot`).
     fn cli_ticket_for(&mut self, host: &str, port: u16, how: Value) -> Result<CliTicket, String> {
         let mut a = how;
@@ -545,18 +545,18 @@ pub trait HostExt {
     fn offer_allowed_host_keys(&mut self, source: &str, origin: &str, keys: &[rj_core::TrustEntry]) {
         let _ = self.call_json("offer_allowed_host_keys", json!({ "source": source, "origin": origin, "keys": keys }));
     }
-    /// Zugangsdaten eines Ziels bzw. Ordners für SNMP als Schein.
+    /// Zugangsdaten eines Ziels bzw. Ordners für SNMP als Ticket.
     fn snmp_ticket(&mut self, folder: Uuid) -> Result<CliTicket, String> {
         self.call_json("snmp_ticket", json!({ "folder": folder })).and_then(|v| v.get("ticket").and_then(Value::as_u64).map(CliTicket).ok_or_else(|| "Kein SNMP-Zugang".to_string()))
     }
-    /// SNMPv3-Schein aus einem Anmeldeobjekt (Benutzer, Kennwort zur Authentisierung, geschütztes Feld zur
+    /// SNMPv3-Ticket aus einem Anmeldeobjekt (Benutzer, Kennwort zur Authentisierung, geschütztes Feld zur
     /// Verschlüsselung) für eine Adresse; `auth`: `sha256` oder `sha1`, `priv`: `aes128` oder `none`; `lenient`:
     /// eine angegebene Höchstgröße der Gegenstelle über der eigenen Puffergröße begrenzen statt ablehnen. Ab 0.1.72.
     fn snmp_ticket_login(&mut self, login: Uuid, host: &str, auth: &str, privacy: &str, lenient: bool) -> Result<CliTicket, String> {
         self.call_json("snmp_ticket", json!({ "login": login, "host": host, "auth": auth, "priv": privacy, "lenient": lenient }))
             .and_then(|v| v.get("ticket").and_then(Value::as_u64).map(CliTicket).ok_or_else(|| "Kein SNMP-Zugang".to_string()))
     }
-    /// Konfigablage eines Ordners: Stand (`path`, `exists`, `needs_entry`).
+    /// Configuration Backup eines Ordners: Stand (`path`, `exists`, `needs_entry`).
     fn cfgstore_state(&mut self, folder: Uuid, name: &str) -> Result<Value, String> {
         self.call_json("cfgstore_state", json!({ "folder": folder, "name": name }))
     }
@@ -564,7 +564,7 @@ pub trait HostExt {
     fn cfgstore_ensure_entry(&mut self) -> Result<(), String> {
         self.call_json("cfgstore_ensure_entry", Value::Null).map(|_| ())
     }
-    /// Konfigablage öffnen (`create`: auch anlegen); Griff für die nebenläufigen Operationen, `None` = keine Datei.
+    /// Configuration Backup öffnen (`create`: auch anlegen); Griff für die nebenläufigen Operationen, `None` = keine Datei.
     fn cfgstore_open(&mut self, folder: Uuid, name: &str, create: bool) -> Result<Option<u64>, String> {
         self.call_json("cfgstore_open", json!({ "folder": folder, "name": name, "create": create })).map(|v| v["handle"].as_u64())
     }
@@ -693,7 +693,7 @@ pub trait HostSharedExt {
     fn job_label(&self, id: u64, label: &str) {
         let _ = self.call_json("job_label", json!({ "id": id, "label": label }));
     }
-    /// Laufenden Dialog über diesen Schein abbrechen (die Verbindung wird getrennt, `cli_run` kehrt mit einem Fehler
+    /// Laufenden Dialog über dieses Ticket abbrechen (die Verbindung wird getrennt, `cli_run` kehrt mit einem Fehler
     /// zurück). Ohne Wirkung, wenn gerade nichts läuft; ältere Kerne kennen den Aufruf nicht. Ab 0.1.88.
     fn cli_abort(&self, ticket: CliTicket) {
         let _ = self.call_json("cli_abort", json!({ "ticket": ticket.0 }));
@@ -701,7 +701,7 @@ pub trait HostSharedExt {
     fn job_cancelled(&self, id: u64) -> bool {
         self.call_json("job_cancelled", json!({ "id": id })).ok().and_then(|v| v.as_bool()).unwrap_or(false)
     }
-    /// Befehlszeilen-Sitzung mit einem Zugangsschein: je Aufruf eine Verbindung, die Befehle, dann trennen.
+    /// Befehlszeilen-Sitzung mit einem Ticket: je Aufruf eine Verbindung, die Befehle, dann trennen.
     fn cli_run(&self, ticket: CliTicket, cmds: &[&str], opts: &CliOptions) -> Result<CliOutput, String> {
         let steps: Vec<DialogStep> = cmds.iter().map(|c| DialogStep::cmd(c)).collect();
         self.cli_run_steps(ticket, &steps, opts)
@@ -730,15 +730,15 @@ pub trait HostSharedExt {
     fn file_list(&self, ticket: CliTicket, protocol: &str, path: &str, depth: u32) -> Result<Vec<Value>, String> {
         self.call_json("file_list", json!({ "ticket": ticket.0, "protocol": protocol, "path": path, "depth": depth })).map(|v| v.as_array().cloned().unwrap_or_default())
     }
-    /// Datei über einen Schein holen (`remote` auf dem Server nach `local`, wird überschrieben); Bytes. Ab 0.1.80.
+    /// Datei über ein Ticket holen (`remote` auf dem Server nach `local`, wird überschrieben); Bytes. Ab 0.1.80.
     fn file_get(&self, ticket: CliTicket, protocol: &str, remote: &str, local: &std::path::Path) -> Result<u64, String> {
         self.call_json("file_get", json!({ "ticket": ticket.0, "protocol": protocol, "remote": remote, "local": local })).map(|v| v["bytes"].as_u64().unwrap_or(0))
     }
-    /// Datei über einen Schein ablegen (`local` nach `remote` auf dem Server, wird überschrieben); Bytes. Ab 0.1.80.
+    /// Datei über ein Ticket ablegen (`local` nach `remote` auf dem Server, wird überschrieben); Bytes. Ab 0.1.80.
     fn file_put(&self, ticket: CliTicket, protocol: &str, local: &std::path::Path, remote: &str) -> Result<u64, String> {
         self.call_json("file_put", json!({ "ticket": ticket.0, "protocol": protocol, "local": local, "remote": remote })).map(|v| v["bytes"].as_u64().unwrap_or(0))
     }
-    /// Verzeichnis über einen Schein anlegen (eine Ebene, `path` auf dem Server). Ab 0.1.90.
+    /// Verzeichnis über ein Ticket anlegen (eine Ebene, `path` auf dem Server). Ab 0.1.90.
     fn file_mkdir(&self, ticket: CliTicket, protocol: &str, path: &str) -> Result<(), String> {
         self.call_json("file_mkdir", json!({ "ticket": ticket.0, "protocol": protocol, "path": path })).map(|_| ())
     }
@@ -748,19 +748,19 @@ pub trait HostSharedExt {
     fn ssh_host_keys(&self, host: &str, port: u16) -> Result<Vec<Value>, String> {
         self.call_json("ssh_host_keys", json!({ "host": host, "port": port })).map(|v| v.as_array().cloned().unwrap_or_default())
     }
-    /// Adresse und Port hinter einem Schein (ohne Zugangsdaten), z. B. für Protokolle.
+    /// Adresse und Port hinter einem Ticket (ohne Zugangsdaten), z. B. für Protokolle.
     fn cli_ticket_info(&self, ticket: CliTicket) -> Value {
         self.call_json("cli_ticket_info", json!({ "ticket": ticket.0 })).unwrap_or(Value::Null)
     }
-    /// SNMP: Werte lesen (`oids`) über den Schein eines Ordners.
+    /// SNMP: Werte lesen (`oids`) über das Ticket eines Ordners.
     fn snmp_get(&self, ticket: CliTicket, host: &str, oids: &[&str]) -> Result<Value, String> {
         self.call_json("snmp_get", json!({ "ticket": ticket.0, "host": host, "oids": oids }))
     }
-    /// SNMP: Teilbaum lesen (`prefix`, höchstens `max` Werte) über einen Schein. Ab 0.1.72.
+    /// SNMP: Teilbaum lesen (`prefix`, höchstens `max` Werte) über ein Ticket. Ab 0.1.72.
     fn snmp_walk(&self, ticket: CliTicket, host: &str, prefix: &str, max: usize) -> Result<Value, String> {
         self.call_json("snmp_walk", json!({ "ticket": ticket.0, "host": host, "prefix": prefix, "max": max }))
     }
-    /// Externes Programm mit den Zugangsdaten eines Scheins starten: `{{user}}`/`{{password}}` in Argumenten,
+    /// Externes Programm mit den Zugangsdaten eines Tickets starten: `{{user}}`/`{{password}}` in Argumenten,
     /// Umgebungsvariablen und der ersten Eingabezeile (`stdin`) werden vom Kern ersetzt. Liefert die Prozessnummer;
     /// Ausgabe und Fehlerausgabe landen in `log_path`.
     fn run_external(&self, ticket: CliTicket, program: &str, args: &[String], env: &Map<String, Value>, cwd: &str, log_path: &str, stdin: Option<&str>) -> Result<u32, String> {
@@ -776,7 +776,7 @@ pub trait HostSharedExt {
     fn text(&self, key: &str) -> String {
         self.call_json("text", json!({ "key": key })).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| key.to_string())
     }
-    /// Konfigablage: Stand ablegen (`changed`, `stands`), speichern (`size`), lesen, schließen.
+    /// Configuration Backup: Stand ablegen (`changed`, `stands`), speichern (`size`), lesen, schließen.
     fn cfgstore_add(&self, handle: u64, device: Uuid, group: &str, title: &str, url: &str, series: &str, stamp: &str, reason: &str, text: &str, keep: usize) -> Result<(bool, usize), String> {
         self.call_json("cfgstore_add", json!({ "handle": handle, "device": device, "group": group, "title": title, "url": url, "series": series, "stamp": stamp, "reason": reason, "text": text, "keep": keep }))
             .map(|v| (v["changed"].as_bool().unwrap_or(false), v["stands"].as_u64().unwrap_or(0) as usize))
@@ -1015,7 +1015,7 @@ pub trait Plugin: Sync + Send {
     fn ssh_inventory(&self, _shared: &Arc<dyn HostShared>, _ticket: CliTicket, _ip: Option<&str>) -> Option<Result<(Found, &'static str, Option<String>), String>> {
         None
     }
-    /// Inventar eines Switches über seine Befehlszeile (Sammelinventur): Zugangsschein des Ziels.
+    /// Inventar eines Switches über seine Befehlszeile (Sammelinventur): Ticket des Ziels.
     fn switch_inventory(&self, _shared: &Arc<dyn HostShared>, _ticket: CliTicket) -> Option<Result<Found, String>> {
         None
     }

@@ -1,5 +1,7 @@
 # remotejoe installieren
 
+Für remotejoe ist eine Bildschirmauflösung von mindestens 1280 × 720 Pixeln (720p) erforderlich. Bei einer VM gilt diese Mindestauflösung für den Desktop, auf dem remotejoe läuft.
+
 - [Linux (Ubuntu)](#installation-linux-ubuntu)
 - [Windows](#installation-windows) – mit [Zertifikat des Herausgebers](#zertifikat-des-herausgebers)
 - [macOS](#installation-macos) – Apple-Chip, nicht von Apple beglaubigt

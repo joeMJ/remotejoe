@@ -39,6 +39,7 @@ fn retry_while<T>(mut f: impl FnMut() -> io::Result<T>, transient: impl Fn(&io::
 #[derive(Debug)]
 pub struct WriteLock {
     file: File,
+    #[cfg(not(windows))]
     path: PathBuf,
 }
 
@@ -48,7 +49,11 @@ impl WriteLock {
         let path = lock_path(target);
         let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
         match file.try_lock() {
-            Ok(()) if Self::still_current(&file, &path) => Ok(WriteLock { file, path }),
+            Ok(()) if Self::still_current(&file, &path) => Ok(WriteLock {
+                file,
+                #[cfg(not(windows))]
+                path,
+            }),
             Ok(()) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 format!("Datei wird gerade von einem anderen Vorgang geschrieben: {}", target.display()),

@@ -1160,7 +1160,7 @@ QWidget* PropertiesTab::pageGeneral()
 }
 
 /// Dateitransfer: vier Unterreiter mit dem Wortlaut der Vorlage (Allgemein, Erweitert, Übertragungs-Einstellungen,
-/// Zeichensatz). Server und Port wandern aus der Seite in den Reiter „Allgemein“; Benutzer und Passwort sind das
+/// Zeichensatz). Server und Port wandern aus der Seite in den Tab „Allgemein“; Benutzer und Passwort sind das
 /// Anmeldeobjekt des Ziels.
 void PropertiesTab::buildFilesOptions(QFormLayout* f, QWidget* w)
 {
@@ -1390,6 +1390,22 @@ QWidget* PropertiesTab::pageConnection()
 			f->addRow(QString(), c);
 			m_opts.insert(QString::fromLatin1(key), c);
 		};
+		auto addHint = [&](const QString& icon, const char* key) {
+			auto* row = new QHBoxLayout;
+			auto* symbol = new QLabel(w);
+			const int size = qMax(18, w->fontMetrics().height());
+			symbol->setPixmap(faIcon(icon, QColor(0xaf, 0x91, 0x00)).pixmap(size, size));
+			row->addWidget(symbol, 0, Qt::AlignTop);
+			auto* message = new QLabel(rjText(m_backend, key), w);
+			message->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+			message->setWordWrap(true);
+			// Use heightForWidth instead of reserving the multi-line sizeHint on wide screens.
+			auto policy = message->sizePolicy();
+			policy.setVerticalPolicy(QSizePolicy::Ignored);
+			message->setSizePolicy(policy);
+			row->addWidget(message, 1);
+			f->addRow(row);
+		};
 		if (proto == QLatin1String("rdp") || proto == QLatin1String("hyperv"))
 		{
 			text("width", "edit.opt.width");
@@ -1431,16 +1447,18 @@ QWidget* PropertiesTab::pageConnection()
 			};
 			pick("encoding", "edit.opt.vnc.encoding", { "tight", "zrle", "hextile", "raw" }, "tight");
 			pick("color_depth", "edit.opt.vnc.color_depth", { "full", "medium", "low" }, "full");
+			addHint(QStringLiteral("circle-info"), "edit.opt.vnc.macos_hint");
 			pick("quality", "edit.opt.vnc.quality", { "lossless", "high", "medium", "low" }, "high");
 			pick("compression", "edit.opt.vnc.compression", { "low", "medium", "high" }, "low");
 			auto* vncHint = new QLabel(rjText(m_backend, "edit.opt.vnc.hint"), w);
 			vncHint->setObjectName(QStringLiteral("rjMuted"));
 			vncHint->setWordWrap(true);
-			f->addRow(QString(), vncHint);
+			f->addRow(vncHint);
 		}
 		// Tastenfolge nach dem Verbinden: RDP (nicht Hyper-V-Konsole), SSH und VNC.
 		if (proto == QLatin1String("rdp") || proto == QLatin1String("ssh") || proto == QLatin1String("vnc"))
 		{
+			f->setRowWrapPolicy(QFormLayout::WrapLongRows);
 			const QJsonObject ak = o.value(QStringLiteral("auto_keys")).toObject();
 			auto* head = new QLabel(rjText(m_backend, "edit.autokeys"), w);
 			head->setObjectName(QStringLiteral("heading"));
@@ -1449,6 +1467,7 @@ QWidget* PropertiesTab::pageConnection()
 			m_akEnabled->setChecked(ak.value(QStringLiteral("enabled")).toBool());
 			track(m_akEnabled, QStringLiteral("options"));
 			f->addRow(QString(), m_akEnabled);
+			addHint(QStringLiteral("triangle-exclamation"), "edit.autokeys.focus_warning");
 			m_akScript = new RjPlainTextEdit(ak.value(QStringLiteral("script")).toString(), w);
 			m_akScript->setPlaceholderText(rjText(m_backend, "edit.autokeys.placeholder"));
 			m_akScript->setTabChangesFocus(true);
@@ -1522,7 +1541,7 @@ QWidget* PropertiesTab::pageConnection()
 				mac->setWordWrap(true);
 				mac->setObjectName(QStringLiteral("rjMuted"));
 				mac->setTextInteractionFlags(Qt::TextSelectableByMouse);
-				f->addRow(QString(), mac);
+				f->addRow(mac);
 			}
 			// Zweites Kennwort (z. B. Anmeldung an der Sitzung nach dem RDP-Kennwort): im Skript {cred:Sitzung:password}.
 			{
@@ -1568,6 +1587,9 @@ QWidget* PropertiesTab::pageConnection()
 			m_akReconnect->addItem(rjText(m_backend, "edit.autokeys.reconnect.first_only"), QStringLiteral("first_only"));
 			m_akReconnect->addItem(rjText(m_backend, "edit.autokeys.reconnect.manual_only"), QStringLiteral("manual_only"));
 			m_akReconnect->setCurrentIndex(qMax(0, m_akReconnect->findData(ak.value(QStringLiteral("on_reconnect")).toString(QStringLiteral("always")))));
+			// The longest choice must not set the minimum width of the entire VNC page.
+			if (proto == QLatin1String("vnc"))
+				m_akReconnect->setMinimumWidth(qMin(m_akReconnect->minimumSizeHint().width(), m_akEnabled->sizeHint().width()));
 			track(m_akReconnect, QStringLiteral("options"));
 			f->addRow(rjText(m_backend, "edit.autokeys.reconnect"), m_akReconnect);
 			m_errors.insert(QStringLiteral("auto_keys"), errorLabel(w));
@@ -4489,6 +4511,9 @@ void SecurityBar::next()
 	setProperty("changed", changed);
 	style()->unpolish(this);
 	style()->polish(this);
+	// Die Warnfarbe hängt am Kind und wird bei wiederverwendeter Leiste separat zwischengespeichert.
+	m_title->style()->unpolish(m_title);
+	m_title->style()->polish(m_title);
 	m_title->setText((changed ? QStringLiteral("⚠ ") : QString()) + p.e.value(QStringLiteral("text")).toString());
 	const QString fp = info.value(QStringLiteral("fingerprint")).toString();
 	QString html;

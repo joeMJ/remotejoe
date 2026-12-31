@@ -57,11 +57,11 @@ pub fn notes_head(text: &str) -> String {
     text.lines().find_map(|l| l.strip_prefix("## ")).map(|h| h.trim().to_string()).unwrap_or_default()
 }
 
-fn notes_speichern(b: &[u8]) {
-    if let Some(d) = plugins_dir() {
-        let _ = std::fs::create_dir_all(&d);
-        let _ = rj_core::fsutil::atomic_write_with_backup(&d.join(NOTES_FILE), b);
+fn notes_speichern(d: &Path, b: &[u8]) -> Result<(), String> {
+    if b.iter().all(u8::is_ascii_whitespace) || std::str::from_utf8(b).is_err() {
+        return Err("Ungültiger Text".into());
     }
+    std::fs::create_dir_all(d).and_then(|_| rj_core::fsutil::atomic_write_with_backup(&d.join(NOTES_FILE), b)).map_err(|e| e.to_string())
 }
 
 /// Zuletzt aus der Quelle geladener Katalog (`<Datenordner>/plugins/katalog.json`), sonst leer.
@@ -539,6 +539,7 @@ impl App {
         let install_tx = self.install_tx.clone();
         let job = self.jobs.spawn_cancellable("Erweiterungen mit der Update-Quelle abgleichen".to_string(), move |job, cancel| {
             let mut maintenance = None;
+            let mut notes_ok = false;
             let r = (|| -> Result<(Vec<(String, Out)>, Vec<(String, String)>), String> {
                 let s = ablage::Sitzung::anmelden(&url, &kennwort, Some(&*cancel))?;
                 // Katalog: fehlt er in der Quelle oder scheitert er, bleibt der zuletzt geladene. Ebenso die Releasenotes
@@ -556,10 +557,13 @@ impl App {
                     katalog_bytes.as_ref().map_err(Clone::clone)?;
                 }
                 let k = katalog_bytes.and_then(|data| data.map(|b| Katalog::parse(&b)).transpose());
-                match lesen(NOTES_FILE) {
-                    Ok(Some(b)) => notes_speichern(&b),
-                    Ok(None) => {}
-                    Err(e) => eprintln!("remotejoe: Releasenotes der Erweiterungen nicht geladen: {e}"),
+                let notes = lesen(NOTES_FILE).and_then(|data| {
+                    let bytes = data.ok_or("Datei fehlt")?;
+                    notes_speichern(&plugins_dir().ok_or("Datenordner fehlt")?, &bytes)
+                });
+                notes_ok = notes.is_ok();
+                if let Err(e) = notes {
+                    eprintln!("remotejoe: Releasenotes der Erweiterungen nicht geladen: {e}");
                 }
                 match &k {
                     Ok(Some(k)) => katalog_speichern(k),
@@ -609,6 +613,10 @@ impl App {
                 // Pakete gehören zur geschützten Installation.
                 let _maintenance = maintenance;
                 app.plugin_jobs.clear();
+                // Ein Ergebnis je Abgleich, unabhängig von Anzahl und Erfolg der Pakete.
+                let mut events = vec![UiEvent::JobResult {
+                    job, kind: "plugin_notes".into(), target: String::new(), json: json!({"ok": notes_ok}).to_string(),
+                }];
                 if cancelled {
                     if let Ok((out, _)) = &r {
                         for (_, o) in out {
@@ -617,7 +625,7 @@ impl App {
                             }
                         }
                     }
-                    return Vec::new();
+                    return events;
                 }
                 let (out, bad) = match r {
                     Ok(x) => x,
@@ -627,7 +635,6 @@ impl App {
                         (vorab.into_iter().map(|id| (id, Out::Error(e.clone()))).collect(), Vec::new())
                     }
                 };
-                let mut events = Vec::new();
                 let all = bad.into_iter().map(|(id, e)| (id, Out::Error(e))).chain(out);
                 for (id, o) in all {
                     let json = result_json(&id, o);
@@ -810,6 +817,34 @@ mod tests {
         assert!(!check_at_start(true, false, Some("0.1.93")));
         assert!(!check_at_start(true, true, Some("0.1.92")));
         assert!(!check_at_start(false, true, None));
+    }
+
+    #[test]
+    fn signed_notes_replace_only_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NOTES_FILE);
+        let old = "## Alt";
+        let new = "## Neu";
+        notes_speichern(dir.path(), old.as_bytes()).unwrap();
+        let key = sign::generate().unwrap();
+        let sums = sign::sums_text(&[(NOTES_FILE.into(), sign::sha256_hex(new.as_bytes()))]);
+        let sig = sign::sign(&key, sums.as_bytes());
+        let base = ablage::test_server(vec![
+            ("/d/tok/files/?p=%2Ferweiterungen%2FSHA256SUMS.sig", Box::leak(sig.into_boxed_str())),
+            ("/d/tok/files/?p=%2Ferweiterungen%2FSHA256SUMS", Box::leak(sums.into_boxed_str())),
+            ("/d/tok/files/?p=%2Ferweiterungen%2FRELEASENOTES-ERWEITERUNGEN.md", new),
+        ]);
+        let load = |url: &str, public| -> Result<(), String> {
+            let session = ablage::test_sitzung(url);
+            let data = ablage::metadaten(&session, QUELLE_ERWEITERUNGEN, NOTES_FILE, &public, Limits::default(), None)?;
+            notes_speichern(dir.path(), &data.ok_or("Datei fehlt")?)
+        };
+        assert!(load(&base, sign::generate().unwrap().verifying_key()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        load(&base, key.verifying_key()).unwrap();
+        assert!(load(&ablage::test_server(vec![]), key.verifying_key()).is_err());
+        assert!(notes_speichern(dir.path(), b"").is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), new);
     }
 
     #[test]

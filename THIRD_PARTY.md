@@ -3,7 +3,9 @@
 Alle Rust-Abhängigkeiten (direkt und mittelbar, alle Plattformen und Merkmale) mit ihrer Lizenzangabe laut Paketbeschreibung.
 Bei Doppellizenzen (`A OR B`) wird die Apache-2.0-verträgliche Variante genutzt.
 Die vollständigen Lizenztexte stehen in `THIRD_PARTY_LICENSES.txt` (Rust-Pakete; im Windows-Paket zusätzlich die
-mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
+mitgelieferten C-Bibliotheken). Grundlage beider Dateien ist die Ausgabe von
+`tools/third-party.py`. Sie enthalten auch Bibliotheken, die nicht in `Cargo.lock` stehen, sondern nur in getrennt
+ausgelieferten Bestandteilen verwendet werden.
 
 | Paket | Version | Lizenz |
 |---|---|---|
@@ -253,6 +255,7 @@ mitgelieferten C-Bibliotheken). Beide Dateien erzeugt `tools/third-party.py`.
 | litemap | 0.8.3 | Unicode-3.0 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
 | log | 0.4.35 | MIT OR Apache-2.0 |
+| lzma-rust2 | 0.26.0 | Apache-2.0 |
 | mach2 | 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | markup5ever | 0.39.0 | MIT OR Apache-2.0 |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |

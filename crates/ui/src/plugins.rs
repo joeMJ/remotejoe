@@ -723,7 +723,7 @@ pub fn after_inventory(app: &mut App, id: Uuid) -> bool {
     changed
 }
 
-/// Inventar über eine offene SSH-Verbindung des Kerns: die Erweiterungen bekommen sie nacheinander (als Schein),
+/// Inventar über eine offene SSH-Verbindung des Kerns: die Erweiterungen bekommen sie nacheinander (als Ticket),
 /// die speziellste zuerst (Hersteller vor Oberfunktion, also umgekehrte Ladereihenfolge), bis eine antwortet;
 /// danach trennt der Kern. `shared`/`cli` kommen aus dem Faden der Aufgabe.
 pub fn ssh_inventory(shared: &Arc<dyn HostShared>, cli: &crate::cli_service::CliService, open: crate::cli_service::OpenSsh, ip: Option<&str>) -> Result<(Found, &'static str, Option<String>), String> {
@@ -750,7 +750,7 @@ pub fn ssh_inventory(shared: &Arc<dyn HostShared>, cli: &crate::cli_service::Cli
     r
 }
 
-/// Inventar eines Switches über seine Befehlszeile (Sammelinventur): Schein aus Zugangsdaten des Kerns.
+/// Inventar eines Switches über seine Befehlszeile (Sammelinventur): Ticket aus Zugangsdaten des Kerns.
 pub fn switch_inventory(shared: &Arc<dyn HostShared>, cli: &crate::cli_service::CliService, spec: &crate::cli_service::JobSpec, port: u16, known: &rj_ssh::known_hosts::KnownHosts) -> Result<Found, String> {
     let spec = crate::cli_service::JobSpec { protocol: spec.protocol, host: spec.host.clone(), port, credentials: spec.credentials.clone(), transport: spec.transport.clone(), legacy: spec.legacy };
     let t = cli.issue(spec, known.clone(), None);

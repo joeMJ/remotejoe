@@ -235,7 +235,7 @@ void OverviewTab::setHeadIcon(const QIcon& icon)
 	m_head->setIcon(icon);
 }
 
-void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon)
+void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon, bool probeServices)
 {
 	if (subject == m_subject)
 		return;
@@ -249,7 +249,8 @@ void OverviewTab::showSubject(const QJsonObject& subject, const QIcon& icon)
 	m_editToggle->setChecked(false);
 	m_scroll->verticalScrollBar()->setValue(0);
 	load();
-	probe(false);
+	if (probeServices)
+		probe(false);
 }
 
 void OverviewTab::renderWays(const QJsonObject& r)
@@ -666,7 +667,7 @@ void OverviewTab::renderInventory(const QJsonArray& fields)
 			h->addWidget(take);
 			h->addWidget(keep);
 			for (auto [b, accept] : { std::pair{ take, true }, std::pair{ keep, false } })
-				connect(b, &QPushButton::clicked, this, [this, key, accept] {
+				connect(b, &QPushButton::clicked, this, [this, key, accept = accept] {
 					const QJsonObject r = call({ { QStringLiteral("op"), QStringLiteral("ov_field") }, { QStringLiteral("field"), key }, { QStringLiteral("accept"), accept } });
 					QTimer::singleShot(0, this, [this, inv = r.value(QStringLiteral("inventory")).toArray()] { renderInventory(inv); });
 				});

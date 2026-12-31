@@ -41,7 +41,8 @@ public:
 	OverviewTab(RjBackend* backend, QWidget* parent = nullptr);
 	/// Ziel (`id`) oder Gast (`hv`, `guest`, `name`, `state`, `address`) anzeigen; lädt die Daten und startet
 	/// die Prüfung der Dienste. `icon`: Symbol wie im Baum.
-	void showSubject(const QJsonObject& subject, const QIcon& icon = QIcon());
+	/// Beim Wiederherstellen nach einer Sperre nur lokale Daten laden.
+	void showSubject(const QJsonObject& subject, const QIcon& icon, bool probeServices);
 	/// Symbol der Kopfkarte (nach einem Palettenwechsel neu).
 	void setHeadIcon(const QIcon& icon);
 	QString targetName() const override { return m_name; }
@@ -71,7 +72,7 @@ signals:
 	/// Inventar abgefragt: die Geräteart (Symbol im Baum) kann sich geändert haben.
 	void inventoryChanged();
 	/// Kurze Meldung für die Statusleiste.
-	void statusMessage(const QString& text);
+	void statusMessage(const QString& text) override;
 
 private:
 	void load();

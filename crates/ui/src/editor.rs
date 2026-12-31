@@ -2570,7 +2570,7 @@ impl App {
             Some("both") => Some(ConflictChoice::KeepBoth),
             _ => None,
         };
-        // Eintrag der Configuration Backups mit altem Titel („Konfigsicherung“) vor dem Schreiben umstellen.
+        // Alten Eintrag vor dem Speichern in „Configuration Backup“ umbenennen.
         if let Err(e) = self.bind_archive() { return err(e); }
         self.cfgstore_rename_old_entry();
         let Some(v) = self.vault.as_mut() else {

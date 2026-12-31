@@ -1,5 +1,5 @@
 //! Host für Erweiterungen: `App` beantwortet die Host-Operationen (Faden der Oberfläche); `AppShared` die
-//! nebenläufigen (Ereignisse, Aufträge, Befehlszeilen-Sitzungen mit Zugangsscheinen, SNMP, externe Programme).
+//! nebenläufigen (Ereignisse, Aufträge, Befehlszeilen-Sitzungen mit Tickets, SNMP, externe Programme).
 
 use std::sync::{Arc, Mutex};
 
@@ -348,7 +348,7 @@ impl App {
         Ok(Value::Null)
     }
 
-    /// Zugangsschein für ein Ziel: SSH mit den Zugangsdaten des Ziels bzw. seines SSH-Wegs; Adresse aus der
+    /// Ticket für ein Ziel: SSH mit den Zugangsdaten des Ziels bzw. seines SSH-Wegs; Adresse aus der
     /// Dienstprüfung, falls abweichend. Wahlweise für eine andere Adresse und einen anderen Port.
     pub(crate) fn cli_ticket_for_target_at(&self, id: Uuid, host: Option<&str>, port: Option<u16>) -> Result<CliTicket, String> {
         let t = self.target(id).cloned().ok_or("Ziel nicht gefunden")?;
@@ -378,7 +378,7 @@ impl App {
         Ok(self.cli.issue(spec, self.known_hosts_ref(), None))
     }
 
-    /// Zugangsschein für eine Adresse mit dem benannten Zugangsdatensatz `slot` eines Ordners (vererbt über die
+    /// Ticket für eine Adresse mit dem benannten Zugangsdatensatz `slot` eines Ordners (vererbt über die
     /// Ordnerkette bis zur Wurzel).
     fn cli_ticket_for_slot(&self, host: &str, port: u16, folder: Uuid, slot: &str, legacy: bool) -> Result<CliTicket, String> {
         let mut chain: Vec<&rj_core::Folder> = Vec::new();
@@ -451,7 +451,7 @@ impl App {
         self.index.path_to(folder).unwrap_or_default().iter().any(|n| matches!(n, Node::Folder(f) if f.settings.credentials.contains_key(slot))) || self.index.root.settings.credentials.contains_key(slot)
     }
 
-    /// Zugangsschein für eine Adresse mit einem Anmeldeobjekt (`login`).
+    /// Ticket für eine Adresse mit einem Anmeldeobjekt (`login`).
     fn cli_ticket_for_login(&self, host: &str, port: u16, login: Uuid, legacy: bool) -> Result<CliTicket, String> {
         let l = self.index.logins.iter().find(|l| l.id == login).ok_or("Anmeldeobjekt nicht gefunden")?;
         let vault = self.vault.as_ref().ok_or("Die Schlüsseldatenbank ist gesperrt")?;
@@ -462,7 +462,7 @@ impl App {
         Ok(self.cli.issue(spec, self.known_hosts_ref(), Some(l.entry.entry)))
     }
 
-    /// SNMPv3-Schein aus einem Anmeldeobjekt: `login`, `host`, `port` (Vorgabe 161), `auth` (`sha256`, `sha1`),
+    /// SNMPv3-Ticket aus einem Anmeldeobjekt: `login`, `host`, `port` (Vorgabe 161), `auth` (`sha256`, `sha1`),
     /// `priv` (`aes128`, `none`), `lenient` (Höchstgröße der Gegenstelle begrenzen statt ablehnen). Die Werte
     /// verlassen den Kern nicht.
     fn snmp_ticket_for_login(&self, a: &Value) -> Result<CliTicket, String> {
@@ -487,7 +487,7 @@ impl App {
         Ok(self.cli.issue_snmp_with(dev, a.get("lenient").and_then(Value::as_bool).unwrap_or(false)))
     }
 
-    /// SNMP-Gerät eines Ordners (Einstellung „SNMP“ auf dem Weg zur Wurzel) mit Zugangsdaten als Schein.
+    /// SNMP-Gerät eines Ordners (Einstellung „SNMP“ auf dem Weg zur Wurzel) mit Zugangsdaten als Ticket.
     fn snmp_ticket_for_folder(&self, folder: Uuid) -> Result<(CliTicket, String), String> {
         let mut chain: Vec<&rj_core::Folder> = Vec::new();
         for n in self.index.path_to(folder).unwrap_or_default() {

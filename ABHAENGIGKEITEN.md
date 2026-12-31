@@ -12,9 +12,9 @@ indem jede Auffälligkeit in `Cargo.lock` hier mit Grund, Ort im Programm und ge
 | | |
 |---|---|
 | Datum | 31.12.2026 |
-| Programmversion | 0.1.94 |
+| Programmversion | 0.1.95 |
 | Werkzeug | `cargo audit` 0.23.0 mit der RustSec-Datenbank (<https://rustsec.org>) |
-| Umfang | `Cargo.lock` des Programms: 602 Pakete, alle Plattformen und Merkmale |
+| Umfang | `Cargo.lock` des Programms: 601 Pakete, alle Plattformen und Merkmale |
 | Ergebnis | **0 Schwachstellen.** 13 Warnungen (nicht mehr gepflegt, „unsound“), alle bewertet, siehe unten. |
 
 Geprüft wird vor jeder Veröffentlichung. Eine neue Schwachstelle verhindert die Veröffentlichung; eine neue Warnung
@@ -36,7 +36,7 @@ geprüft. Die Prüfungsergebnisse legen wir Revisorinnen und Revisoren auf Wunsc
 ## Mehrere Fassungen kryptografischer Bibliotheken
 
 Einige Bibliotheken stehen in zwei Fassungen in `Cargo.lock`, zum Beispiel `sha2` 0.10 und 0.11, `digest` 0.10 und
-0.11, `aes` 0.8 und 0.9, `rand` 0.8, 0.9 und 0.10. Das sind zwei Generationen derselben Bibliotheksreihe
+0.11, `aes` 0.8 und 0.9, `rand` 0.9 und 0.10. Das sind zwei Generationen derselben Bibliotheksreihe
 (RustCrypto bzw. `rand`), die nebeneinander gepflegt werden: Ein Teil der verwendeten Bibliotheken nutzt schon die
 neue Generation, ein anderer noch die ältere. Keine dieser Fassungen hat eine gemeldete Schwachstelle. Die doppelten
 Fassungen verschwinden, sobald alle beteiligten Bibliotheken auf die neue Generation umgestellt sind.

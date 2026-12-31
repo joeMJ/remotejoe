@@ -14,7 +14,6 @@ name = "rj_ipc"
 serde.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
-uuid.workspace = true
 postcard = { version = "1", features = ["use-std"] }
 memmap2 = "0.9"
 

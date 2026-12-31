@@ -165,7 +165,7 @@ impl App {
         Ok(json!({ "job": job, "total": total, "pending": pending }))
     }
 
-    /// Stand für den Reiter: Zeilen, Fortschritt, ob noch etwas läuft.
+    /// Stand für den Tab: Zeilen, Fortschritt, ob noch etwas läuft.
     pub fn mass_rows(&self) -> Value {
         let rows = self.mass.rows.lock().unwrap_or_else(|e| e.into_inner());
         let running = self.mass.job.is_some_and(|j| self.jobs.is_pending(j));

@@ -43,6 +43,7 @@ private:
 	/// Die nächsten Zeilen anfügen.
 	void more();
 	QLabel* m_state;
+	QLabel* m_noMatch;
 	QLineEdit* m_search;
 	QLabel* m_count;
 	QTimer m_wait;

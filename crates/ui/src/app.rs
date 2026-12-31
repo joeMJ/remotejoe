@@ -97,9 +97,9 @@ pub struct App {
     pub(crate) plugin_events: std::sync::Arc<std::sync::Mutex<Vec<UiEvent>>>,
     /// Nachzuholende Host-Operationen aus Fäden der Erweiterungen (Faden der Oberfläche).
     pub(crate) plugin_deferred: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
-    /// Befehlszeilen-Sitzungen, SNMP und externe Programme für Erweiterungen (Zugangsscheine).
+    /// Befehlszeilen-Sitzungen, SNMP und externe Programme für Erweiterungen (Tickets).
     pub cli: std::sync::Arc<crate::cli_service::CliService>,
-    /// Geöffnete Konfigablagen (Griffe für Erweiterungen).
+    /// Geöffnete Dateien für „Configuration Backup“ (Handles für Erweiterungen).
     pub(crate) cfgstores: std::sync::Arc<crate::cfgstore::CfgStores>,
     pub(crate) job_results: std::collections::HashMap<u64, Result<SessionId, String>>,
     /// Sperre nach Leerlauf und Erkennung des Aufwachens.
@@ -1008,7 +1008,7 @@ impl App {
     }
 
     pub fn save(&mut self) -> Result<bool, String> {
-        // Eintrag der Configuration Backups mit altem Titel („Konfigsicherung“) vor dem Schreiben umstellen.
+        // Alten Eintrag vor dem Speichern in „Configuration Backup“ umbenennen.
         self.bind_archive()?;
         self.cfgstore_rename_old_entry();
         let saved = match self.vault.as_mut() {

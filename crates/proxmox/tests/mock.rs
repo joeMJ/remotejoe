@@ -395,7 +395,7 @@ fn bridge_keeps_working_after_idle_read_timeouts() {
     let bridge = c.console(&g[0]).unwrap();
     let mut s = TcpStream::connect(("127.0.0.1", bridge.port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let mut read = |s: &mut TcpStream, n: usize| {
+    let read = |s: &mut TcpStream, n: usize| {
         let mut b = vec![0u8; n];
         s.read_exact(&mut b).unwrap();
         b
