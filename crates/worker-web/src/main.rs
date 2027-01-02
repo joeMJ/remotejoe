@@ -8,15 +8,29 @@
 /// Pro Web-Sitzung nur das abgelehnte Ziel merken, niemals eine Vertrauensentscheidung.
 /// Die Ablehnungsseite selbst hat keine nutzbare Adresse für „Neu laden“.
 #[derive(Default)]
-struct RejectedNavigation(std::cell::Cell<Option<String>>);
+struct RejectedNavigation(std::cell::RefCell<Option<String>>);
 
 impl RejectedNavigation {
     fn reject(&self, uri: String) {
-        self.0.set(rj_web::check_url(&uri).is_ok_and(|url| url.https).then_some(uri));
+        self.0.replace(rj_web::check_url(&uri).is_ok_and(|url| url.https).then_some(uri));
     }
 
     fn clear(&self) {
-        self.0.set(None);
+        self.0.replace(None);
+    }
+
+    // WebView2 kann nach dem Abbruch noch einen generischen Fehler oder eine
+    // leere Source melden. Nur den Dienst anzeigen, nie Pfad oder Query.
+    #[cfg(any(windows, test))]
+    fn notice(&self) -> Option<String> {
+        let uri = self.0.borrow();
+        let host = rj_web::AcceptedCerts::key_of_url(uri.as_deref()?)?;
+        Some(format!("{host}: Zertifikat abgelehnt"))
+    }
+
+    #[cfg(any(windows, test))]
+    fn status_error(&self, error: &Option<String>) -> Option<String> {
+        self.notice().or_else(|| error.clone())
     }
 
     fn retry(&self, action: rj_web::NavAction) -> Option<String> {
@@ -31,7 +45,13 @@ fn rejected_navigation_is_only_retried_once_and_only_on_reload() {
     let retry = RejectedNavigation::default();
     let uri = "https://example.test:4343/login?q=1";
     retry.reject(uri.into());
+    let late = Some("Verbindung abgebrochen".to_string());
+    for error in [&None, &late] {
+        assert_eq!(retry.status_error(error).as_deref(), Some("example.test:4343: Zertifikat abgelehnt"));
+    }
     assert_eq!(retry.retry(Reload).as_deref(), Some(uri));
+    assert_eq!(retry.status_error(&None), None);
+    assert_eq!(retry.status_error(&late), late);
     assert_eq!(retry.retry(Reload), None);
     for action in [Back, Forward, Stop] {
         retry.reject(uri.into());

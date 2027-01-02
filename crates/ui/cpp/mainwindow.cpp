@@ -113,6 +113,16 @@ using namespace rjmw;
 namespace {
 
 
+// Nur die Beschriftung. Die Shortcuts bleiben am Baum registriert.
+QString treeShortcut(const QString& portable)
+{
+#ifdef Q_OS_MACOS
+	return QLatin1Char('\t') + QKeySequence::fromString(portable, QKeySequence::PortableText).toString(QKeySequence::NativeText);
+#else
+	return QLatin1Char('\t') + (portable == QLatin1String("Del") ? QStringLiteral("Entf") : portable);
+#endif
+}
+
 QString T(RjBackend* b, const char* key)
 {
 	return b->text(QString::fromLatin1(key));
@@ -2337,10 +2347,10 @@ void MainWindow::buildMenus()
 	});
 	// „Hinzufügen“ gibt es nur im Kontextmenü des Baums (Strg+N und Einfg wirken weiter im Baum).
 	editMenu->addAction(T(m_backend, "ctx.rename") + QStringLiteral("\tF2"), this, [this] { renameSelected(); });
-	editMenu->addAction(T(m_backend, "ctx.duplicate") + QStringLiteral("\tCtrl+D"), this, [this] { duplicateSelected(); });
-	editMenu->addAction(T(m_backend, "ctx.move") + QStringLiteral("\tCtrl+Shift+M"), this, [this] { moveSelected(); });
-	editMenu->addAction(T(m_backend, "ctx.delete") + QStringLiteral("\tEntf"), this, [this] { deleteSelected(); });
-	editMenu->addAction(T(m_backend, "ctx.favorite.on") + QStringLiteral("\tCtrl+B"), this, [this] { toggleFavorite(); });
+	editMenu->addAction(T(m_backend, "ctx.duplicate") + treeShortcut(QStringLiteral("Ctrl+D")), this, [this] { duplicateSelected(); });
+	editMenu->addAction(T(m_backend, "ctx.move") + treeShortcut(QStringLiteral("Ctrl+Shift+M")), this, [this] { moveSelected(); });
+	editMenu->addAction(T(m_backend, "ctx.delete") + treeShortcut(QStringLiteral("Del")), this, [this] { deleteSelected(); });
+	editMenu->addAction(T(m_backend, "ctx.favorite.on") + treeShortcut(QStringLiteral("Ctrl+B")), this, [this] { toggleFavorite(); });
 	editMenu->addSeparator();
 	QMenu* extras = m_menuBar->addMenu(T(m_backend, "menu.extras"));
 	extras->addAction(T(m_backend, "menu.extras.settings"), this, [this] { openSettings(QString()); });
@@ -3794,7 +3804,7 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 		fm.addAction(faIcon(QStringLiteral("sitemap")), T(m_backend, "fav.show"), this, [this, id] { selectId(id); });
 		fm.addAction(faIcon(QStringLiteral("pen-to-square")), T(m_backend, "menu.edit.properties").remove(QLatin1Char('&')) + QStringLiteral("\tF4"), this, [this, id] { openProperties(id); });
 		fm.addSeparator();
-		fm.addAction(faIcon(QStringLiteral("r-star")), T(m_backend, "ctx.favorite.off") + QStringLiteral("\tCtrl+B"), this, [this] { toggleFavorite(); });
+		fm.addAction(faIcon(QStringLiteral("r-star")), T(m_backend, "ctx.favorite.off") + treeShortcut(QStringLiteral("Ctrl+B")), this, [this] { toggleFavorite(); });
 		fm.exec(m_tree->viewport()->mapToGlobal(pos));
 		return;
 	}
@@ -3820,7 +3830,7 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 		lm.addSeparator();
 		lm.addAction(T(m_backend, "ctx.up") + QStringLiteral("\tAlt+Up"), this, [this] { reorderSelected(-1); });
 		lm.addAction(T(m_backend, "ctx.down") + QStringLiteral("\tAlt+Down"), this, [this] { reorderSelected(1); });
-		lm.addAction(T(m_backend, "ctx.move") + QStringLiteral("\tCtrl+Shift+M"), this, [this] { moveSelected(); });
+		lm.addAction(T(m_backend, "ctx.move") + treeShortcut(QStringLiteral("Ctrl+Shift+M")), this, [this] { moveSelected(); });
 		lm.addSeparator();
 		lm.addAction(T(m_backend, "login.delete"), this, [this, id] {
 			const QJsonObject r = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("login_delete") }, { QStringLiteral("id"), id } }));
@@ -3887,14 +3897,14 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 	QMenu* addM = menu.addMenu(T(m_backend, "ctx.add"));
 	buildAddMenu(addM, folder ? id : currentParentId());
 	menu.addAction(T(m_backend, "ctx.rename") + QStringLiteral("\tF2"), this, [this] { renameSelected(); });
-	menu.addAction(T(m_backend, "ctx.duplicate") + QStringLiteral("\tCtrl+D"), this, [this] { duplicateSelected(); });
-	menu.addAction(T(m_backend, "ctx.move") + QStringLiteral("\tCtrl+Shift+M"), this, [this] { moveSelected(); });
+	menu.addAction(T(m_backend, "ctx.duplicate") + treeShortcut(QStringLiteral("Ctrl+D")), this, [this] { duplicateSelected(); });
+	menu.addAction(T(m_backend, "ctx.move") + treeShortcut(QStringLiteral("Ctrl+Shift+M")), this, [this] { moveSelected(); });
 	if (folder)
 		menu.addAction(T(m_backend, "ctx.sort"), this, [this, id] {
 			showEditResult(parseObject(edit({ { QStringLiteral("op"), QStringLiteral("sort") }, { QStringLiteral("id"), id } })));
 			selectId(id);
 		});
-	menu.addAction(T(m_backend, "ctx.delete") + QStringLiteral("\tEntf"), this, [this] { deleteSelected(); });
+	menu.addAction(T(m_backend, "ctx.delete") + treeShortcut(QStringLiteral("Del")), this, [this] { deleteSelected(); });
 	{
 		// Einträge der Erweiterungen: neutrales Puzzleteil (der Kern kennt ihre Namen nicht).
 		const QList<QAction*> before = menu.actions();
@@ -3905,7 +3915,7 @@ void MainWindow::treeContextMenu(const QPoint& pos)
 				a->setIcon(faIcon(QStringLiteral("puzzle-piece")));
 	}
 	const bool fav = parseObject(edit({ { QStringLiteral("op"), QStringLiteral("editor") }, { QStringLiteral("id"), id } })).value(QStringLiteral("favorite")).toBool();
-	menu.addAction(T(m_backend, fav ? "ctx.favorite.off" : "ctx.favorite.on") + QStringLiteral("\tCtrl+B"), this, [this] { toggleFavorite(); });
+	menu.addAction(T(m_backend, fav ? "ctx.favorite.off" : "ctx.favorite.on") + treeShortcut(QStringLiteral("Ctrl+B")), this, [this] { toggleFavorite(); });
 	// Abschnitt der Untermenüs: „Umwandeln“, Untermenüs der Erweiterungen, „Aufgaben“ – zwischen zwei Linien.
 	// Die Marke merkt sich die Stelle; die Untermenüs werden am Ende davor einsortiert.
 	QAction* sectionEnd = menu.addSeparator();
@@ -4255,7 +4265,14 @@ bool MainWindow::blockedByMaintenance()
 {
 	if (!m_backend->maintenanceActive())
 		return false;
+#ifdef Q_OS_MACOS
+	// macOS blendet den Fenstertitel von Alerts aus.
+	QMessageBox box(QMessageBox::Warning, QString(), T(m_backend, "maintenance.blocked.title"), QMessageBox::Ok, this);
+	box.setInformativeText(T(m_backend, "maintenance.blocked"));
+	box.exec();
+#else
 	QMessageBox::warning(this, T(m_backend, "maintenance.blocked.title"), T(m_backend, "maintenance.blocked"));
+#endif
 	return true;
 }
 
@@ -4350,7 +4367,7 @@ void MainWindow::macroContextMenu(const QModelIndex& i, const QPoint& globalPos)
 			if (r.contains(QStringLiteral("macro")))
 				openMacroTab(r.value(QStringLiteral("macro")).toString());
 		});
-		menu.addAction(T(m_backend, "macro.delete") + QStringLiteral("\tEntf"), this, [this, id, name] { deleteMacro(id, name); });
+		menu.addAction(T(m_backend, "macro.delete") + treeShortcut(QStringLiteral("Del")), this, [this, id, name] { deleteMacro(id, name); });
 	}
 	menu.exec(globalPos);
 }
@@ -5105,6 +5122,7 @@ void MainWindow::handleEvents(const QString& json)
 					if (!m_sessionProtected)
 						m_search->clear();
 					m_sessionProtected = false;
+					updateJobs();
 					m_panes.clear();
 					m_dirtyTerminals.clear();
 					rebuildTabs();
@@ -5324,10 +5342,21 @@ void MainWindow::handleEvents(const QString& json)
 
 void MainWindow::updateJobs()
 {
-	const QJsonArray jobs = QJsonDocument::fromJson(edit({ { QStringLiteral("op"), QStringLiteral("jobs") } }).toUtf8()).array();
-	m_jobsBox->setVisible(!jobs.isEmpty());
-	if (jobs.isEmpty())
+	// Das permanente Widget bleibt von QStatusBar::clearMessage unberührt.
+	// Auch verspätete Events dürfen nach dem Sperren keine Details setzen.
+	if (m_sessionProtected || m_backend->requiresUnlock())
+	{
+		m_jobsLabel->clear();
+		m_jobsBox->hide();
 		return;
+	}
+	const QJsonArray jobs = QJsonDocument::fromJson(edit({ { QStringLiteral("op"), QStringLiteral("jobs") } }).toUtf8()).array();
+	if (jobs.isEmpty())
+	{
+		m_jobsLabel->clear();
+		m_jobsBox->hide();
+		return;
+	}
 	const QJsonObject first = jobs.first().toObject();
 	// Abgebrochen, aber noch nicht zu Ende: Hinweis bleibt stehen, bis die Arbeit wirklich endet (#76).
 	const bool cancelling = first.value(QStringLiteral("cancelling")).toBool();
@@ -5337,6 +5366,7 @@ void MainWindow::updateJobs()
 	if (jobs.size() > 1)
 		text += QStringLiteral(" · ") + T(m_backend, "jobs.more").arg(jobs.size());
 	m_jobsLabel->setText(text);
+	m_jobsBox->show();
 }
 
 // Lange Tab-Titel in der Mitte kürzen (Breite begrenzt das Stilblatt); der volle Titel erscheint als Hinweis.
@@ -5613,6 +5643,7 @@ void MainWindow::lockNow(bool alreadyLocked)
 	if (m_backend->requiresUnlock())
 	{
 		m_sessionProtected = true;
+		updateJobs();
 		// Der Index ist bereits leer. Keine Inhalte, Gastdaten oder Abfragen über die Sperre hinweg behalten.
 		if (auto* page = findChild<OverviewTab*>(); page && m_tabs->indexOf(page) >= 0)
 		{
@@ -7010,7 +7041,7 @@ void MainWindow::addFavoritesFolder()
 	if (favs.isEmpty())
 		return;
 	const QColor star = m_starColor;
-	auto* folder = new QStandardItem(faIcon(QStringLiteral("r-star"), star, star), T(m_backend, "view.favorites").remove(QStringLiteral("★ ")));
+	auto* folder = new QStandardItem(faIcon(QStringLiteral("r-star"), star, g_iconSelected), T(m_backend, "view.favorites").remove(QStringLiteral("★ ")));
 	folder->setData(true, RoleFavFolder);
 	folder->setData(true, RoleFolder);
 	folder->setEditable(false);
@@ -7072,7 +7103,7 @@ void MainWindow::updatePinButton()
 {
 	if (!m_pinButton)
 		return;
-	const QColor accent = palette().color(QPalette::Highlight);
+	const QColor accent = g_iconSelectedRing;
 	m_pinButton->setIcon(m_pinned ? faIcon(QStringLiteral("thumbtack"), accent, accent) : faIcon(QStringLiteral("thumbtack-slash")));
 	const QString tip = T(m_backend, m_pinned ? "tree.pin.on" : "tree.pin.off");
 	m_pinButton->setToolTip(tip);

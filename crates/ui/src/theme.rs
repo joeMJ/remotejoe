@@ -276,7 +276,7 @@ pub fn contrast(a: &str, b: &str) -> f64 {
 }
 
 /// Dunkles Schema nach Systemvorgabe? Linux: GNOME-Einstellung bzw.
-/// `GTK_THEME`; Windows: Registrierung (`AppsUseLightTheme`).
+/// `GTK_THEME`; Windows: Registrierung (`AppsUseLightTheme`), macOS: Qt-Systempalette.
 pub fn system_prefers_dark() -> bool {
     if let Ok(v) = std::env::var("REMOTEJOE_THEME") {
         return v == "dark";
@@ -294,7 +294,11 @@ pub fn system_prefers_dark() -> bool {
         }
         false
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::bridge::qobject::system_dark()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         if std::env::var("GTK_THEME").is_ok_and(|t| t.to_lowercase().contains("dark")) {
             return true;

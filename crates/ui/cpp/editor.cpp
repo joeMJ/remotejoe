@@ -766,6 +766,29 @@ void PropertiesTab::markDirty(const QString& group, QWidget* changed)
 	if (m_loading)
 		return;
 	const bool was = isDirty();
+	// Nur ausdrücklich angemeldete Textfelder vergleichen. Keine Kopien anderer Eingaben anlegen.
+	const QVariant original = changed ? changed->property("rjOriginalText") : QVariant();
+	if (original.isValid())
+	{
+		const auto* lines = qobject_cast<QPlainTextEdit*>(changed);
+		const QString text = lines ? lines->toPlainText() : changed->property("text").toString();
+		if (text == original.toString())
+		{
+			if (!changed->property("rjDirty").toBool())
+				return;
+			setMarked(changed, false);
+			// Andere Änderungen derselben Gruppe müssen speicherbar bleiben.
+			for (auto* field : findChildren<QWidget*>())
+				if (field->property("rjDirty").toBool() && field->property("rjGroup").toString() == group)
+					return;
+			m_dirty.remove(group);
+			m_dirtyLabel->setVisible(isDirty());
+			refreshAreas();
+			if (was != isDirty())
+				emit titleChanged();
+			return;
+		}
+	}
 	m_dirty.insert(group);
 	// Nur das tatsächlich geänderte Feld sichtbar markieren (gesperrte zeigt der Stil ohnehin ohne Rahmen).
 	if (changed)

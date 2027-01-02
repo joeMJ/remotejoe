@@ -1,3 +1,25 @@
+## 0.1.96 – Mehr Schutz beim Sperren, klare Meldung bei abgelehntem Zertifikat und Korrekturen für macOS
+
+**Wichtig für das Update**
+
+- remotejoe benötigt eine Bildschirmauflösung von mindestens 1280 × 720 Pixeln (720p).
+- Das Format der Schlüsseldatenbank bleibt gegenüber 0.1.93 bis 0.1.95 gleich. Kommen Sie von 0.1.92 oder älter, beachten Sie die Hinweise zu 0.1.93.
+
+**Änderungen**
+
+- **Sicherheitskorrektur** – Lief beim Sperren noch eine Aufgabe im Hintergrund, blieb ihr Statustext hinter der Entsperrmaske im Programm stehen. Auf dem Bildschirm war er nicht zu sehen, über Bedienungshilfen des Betriebssystems ließ er sich aber auslesen. remotejoe entfernt den Text jetzt beim Sperren und zeigt erst nach dem Entsperren wieder den Status laufender Aufgaben. (#164)
+- **Korrektur** – Lehnen Sie unter Windows das Zertifikat einer Webseite ab, steht im Tab jetzt „Zertifikat abgelehnt“ mit dem Namen des Rechners. (#153)
+- **Korrektur** – Verhindert eine laufende Aufgabe das Sperren oder Beenden, zeigt der Hinweis unter macOS auch die Überschrift „Sperren oder Beenden derzeit nicht möglich“. Bisher fehlte sie. (#143)
+- **Korrektur** – Folgt remotejoe unter macOS der dunklen Systemdarstellung, sind die Symbole im Baum, der Stern der Favoriten und der Sitzungszähler gut zu erkennen. Bisher behielten sie die Farben der hellen Darstellung. (#150)
+- **Korrektur** – Unter macOS zeigen die Menüs für „Duplizieren“, „Verschieben nach …“, „Löschen …“ und „Zu Favoriten“ die Tasten, die dort tatsächlich gelten, zum Beispiel ⌘D statt Strg+D. An der Tastenbelegung ändert sich nichts. (#150)
+- **Korrektur** – In ausgewählten Zeilen heben sich der Pfeil zum Aufklappen und das Symbol der Favoriten jetzt deutlich vom farbigen Hintergrund ab. (#130, #148)
+- **Korrektur** – Die Stecknadel über dem Baum behält beim Wechsel zwischen heller und dunkler Darstellung ihren Farbton. Bisher sah sie nach dem Start anders aus als nach einem Wechsel. (#130)
+
+**Bekannte Einschränkungen**
+
+- Unter Linux kann `install.sh` fälschlich melden, dass die Bibliothek `libQt6PrintSupport.so.6` fehlt. Ist das Paket `libqt6printsupport6` bereits installiert, starten Sie das Skript erneut.
+- Bietet ein SSH-Gerät neben dem bekannten Host key einen Host key anderer Art an, meldet remotejoe unter Umständen einen geänderten Host key. Vergleichen Sie den Fingerabdruck auch dann mit dem Gerät, bevor Sie ihn annehmen.
+
 ## 0.1.95 – Warnung bei Tastenfolgen, Empfehlung für VNC und Korrekturen an der Oberfläche
 
 **Wichtig für das Update**

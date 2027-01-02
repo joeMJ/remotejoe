@@ -32,6 +32,7 @@
 #include <QtNetwork/QLocalServer>
 #include <QtNetwork/QLocalSocket>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QComboBox>
 #include <QtGui/QMouseEvent>
@@ -96,8 +97,13 @@ void screenshots(MainWindow& w, const QString& dir)
 				QObject::connect(&check, &QTimer::timeout, &w, [&] {
 					if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
 					{
+#ifdef Q_OS_MACOS
+						seen = box->text() == backend->text(QStringLiteral("maintenance.blocked.title"))
+						    && box->informativeText() == backend->text(QStringLiteral("maintenance.blocked"));
+#else
 						seen = box->text() == backend->text(QStringLiteral("maintenance.blocked"))
 						    && box->windowTitle() == backend->text(QStringLiteral("maintenance.blocked.title"));
+#endif
 						if (seen)
 							save(box, dir, QStringLiteral("maintenance-%1-%2.png").arg(count).arg(name));
 						box->accept();
@@ -693,6 +699,14 @@ private:
 };
 
 } // namespace
+
+// Dieselbe Systempalette wie in applyTheme, ohne die vom Benutzer gesetzte App-Palette.
+bool rjSystemDark()
+{
+	auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
+	return app && app->thread() == QThread::currentThread()
+	       && QApplication::style()->standardPalette().color(QPalette::Base).lightness() < 128;
+}
 
 std::int32_t rjRunApplication()
 {

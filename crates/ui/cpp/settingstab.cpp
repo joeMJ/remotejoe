@@ -1,4 +1,5 @@
 #include "settingstab.h"
+#include "faicons.h"
 
 #include "appearance.h"
 #include "editor.h"
@@ -194,7 +195,7 @@ void SettingsTab::addArea(const QString& key, const QString& title, QWidget* pag
 	cardBackground(holder);
 	m_pages->addWidget(holder);
 	m_titles.insert(key, title);
-	// Symbol je Bereich; Bereiche der Erweiterungen bekommen ein allgemeines.
+	// Die Seite kann ein eigenes Icon aus den Ressourcen des Programms angeben.
 	static const QHash<QString, QString> glyphs = {
 		{ QStringLiteral("lock"), QStringLiteral("lock") }, { QStringLiteral("keys"), QStringLiteral("keyboard") },
 		{ QStringLiteral("ciphers"), QStringLiteral("key") }, { QStringLiteral("trusted"), QStringLiteral("shield-halved") },
@@ -204,7 +205,9 @@ void SettingsTab::addArea(const QString& key, const QString& title, QWidget* pag
 		{ QStringLiteral("updates_program"), QStringLiteral("download") }, { QStringLiteral("updates_ext"), QStringLiteral("puzzle-piece") },
 	};
 	QTreeWidgetItem* parent = indent > 0 ? m_groupAt.value(indent - 1) : nullptr;
-	QTreeWidgetItem* item = m_areaTree->addEntry(parent, key, glyphs.value(key, QStringLiteral("sliders")), QString(title).remove(QLatin1Char('&')));
+	const QString own = page->property(RJ_AREA_ICON).toString();
+	const QString icon = !own.isEmpty() && faHas(own) ? own : glyphs.value(key, QStringLiteral("sliders"));
+	QTreeWidgetItem* item = m_areaTree->addEntry(parent, key, icon, QString(title).remove(QLatin1Char('&')));
 	m_areas.insert(key, Area{ item, m_pages->count() - 1 });
 }
 

@@ -187,6 +187,7 @@ struct Inner {
     trace_path: RefCell<Option<PathBuf>>,
     asks: RefCell<HashMap<u32, CertAsk>>,
     navigation_uri: RefCell<String>,
+    navigation_id: Cell<u64>,
     rejected: crate::RejectedNavigation,
     next_ask: Cell<u32>,
     next_download: Cell<u32>,
@@ -231,6 +232,7 @@ impl Worker {
             trace_path: RefCell::new(None),
             asks: RefCell::new(HashMap::new()),
             navigation_uri: RefCell::new(String::new()),
+            navigation_id: Cell::new(0),
             rejected: Default::default(),
             next_ask: Cell::new(0),
             next_download: Cell::new(0),
@@ -477,6 +479,8 @@ impl Worker {
     fn close_view(&self) {
         self.0.rejected.clear();
         self.0.navigation_uri.borrow_mut().clear();
+        self.0.navigation_id.set(0);
+        self.0.pending_error.take();
         self.0.view.borrow_mut().take();
         self.0.ctx.borrow_mut().take();
         self.0.asks.borrow_mut().clear();
@@ -526,8 +530,14 @@ impl Worker {
         // Navigation: Ladebeginn
         let me = self.clone();
         let h = NavigationStartingEventHandler::create(Box::new(move |_, args| {
-            let uri = args.and_then(|a| uri_of(|p| unsafe { a.Uri(p) })).unwrap_or_default();
+            let mut id = 0;
+            let uri = args.and_then(|a| {
+                unsafe { let _ = a.NavigationId(&mut id); }
+                uri_of(|p| unsafe { a.Uri(p) })
+            }).unwrap_or_default();
+            me.0.navigation_id.set(id);
             me.0.rejected.clear();
+            me.0.pending_error.take();
             me.0.navigation_uri.replace(uri.clone());
             me.0.loading.set(true);
             *me.0.error.borrow_mut() = None;
@@ -546,18 +556,28 @@ impl Worker {
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
             if let Some(a) = args {
                 unsafe {
+                    let mut id = 0;
+                    let current = me.0.navigation_id.get();
+                    if a.NavigationId(&mut id).is_ok() && current != 0 && id != current {
+                        return Ok(());
+                    }
                     let _ = a.IsSuccess(&mut ok);
                     let _ = a.WebErrorStatus(&mut status);
                 }
             }
             me.0.loading.set(false);
+            if me.0.rejected.notice().is_some() {
+                me.status();
+                return Ok(());
+            }
             let dur = me.0.load_started.get().map(|t| format!(" nach {} ms", t.elapsed().as_millis())).unwrap_or_default();
             if !ok.as_bool() && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                 // Schlüssel des Dienstes: Rechner, bei anderem Port als 443 mit Port.
-            let host = check_url(&uri).map(|u| AcceptedCerts::key(&u.host, u.port)).unwrap_or_default();
+                let host = AcceptedCerts::key_of_url(&uri)
+                    .or_else(|| AcceptedCerts::key_of_url(&me.0.navigation_uri.borrow()));
                 let why = web_error_text(status);
-                me.trace(&format!("Laden fehlgeschlagen: {host}: {why}"));
-                let text = format!("{host}: {why}");
+                let text = host.map_or_else(|| why.to_string(), |host| format!("{host}: {why}"));
+                me.trace(&format!("Laden fehlgeschlagen: {text}"));
                 if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
                     // So endet auch eine Navigation, die zum Download wird: kurz abwarten, ob einer startet.
                     *me.0.pending_error.borrow_mut() = Some(text);
@@ -736,6 +756,9 @@ impl Worker {
             let uri = uri_of(|p| unsafe { a.args.RequestUri(p) }).unwrap_or_default();
             if uri == *self.0.navigation_uri.borrow() {
                 self.0.rejected.reject(uri);
+                self.0.pending_error.take();
+                self.0.loading.set(false);
+                self.status();
             }
         }
         if accept && remember {
@@ -919,7 +942,7 @@ impl Worker {
             uri: self.0.uri.borrow().clone(),
             loading,
             progress: if loading { 0 } else { 100 },
-            error: self.0.error.borrow().clone(),
+            error: self.0.rejected.status_error(&self.0.error.borrow()),
             back,
             forward,
         });

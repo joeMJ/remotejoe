@@ -421,11 +421,19 @@ fn certificate_question_remembered_per_profile() {
     assert!(s.log.iter().any(|t| t.contains("nicht vertrauenswürdig")), "{:#?}", s.log);
     // Im selben Tab erneut laden. Eine neue Sitzung würde den abgelehnten Zustand verlieren.
     let mut s = s;
+    let rejected = format!("127.0.0.1:{port}: Zertifikat abgelehnt");
+    let check_rejection = |s: &Sess| {
+        let last = s.custom.iter().rev().find(|e| e["ev"] == "status").unwrap();
+        assert_eq!(last["error"], rejected, "{last}");
+        assert_eq!(last["loading"], false);
+    };
+    check_rejection(&s);
     let before = s.questions;
     s.command(serde_json::json!({"op": "nav", "action": "reload"}));
     assert!(s.wait(10, |s| s.questions > before), "Keine erneute Zertifikatsfrage: {:?}", s.log);
     // Auch nach der zweiten Ablehnung darf weder Vertrauen noch eine Anmeldung entstehen.
     assert!(!s.wait(1, |_| rx.try_iter().any(|(path, _)| path == "/login")));
+    check_rejection(&s);
     assert!(TRUST.with(|l| l.borrow().is_empty()));
     s.accept = true;
     s.command(serde_json::json!({"op": "nav", "action": "reload"}));
@@ -435,6 +443,7 @@ fn certificate_question_remembered_per_profile() {
         posted.is_some()
     }), "Keine Anmeldung nach Annahme: {:?}", s.log);
     assert_eq!(s.questions, before + 2);
+    assert!(s.custom.iter().rev().find(|e| e["ev"] == "status").unwrap()["error"].is_null());
     expect_login(&posted, &s);
     drop(s);
     TRUST.with(|l| l.borrow_mut().clear());

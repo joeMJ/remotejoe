@@ -166,6 +166,8 @@ public:
 	virtual void statusMessage(const QString& text) = 0;
 };
 
+inline constexpr const char* RJ_AREA_ICON = "rjAreaIcon";
+
 /// Die Einstellungen aus Sicht der Erweiterung.
 class RjHostSettings
 {
@@ -173,6 +175,7 @@ public:
 	virtual ~RjHostSettings() = default;
 	virtual RjHostBackend* hostBackend() const = 0;
 	virtual QWidget* widget() = 0;
+	/// Optionaler Font-Awesome-Name als RJ_AREA_ICON am Widget der Seite.
 	virtual void addArea(const QString& key, const QString& title, QWidget* page, bool scroll, int indent = 0) = 0;
 	virtual void addGroup(const QString& title, int indent) = 0;
 	virtual void setAreaTitle(const QString& key, const QString& title) = 0;

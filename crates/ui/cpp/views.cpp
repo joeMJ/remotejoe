@@ -1710,6 +1710,14 @@ void SessionPane::webCommand(const QString& json)
 void SessionPane::setWebStatus(const QJsonObject& e)
 {
 	m_pageTitle = e.value(QStringLiteral("title")).toString();
+#ifdef Q_OS_WIN
+	// WebView2 lässt den Tab nach einer Ablehnung leer. Der Hinweis bleibt
+	// unabhängig von der kurz eingeblendeten Meldung in der Statuszeile.
+	const QString error = e.value(QStringLiteral("error")).toString();
+	m_notice->setTextFormat(Qt::PlainText);
+	m_notice->setText(error);
+	m_notice->setVisible(!error.isEmpty());
+#endif
 	if (m_url)
 	{
 		const QString uri = e.value(QStringLiteral("uri")).toString();

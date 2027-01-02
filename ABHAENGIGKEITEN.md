@@ -11,8 +11,8 @@ indem jede Auffälligkeit in `Cargo.lock` hier mit Grund, Ort im Programm und ge
 
 | | |
 |---|---|
-| Datum | 31.12.2026 |
-| Programmversion | 0.1.95 |
+| Datum | 01.01.2027 |
+| Programmversion | 0.1.96 |
 | Werkzeug | `cargo audit` 0.23.0 mit der RustSec-Datenbank (<https://rustsec.org>) |
 | Umfang | `Cargo.lock` des Programms: 601 Pakete, alle Plattformen und Merkmale |
 | Ergebnis | **0 Schwachstellen.** 13 Warnungen (nicht mehr gepflegt, „unsound“), alle bewertet, siehe unten. |

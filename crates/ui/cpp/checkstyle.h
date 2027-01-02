@@ -15,6 +15,22 @@ public:
 	void drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter,
 	                   const QWidget* widget = nullptr) const override
 	{
+		if (element == PE_IndicatorBranch && option->state.testFlag(State_Children)
+		    && option->state.testFlag(State_Selected))
+		{
+			painter->save();
+			painter->setRenderHint(QPainter::Antialiasing);
+			painter->translate(QRectF(option->rect).center());
+			if (option->state.testFlag(State_Open))
+				painter->rotate(90);
+			else if (option->direction == Qt::RightToLeft)
+				painter->rotate(180);
+			painter->setPen(Qt::NoPen);
+			painter->setBrush(option->palette.highlightedText());
+			painter->drawPolygon(QPolygonF{ QPointF(-3, -5), QPointF(3, 0), QPointF(-3, 5) });
+			painter->restore();
+			return;
+		}
 		if (element != PE_IndicatorCheckBox && element != PE_IndicatorItemViewItemCheck)
 		{
 			QProxyStyle::drawPrimitive(element, option, painter, widget);

@@ -297,6 +297,8 @@ pub mod qobject {
         include!("app.h");
         #[cxx_name = "rjRunApplication"]
         fn run_application() -> i32;
+        #[cxx_name = "rjSystemDark"]
+        fn system_dark() -> bool;
     }
 }
 
